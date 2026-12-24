@@ -26,6 +26,21 @@ export function searchTracks(query: string, filter: TrackFilter, sort: TrackSort
   return invoke<Track[]>("search_tracks", { query, filter, sort });
 }
 
+/** The last tracks listened to, most recent first (issue #38). */
+export function getRecentlyPlayed(limit: number): Promise<Track[]> {
+  return invoke<Track[]>("get_recently_played", { limit });
+}
+
+/** The tracks that joined the library last, most recent first (issue #38). */
+export function getRecentlyAdded(limit: number): Promise<Track[]> {
+  return invoke<Track[]>("get_recently_added", { limit });
+}
+
+/** Called whenever a play has been added to the history. */
+export function listenHistory(onChange: () => void): Promise<UnlistenFn> {
+  return listen("history-changed", onChange);
+}
+
 /** Every genre in the library, for the filter chips (blank/NULL excluded). */
 export function listGenres(): Promise<string[]> {
   return invoke<string[]>("list_genres");

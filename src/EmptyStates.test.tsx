@@ -77,7 +77,7 @@ describe("OnboardingState", () => {
       screen.queryByText(/No results for/),
       "a genuinely empty library is not a failed search",
     ).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Scan a folder" }));
+    await user.click(screen.getByRole("button", { name: "Add music folder" }));
     expect(onScan).toHaveBeenCalledOnce();
   });
 

@@ -31,7 +31,7 @@ Everything ships together as v1.3.0.
       are touched, with no behaviour change.
 - [x] **37** Queue panel and Sound panel in the player bar. Every existing
       control and keyboard shortcut still works.
-- [ ] **38** Home page: last played, recently added, playlists, empty state.
+- [x] **38** Home page: last played, recently added, playlists, empty state.
 - [ ] **39** Mini player: new style, progress bar, title kept while paused.
 - [ ] **40** Settings grouped into Appearance, Audio and Library.
 

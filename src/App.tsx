@@ -35,6 +35,7 @@ import { ComingSoon } from "./ComingSoon";
 import { Cover } from "./Cover";
 import { NoResultsState, OnboardingState } from "./EmptyStates";
 import { FolderCrumb, FolderDetail } from "./FolderViews";
+import { Home } from "./Home";
 import { InlineName } from "./InlineName";
 import { NowPlaying } from "./NowPlaying";
 import { ScrollArea } from "./scrollMemory";
@@ -128,7 +129,7 @@ function App() {
   // Playlist awaiting delete confirmation in the app's own modal.
   const [deleteTarget, setDeleteTarget] = useState<Playlist | null>(null);
   // Active library view: song list, browse grid, or a specific group detail.
-  const [view, setView] = useState<View>({ kind: "songs" });
+  const [view, setView] = useState<View>({ kind: "home" });
   // The album-art-first Now Playing surface (issue #10). Kept separate from
   // `view` so closing it returns to whatever the library was showing.
   const [nowPlaying, setNowPlaying] = useState(false);
@@ -716,6 +717,15 @@ function App() {
     },
     [tab, nowPlaying],
   );
+  // A search or filter left on in the Library could hide what was clicked.
+  const openFromHome = useCallback(
+    (to: View) => {
+      setQuery("");
+      clearFilters();
+      setView(to);
+    },
+    [clearFilters],
+  );
   const toggleNowPlaying = useCallback(() => setNowPlaying((on) => !on), []);
 
   // A page and the track list inside it scroll separately.
@@ -739,6 +749,52 @@ function App() {
       </Shell>
     );
   }
+  // Scan progress and banners, for the pages a scan can be started from.
+  const messages = (
+    <>
+      {scanning && scanProg && (
+        <div className="progress" role="status" aria-label="Scanning your music folder">
+          <div className="progress-bar">
+            <div className="progress-fill" style={{ transform: `scaleX(${progressPct / 100})` }} />
+          </div>
+          <span className="progress-label">
+            Scanning… {scanProg.scanned.toLocaleString()}
+            {scanProg.totalFiles > 0
+              ? ` of ${scanProg.totalFiles.toLocaleString()} files`
+              : " files"}
+          </span>
+        </div>
+      )}
+
+      {scanNote && (
+        <p className="scan-note">
+          Scan finished — {scanNote}
+          {query.trim() !== "" && " · showing results for “" + query.trim() + "”"}
+        </p>
+      )}
+      {playerError && (
+        <div className="banner error" role="alert">
+          <span>{playerError}</span>
+          <button className="btn-ghost" onClick={() => setPlayerError(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {banner && (
+        <div className="banner error" role="alert">
+          <span>{banner}</span>
+          <button className="btn-ghost" onClick={() => setBanner(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div className="banner notice" role="status">
+          <span>{notice}</span>
+        </div>
+      )}
+    </>
+  );
   // The other menus are surfaces of their own: no library toolbar, no list.
   if (
     view.kind === "home" ||
@@ -755,7 +811,21 @@ function App() {
         onToggleNowPlaying={toggleNowPlaying}
         onQueueSaved={refreshPlaylists}
       >
-        {view.kind === "settings" ? <Settings /> : <ComingSoon page={view.kind} />}
+        {view.kind === "home" ? (
+          <Home
+            playerState={playerState}
+            playlists={playlists ?? []}
+            refreshKey={refreshKey}
+            scanning={scanning}
+            messages={messages}
+            onScan={() => void onScan()}
+            onOpen={openFromHome}
+          />
+        ) : view.kind === "settings" ? (
+          <Settings />
+        ) : (
+          <ComingSoon page={view.kind} />
+        )}
       </Shell>
     );
   }
@@ -970,47 +1040,7 @@ function App() {
         )}
       </div>
 
-      {scanning && scanProg && (
-        <div className="progress" role="status" aria-label="Scanning your music folder">
-          <div className="progress-bar">
-            <div className="progress-fill" style={{ transform: `scaleX(${progressPct / 100})` }} />
-          </div>
-          <span className="progress-label">
-            Scanning… {scanProg.scanned.toLocaleString()}
-            {scanProg.totalFiles > 0
-              ? ` of ${scanProg.totalFiles.toLocaleString()} files`
-              : " files"}
-          </span>
-        </div>
-      )}
-
-      {scanNote && (
-        <p className="scan-note">
-          Scan finished — {scanNote}
-          {query.trim() !== "" && " · showing results for “" + query.trim() + "”"}
-        </p>
-      )}
-      {playerError && (
-        <div className="banner error" role="alert">
-          <span>{playerError}</span>
-          <button className="btn-ghost" onClick={() => setPlayerError(null)}>
-            Dismiss
-          </button>
-        </div>
-      )}
-      {banner && (
-        <div className="banner error" role="alert">
-          <span>{banner}</span>
-          <button className="btn-ghost" onClick={() => setBanner(null)}>
-            Dismiss
-          </button>
-        </div>
-      )}
-      {notice && (
-        <div className="banner notice" role="status">
-          <span>{notice}</span>
-        </div>
-      )}
+      {messages}
 
       {!isGrid && !isPlaylists && !(groupKind === "folder" && (folderChildren?.length ?? 0) > 0) &&
         (

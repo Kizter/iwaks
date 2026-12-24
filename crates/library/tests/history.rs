@@ -70,6 +70,16 @@ fn newest_first_follows_when_a_track_joined_not_the_file_date() {
 }
 
 #[test]
+fn recently_added_is_the_top_of_newest_first() {
+    let mut lib = Library::open(":memory:").unwrap();
+    for (title, added) in [("A", 1_000), ("B", 3_000), ("C", 2_000)] {
+        lib.upsert_track_at(&track(title, 5), added).unwrap();
+    }
+    assert_eq!(titles(lib.recently_added(2).unwrap()), ["B", "C"]);
+    assert_eq!(titles(lib.recently_added(10).unwrap()), newest_first(&lib));
+}
+
+#[test]
 fn files_added_together_fall_back_to_the_file_date() {
     let mut lib = Library::open(":memory:").unwrap();
     lib.upsert_track_at(&track("Old file", 5), 1_000).unwrap();

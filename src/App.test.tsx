@@ -61,13 +61,14 @@ beforeEach(() => {
     },
   );
   const m = vi.mocked(api);
-  for (const list of [m.getTracks, m.searchTracks, m.getQueue]) list.mockResolvedValue(tracks);
+  for (const list of [m.getTracks, m.searchTracks, m.getQueue, m.getRecentlyAdded]) list.mockResolvedValue(tracks);
   for (const none of [m.listGenres, m.listDecades, m.getEqPresets, m.listAudioDevices]) {
     none.mockResolvedValue([]);
   }
   m.listPlaylists.mockResolvedValue([{ id: 1, name: "Night", trackCount: 2 }]);
   m.getPlaylistTracks.mockResolvedValue(tracks.slice(0, 2));
   m.getPlayerState.mockResolvedValue(player);
+  m.getRecentlyPlayed.mockResolvedValue([tracks[3], tracks[25]]);
   m.readCover.mockResolvedValue(null);
   m.getLyrics.mockResolvedValue(null);
   m.getAudioDevice.mockResolvedValue("");
@@ -76,7 +77,7 @@ beforeEach(() => {
   m.getOnlineCover.mockResolvedValue(false);
   m.getLogPath.mockResolvedValue(null);
   m.getTheme.mockResolvedValue("system");
-  for (const listen of [m.listenPlayer, m.listenScan, m.listenTheme]) {
+  for (const listen of [m.listenPlayer, m.listenScan, m.listenTheme, m.listenHistory]) {
     listen.mockResolvedValue(() => {});
   }
 });
@@ -93,8 +94,10 @@ const tab = (name: string) =>
   );
 const heading = (name: string) => screen.findByRole("heading", { level: 1, name });
 
+/** Start the app and go to Library > Songs. */
 async function open() {
   render(<App />);
+  await menu("Library");
   await screen.findByText("Song 0", { selector: ".track-title" });
 }
 
@@ -286,5 +289,81 @@ describe("player bar panels (issue #37)", () => {
     await userEvent.click(await queue.findByRole("button", { name: "Save as playlist" }));
     await userEvent.keyboard("{Escape}");
     expect(await queue.findByRole("button", { name: "Save as playlist" })).toBeInTheDocument();
+  });
+});
+
+describe("home (issue #38)", () => {
+  const section = async (name: string) => within(await screen.findByRole("region", { name }));
+
+  it("is where the app opens, with the last played track first", async () => {
+    render(<App />);
+    await heading("Home");
+    const played = await section("Last played");
+    expect(played.getByRole("heading", { level: 2 })).toHaveTextContent("Song 3");
+    await userEvent.click(played.getByRole("button", { name: "Play" }));
+    expect(api.playTracks).toHaveBeenCalledWith([tracks[3], tracks[25]], 0);
+    await userEvent.click(played.getByRole("button", { name: "Play Song 25" }));
+    expect(api.playTracks).toHaveBeenLastCalledWith([tracks[3], tracks[25]], 1);
+  });
+
+  it("pauses the last played track instead of restarting it", async () => {
+    vi.mocked(api).getRecentlyPlayed.mockResolvedValue([tracks[0]]);
+    vi.mocked(api).playTracks.mockClear();
+    render(<App />);
+    const played = await section("Last played");
+    await userEvent.click(await played.findByRole("button", { name: "Pause" }));
+    expect(api.playerTogglePlay).toHaveBeenCalled();
+    expect(api.playTracks).not.toHaveBeenCalled();
+  });
+
+  it("follows the history while it is open", async () => {
+    render(<App />);
+    await section("Last played");
+    vi.mocked(api).getRecentlyPlayed.mockResolvedValue([tracks[7]]);
+    vi.mocked(api).listenHistory.mock.lastCall![0]();
+    expect(await screen.findByRole("heading", { level: 2, name: "Song 7" })).toBeInTheDocument();
+  });
+
+  it("shows new music once per album, and opens it even if a search was left on", async () => {
+    await open();
+    await userEvent.type(screen.getByRole("searchbox"), "zzz");
+    await menu("Home");
+    const added = await section("Recently added");
+    expect(added.getAllByText(/^(Blue|Red)$/)).toHaveLength(2);
+    await userEvent.click(added.getByText("Red"));
+    await heading("Red");
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+  });
+
+  it("opens a playlist", async () => {
+    render(<App />);
+    await userEvent.click((await section("Playlists")).getByText("Night"));
+    await heading("Night");
+  });
+
+  it("leaves out what does not exist yet", async () => {
+    vi.mocked(api).getRecentlyPlayed.mockResolvedValue([]);
+    vi.mocked(api).listPlaylists.mockResolvedValue([]);
+    render(<App />);
+    await section("Recently added");
+    expect(screen.queryByRole("region", { name: "Last played" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Playlists" })).toBeNull();
+  });
+
+  it("asks for a folder when the library is empty, and reports problems there", async () => {
+    vi.mocked(api).getRecentlyAdded.mockResolvedValue([]);
+    vi.mocked(api).pickFolder.mockResolvedValue("C:\\Music");
+    vi.mocked(api).scanFolder.mockRejectedValueOnce(new Error("boom"));
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add music folder" }));
+    expect(api.scanFolder).toHaveBeenCalledWith("C:\\Music");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't start a scan");
+  });
+
+  it("says so when the lists cannot be read, and can try again", async () => {
+    vi.mocked(api).getRecentlyAdded.mockRejectedValueOnce(new Error("boom"));
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await section("Recently added");
   });
 });

@@ -477,6 +477,22 @@ fn search_tracks(
         .map_err(|e| e.to_string())
 }
 
+/// The last tracks listened to, for Home; `history-changed` says when to re-read.
+#[tauri::command]
+fn get_recently_played(limit: u32, state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+    open_lib(&state)?
+        .recently_played(limit)
+        .map_err(|e| e.to_string())
+}
+
+/// The tracks that joined the library last, for Home.
+#[tauri::command]
+fn get_recently_added(limit: u32, state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+    open_lib(&state)?
+        .recently_added(limit)
+        .map_err(|e| e.to_string())
+}
+
 /// Every genre in the library, for the filter chips.
 #[tauri::command]
 fn list_genres(state: State<'_, AppState>) -> Result<Vec<String>, String> {
@@ -1034,7 +1050,10 @@ pub fn run() {
                 let _ = iwaks_presence::register::register_protocol(&app_id, &exe);
             }
 
-            let plays = history::spawn_writer(db_path.clone());
+            let history_handle = app.handle().clone();
+            let plays = history::spawn_writer(db_path.clone(), move || {
+                let _ = history_handle.emit("history-changed", ());
+            });
             let play_tracker = Mutex::new(history::PlayTracker::default());
 
             let player = match Player::start(
@@ -1116,6 +1135,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_tracks,
             search_tracks,
+            get_recently_played,
+            get_recently_added,
             list_genres,
             list_decades,
             scan_folder,

@@ -1,8 +1,8 @@
-//! Play history (issue #35): what was listened to, and when.
+//! Play history (issue #35) and the lists the Home page shows (issue #38).
 
 use iwaks_core::track::Track;
 
-use crate::db::{row_to_track, Library, LibraryError, TRACK_COLUMNS_T};
+use crate::db::{row_to_track, Library, LibraryError, TrackSort, TRACK_COLUMNS, TRACK_COLUMNS_T};
 
 impl Library {
     /// Log one listen of `track_id` at `played_at` (unix seconds).
@@ -29,6 +29,17 @@ impl Library {
                ON h.track_id = t.id
              ORDER BY h.latest DESC
              LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map([limit], row_to_track)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The `limit` tracks that joined the library last, in the same order as
+    /// the "Newest first" sort.
+    pub fn recently_added(&self, limit: u32) -> Result<Vec<Track>, LibraryError> {
+        let order = TrackSort::Added.order_by("");
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT {TRACK_COLUMNS} FROM tracks ORDER BY {order} LIMIT ?1"
         ))?;
         let rows = stmt.query_map([limit], row_to_track)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

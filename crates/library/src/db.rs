@@ -173,7 +173,8 @@ pub enum TrackSort {
 }
 
 /// Column list shared by every track query.
-const TRACK_COLUMNS: &str = "id, path, title, artist, album, album_artist, genre, year, \
+pub(crate) const TRACK_COLUMNS: &str =
+    "id, path, title, artist, album, album_artist, genre, year, \
      track_no, disc_no, duration_ms, sample_rate, bit_depth, bitrate, format, \
      file_size, modified_at";
 /// Same list for the FTS join, where the bare names would be ambiguous.
@@ -189,7 +190,7 @@ const ORDER_ARTIST_ALBUM: &str =
 impl TrackSort {
     /// `ORDER BY` body, `alias`-prefixed for the FTS join (where bare column
     /// names would be ambiguous against `tracks_fts`).
-    fn order_by(self, alias: &str) -> String {
+    pub(crate) fn order_by(self, alias: &str) -> String {
         let col = |name: &str| {
             if alias.is_empty() {
                 name.to_string()

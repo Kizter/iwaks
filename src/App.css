@@ -514,6 +514,129 @@ body {
   color: var(--ink-strong);
 }
 
+/* ---------- home (issue #38) ---------- */
+
+.home-played {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 24px;
+  margin-bottom: 28px;
+}
+.home-last {
+  display: flex;
+  gap: 20px;
+  min-width: 0;
+}
+.home-last .cover {
+  flex: none;
+  width: clamp(140px, 17vw, 220px);
+  height: auto;
+  aspect-ratio: 1;
+  align-self: flex-start;
+  border-radius: var(--radius-lg);
+}
+.home-last-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+.home-last-text p {
+  margin: 0;
+}
+.home-label {
+  font-size: var(--font-md);
+  font-weight: 600;
+  color: var(--ink);
+}
+.home-last h2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-family: var(--family-display);
+  font-weight: 400;
+  font-size: var(--font-3xl);
+  line-height: 1.45;
+}
+.home-sub {
+  font-size: var(--font-md);
+  color: var(--text-dim);
+}
+.home-play {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.home-earlier {
+  min-width: 0;
+}
+.home-earlier h3 {
+  margin: 0 0 4px;
+  padding: 0 8px;
+  font-size: var(--font-md);
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.home-earlier ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.home-row:hover {
+  background: var(--mint);
+}
+.home-row:active {
+  background: var(--ice);
+}
+
+.shelf {
+  margin-bottom: 20px;
+}
+.shelf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.shelf-head h2 {
+  margin: 0;
+  font-family: var(--family-display);
+  font-weight: 400;
+  font-size: var(--font-2xl);
+  line-height: 1.5;
+}
+.shelf-row {
+  display: flex;
+  gap: 14px;
+  padding: 4px 2px 12px;
+  overflow-x: auto;
+}
+.shelf-row .group-card {
+  flex: none;
+  width: 164px;
+}
+
 /* ---------- library tabs, with the filters beside them ---------- */
 
 .library-bar {
