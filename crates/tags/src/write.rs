@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use iwaks_core::track::{AudioMetadata, TagEdits};
 
+use crate::fill::Temporary;
+use crate::flac::Flac;
 use crate::read::read_metadata;
 use crate::TagError;
 
@@ -42,7 +44,7 @@ pub fn backup_path(path: &Path) -> PathBuf {
 /// The tag type each container saves natively. Used only when a file has no
 /// primary tag yet — forcing ID3v2 onto FLAC/OGG/MP4 would be wrong; lofty
 /// would then have to convert on save. Matches `FileType::primary_tag_type`.
-fn primary_tag_type(file_type: FileType) -> TagType {
+pub(crate) fn primary_tag_type(file_type: FileType) -> TagType {
     match file_type {
         FileType::Flac | FileType::Vorbis | FileType::Opus => TagType::VorbisComments,
         FileType::Mp4 => TagType::Mp4Ilst,
@@ -61,6 +63,9 @@ fn primary_tag_type(file_type: FileType) -> TagType {
 /// applied. `None` fields remove that tag from the file.
 pub fn write_metadata(path: &Path, meta: &AudioMetadata) -> Result<(), TagError> {
     let mut tagged = lofty::read_from_path(path)?;
+    if tagged.file_type() == FileType::Flac {
+        return write_flac(path, meta);
+    }
     if tagged.primary_tag().is_none() {
         tagged.insert_tag(Tag::new(primary_tag_type(tagged.file_type())));
     }
@@ -77,6 +82,48 @@ pub fn write_metadata(path: &Path, meta: &AudioMetadata) -> Result<(), TagError>
 
     std::fs::copy(path, backup_path(path))?;
     tagged.save_to_path(path, WriteOptions::default())?;
+    Ok(())
+}
+
+/// The same for FLAC, which `lofty` can damage (see `flac.rs`). A field that
+/// already has its value is not touched, so a full date or a second artist
+/// survives an edit of something else.
+fn write_flac(path: &Path, meta: &AudioMetadata) -> Result<(), TagError> {
+    let current = read_metadata(path)?;
+    let mut file = Flac::open(path)?;
+    let mut comments = file.comments()?;
+    for (names, old, new) in [
+        (&["TITLE"][..], &current.title, &meta.title),
+        (&["ARTIST"], &current.artist, &meta.artist),
+        (&["ALBUM"], &current.album, &meta.album),
+        (&["ALBUMARTIST"], &current.album_artist, &meta.album_artist),
+        (&["GENRE"], &current.genre, &meta.genre),
+    ] {
+        if old != new || new.is_none() {
+            comments.set(names, new.as_deref());
+        }
+    }
+    for (names, old, new) in [
+        (&["DATE", "YEAR"][..], current.year, meta.year),
+        (&["TRACKNUMBER"], current.track_no, meta.track_no),
+        (&["DISCNUMBER"], current.disc_no, meta.disc_no),
+    ] {
+        if old != new || new.is_none() {
+            let new = new.map(|n| u32::try_from(n).map(|n| n.to_string()));
+            let new = new
+                .transpose()
+                .map_err(|_| TagError::Unsupported("tag value out of range".into()))?;
+            comments.set(names, new.as_deref());
+        }
+    }
+    file.set_comments(&comments);
+
+    let new = Temporary::beside(path);
+    file.write_to(&new.0)?;
+    std::fs::copy(path, backup_path(path))?;
+    // A file that is being played cannot always be replaced, but it can be
+    // written to; the backup covers that case.
+    std::fs::rename(&new.0, path).or_else(|_| std::fs::copy(&new.0, path).map(|_| ()))?;
     Ok(())
 }
 
@@ -246,6 +293,45 @@ mod tests {
             !backup_path(&p).exists(),
             "no stray .bak for untaggable files"
         );
+    }
+
+    #[test]
+    fn editing_a_flac_without_padding_keeps_it_whole() {
+        use crate::flac::tests::{comments, flac, sound};
+        // The bitrate is worked out from the file size, tags included.
+        let tags_of = |p: &Path| AudioMetadata {
+            bitrate: None,
+            ..read_metadata(p).unwrap()
+        };
+        let tmp = TempDir::new("w-flac");
+        let own = comments(&["TITLE=Old", "ARTIST=One", "ARTIST=Two", "DATE=1977-05-08"]);
+        // `lofty` damaged both of these.
+        for (name, blocks) in [
+            ("bare.flac", vec![]),
+            ("seek.flac", vec![(4, own), (3, vec![0x55; 36])]),
+        ] {
+            let p = tmp.path(name);
+            std::fs::write(&p, flac(&blocks)).unwrap();
+            let mut meta = tags_of(&p);
+            meta.title = Some("New".into());
+            meta.genre = Some("Rock".into());
+            write_metadata(&p, &meta).unwrap();
+
+            assert_eq!(tags_of(&p), meta);
+            assert_eq!(std::fs::read(backup_path(&p)).unwrap(), flac(&blocks));
+            let file = Flac::open(&p).unwrap();
+            assert_eq!(file.blocks.len(), blocks.len().max(1) + 1);
+            assert!(std::fs::read(&p).unwrap().ends_with(&sound()));
+            if name == "seek.flac" {
+                let tags = file.comments().unwrap();
+                assert_eq!(tags.get(&["DATE"]).as_deref(), Some("1977-05-08"));
+            }
+
+            meta.year = None;
+            meta.artist = None;
+            write_metadata(&p, &meta).unwrap();
+            assert_eq!(tags_of(&p), meta);
+        }
     }
 
     use iwaks_core::track::TagEdits;

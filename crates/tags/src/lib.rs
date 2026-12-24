@@ -2,6 +2,8 @@
 //! writing + backup lands with the tag editor in M4).
 
 pub mod cover;
+pub mod fill;
+mod flac;
 pub mod lyrics;
 pub mod read;
 pub mod write;

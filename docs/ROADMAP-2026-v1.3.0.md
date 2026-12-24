@@ -63,7 +63,7 @@ every sandbox limit has a failing-extension test.
       offline against recorded responses. Not published yet: that needs user approval.
 - [x] **47** Search page: local results while typing, extension results on
       Enter, isolated errors, stale results discarded.
-- [ ] **48** Tag filling and cover writing in `crates/tags`, without `.bak` and
+- [x] **48** Tag filling and cover writing in `crates/tags`, without `.bak` and
       without overwriting existing tags.
 - [ ] **49** Download queue: three at a time, `.part` files, resume, validation,
       safe file names, persisted across restarts, added to Library when saved.
