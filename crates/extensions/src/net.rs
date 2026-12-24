@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use ureq::config::Config;
 use ureq::http::{self, Uri};
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::unversioned::transport::{
+    time, Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
+};
 use url::Url;
 
 use crate::{DomainPattern, Manifest};
@@ -31,6 +33,9 @@ const RESERVED_HEADERS: [&str; 9] = [
     "transfer-encoding",
     "upgrade",
 ];
+
+/// How long a server may send nothing at all.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Why a request was not made or not finished. The messages reach the
 /// extension's author through the script, and the user if it does not cope.
@@ -98,18 +103,40 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
+/// An answer whose body is read bit by bit.
+pub struct Download {
+    pub status: u16,
+    headers: http::HeaderMap,
+    body: ureq::BodyReader<'static>,
+}
+
+impl Download {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)?.to_str().ok()
+    }
+
+    /// 0 at the end, which may come too early.
+    pub fn read(&mut self, buffer: &mut [u8]) -> Result<usize, NetError> {
+        self.body.read(buffer).map_err(|e| failure(e.into()))
+    }
+}
+
 impl Network {
     /// Any host on the internet, for fetching registries and packages.
     pub fn public() -> Self {
-        Self::new(None, false)
+        Self::new(None, false, PATIENCE)
     }
 
     /// The hosts an installed extension was allowed.
     pub fn of(manifest: &Manifest) -> Self {
-        Self::new(Some(manifest.domains.clone()), manifest.local_network)
+        Self::new(
+            Some(manifest.domains.clone()),
+            manifest.local_network,
+            PATIENCE,
+        )
     }
 
-    fn new(domains: Option<Vec<DomainPattern>>, local: bool) -> Self {
+    fn new(domains: Option<Vec<DomainPattern>>, local: bool, patience: Duration) -> Self {
         let config = Config::builder()
             .http_status_as_error(false)
             .max_redirects(0)
@@ -117,7 +144,15 @@ impl Network {
             .user_agent(USER_AGENT)
             // A proxy would look names up itself, past the resolver below.
             .proxy(None)
+            .timeout_resolve(Some(patience))
+            .timeout_connect(Some(patience))
+            .timeout_send_request(Some(patience))
+            .timeout_recv_response(Some(patience))
             .build();
+        let connector = Patient {
+            inner: DefaultConnector::default(),
+            patience,
+        };
         let resolver = GuardedResolver {
             local,
             inner: DefaultResolver::default(),
@@ -125,7 +160,7 @@ impl Network {
         Self {
             domains,
             local,
-            agent: ureq::Agent::with_parts(config, DefaultConnector::default(), resolver),
+            agent: ureq::Agent::with_parts(config, connector, resolver),
         }
     }
 
@@ -133,15 +168,38 @@ impl Network {
     /// Any status is an answer, 404 included.
     pub fn fetch(
         &self,
-        mut request: Request,
+        request: Request,
         limit: u64,
         deadline: Instant,
     ) -> Result<Response, NetError> {
-        for (name, _) in &request.headers {
-            if RESERVED_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
-                return Err(NetError::BadHeader(name.clone()));
-            }
-        }
+        check_headers(&request)?;
+        let (answer, url) = self.follow(request, Some(deadline))?;
+        read(answer, url, limit)
+    }
+
+    /// The same for something large: it may take as long as it needs, but the
+    /// server may not fall silent for longer than 30 seconds.
+    pub fn download(&self, mut request: Request) -> Result<Download, NetError> {
+        check_headers(&request)?;
+        // Packed bytes could not be counted or continued.
+        request
+            .headers
+            .push(("accept-encoding".into(), "identity".into()));
+        let (answer, _) = self.follow(request, None)?;
+        let (parts, body) = answer.into_parts();
+        Ok(Download {
+            status: parts.status.as_u16(),
+            headers: parts.headers,
+            body: body.into_reader(),
+        })
+    }
+
+    /// Returns the first answer that is not a redirect, and where it is from.
+    fn follow(
+        &self,
+        mut request: Request,
+        deadline: Option<Instant>,
+    ) -> Result<(http::Response<ureq::Body>, Url), NetError> {
         for _ in 0..=MAX_REDIRECTS {
             self.check(&request.url)?;
             let answer = self.send(&request, deadline)?;
@@ -152,7 +210,7 @@ impl Network {
                 .filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308))
                 .and_then(|l| l.to_str().ok());
             let Some(target) = target else {
-                return read(answer, request.url, limit);
+                return Ok((answer, request.url));
             };
             let next = request
                 .url
@@ -160,9 +218,10 @@ impl Network {
                 .map_err(|_| NetError::BadAddress(shorten(target)))?;
             if next.origin() != request.url.origin() {
                 // They may hold a token meant for the first host only.
-                request
-                    .headers
-                    .retain(|(name, _)| name.eq_ignore_ascii_case("range"));
+                request.headers.retain(|(name, _)| {
+                    let name = name.to_ascii_lowercase();
+                    matches!(name.as_str(), "range" | "if-range" | "accept-encoding")
+                });
             }
             if !matches!(status, 307 | 308) {
                 request.method = Method::Get;
@@ -191,10 +250,10 @@ impl Network {
     fn send(
         &self,
         request: &Request,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Result<http::Response<ureq::Body>, NetError> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left < Duration::from_millis(1) {
+        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        if left.is_some_and(|left| left < Duration::from_millis(1)) {
             return Err(NetError::TimedOut);
         }
         let mut builder = http::Request::builder().uri(request.url.as_str());
@@ -210,13 +269,13 @@ impl Network {
             Method::Get => {
                 let request = builder.method("GET").body(()).map_err(bad)?;
                 let request = self.agent.configure_request(request);
-                self.agent.run(request.timeout_global(Some(left)).build())
+                self.agent.run(request.timeout_global(left).build())
             }
             Method::Post => {
                 let body = request.body.as_str();
                 let request = builder.method("POST").body(body).map_err(bad)?;
                 let request = self.agent.configure_request(request);
-                self.agent.run(request.timeout_global(Some(left)).build())
+                self.agent.run(request.timeout_global(left).build())
             }
         };
         sent.map_err(|e| match e {
@@ -226,6 +285,15 @@ impl Network {
             e => failure(e),
         })
     }
+}
+
+fn check_headers(request: &Request) -> Result<(), NetError> {
+    for (name, _) in &request.headers {
+        if RESERVED_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+            return Err(NetError::BadHeader(name.clone()));
+        }
+    }
+    Ok(())
 }
 
 fn read(
@@ -272,6 +340,53 @@ fn failure(e: ureq::Error) -> NetError {
 
 fn shorten(text: &str) -> String {
     text.chars().take(200).collect()
+}
+
+/// Gives up on a server that falls silent. `ureq` itself can only limit the
+/// time for a whole body, and nobody knows how long 1.4 GB should take.
+#[derive(Debug)]
+struct Patient<T> {
+    inner: T,
+    patience: Duration,
+}
+
+impl Connector for Patient<DefaultConnector> {
+    type Out = Patient<Box<dyn Transport>>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let patience = self.patience;
+        let transport = self.inner.connect(details, chained)?;
+        Ok(transport.map(|inner| Patient { inner, patience }))
+    }
+}
+
+impl Transport for Patient<Box<dyn Transport>> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.inner.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.inner.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, mut timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        if *timeout.after > self.patience {
+            timeout.after = time::Duration::Exact(self.patience);
+        }
+        self.inner.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.inner.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.inner.is_tls()
+    }
 }
 
 /// Looks a name up and keeps only the addresses that may be connected to.
@@ -563,6 +678,40 @@ mod tests {
             start + Duration::from_millis(400),
         );
         assert_eq!(result, Err(NetError::TimedOut));
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_download_may_be_slow_but_not_silent() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n");
+            // Slower in total than the client's patience, but never for long.
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = stream.write_all(b"x");
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let domains = manifest(&["127.0.0.1"], true).domains;
+        let network = Network::new(Some(domains), true, Duration::from_millis(500));
+        let mut answer = network
+            .download(Request::get(url.parse().unwrap()))
+            .unwrap();
+        assert_eq!(answer.header("Content-Length"), Some("99"));
+        let start = Instant::now();
+        let mut received = 0;
+        let end = loop {
+            match answer.read(&mut [0; 10]) {
+                Ok(n) => received += n,
+                Err(e) => break e,
+            }
+        };
+        assert_eq!((received, end), (8, NetError::TimedOut));
         assert!(start.elapsed() < Duration::from_secs(3));
     }
 

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use iwaks_core::track::TagEdits;
 use serde::Serialize;
 use serde_json::{json, Value};
 use url::Url;
@@ -20,6 +21,7 @@ const MAX_SONGS: usize = 500;
 const MAX_TEXT_CHARS: usize = 300;
 const MAX_ID_BYTES: usize = 2000;
 const MAX_QUALITIES: usize = 8;
+const MAX_OPTIONS: usize = 20;
 const MAX_COVER_BYTES: u64 = 5 * 1024 * 1024;
 const COVER_TIME: Duration = Duration::from_secs(20);
 
@@ -46,6 +48,34 @@ pub struct SearchPage {
     pub next_page: Option<u32>,
 }
 
+/// What can be downloaded for a song.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Resolved {
+    pub options: Vec<Choice>,
+    #[serde(skip)]
+    pub tags: TagEdits,
+    #[serde(skip)]
+    pub cover_url: Option<Url>,
+}
+
+/// One quality of a song, as the extension describes it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+    pub format: Option<String>,
+    pub bit_depth: Option<i64>,
+    pub sample_rate: Option<i64>,
+    pub size_bytes: Option<u64>,
+    /// The page has no use for these, and they may hold a token.
+    #[serde(skip)]
+    pub url: Url,
+    #[serde(skip)]
+    pub headers: Vec<(String, String)>,
+}
+
 /// Keeps one [`Sandbox`] per extension, so that a call that will not stop is
 /// noticed by the next one.
 #[derive(Default)]
@@ -70,6 +100,22 @@ impl Runner {
             extension.storage,
         )?;
         Ok((search_page(&output.value)?, output.storage))
+    }
+
+    /// Ask what can be downloaded for a song. Like [`Self::search`] otherwise.
+    pub fn resolve(
+        &self,
+        extension: Runnable,
+        song_id: &str,
+    ) -> Result<(Resolved, Storage), CallError> {
+        let sandbox = self.sandbox(extension.manifest, &extension.script);
+        let output = sandbox.call(
+            Action::Resolve,
+            &json!({ "id": song_id }),
+            &extension.settings,
+            extension.storage,
+        )?;
+        Ok((resolved(&output.value)?, output.storage))
     }
 
     fn sandbox(&self, manifest: Manifest, script: &str) -> Arc<Sandbox> {
@@ -112,6 +158,47 @@ fn song(item: &Value) -> Option<Song> {
         cover_url: item["coverUrl"].as_str().map(str::to_string),
         license: text(&item["license"]),
         qualities: qualities.filter_map(text).take(MAX_QUALITIES).collect(),
+    })
+}
+
+fn resolved(answer: &Value) -> Result<Resolved, CallError> {
+    let options = answer["options"]
+        .as_array()
+        .ok_or(CallError::NotUnderstood)?;
+    let tags = &answer["tags"];
+    Ok(Resolved {
+        options: options
+            .iter()
+            .filter_map(choice)
+            .take(MAX_OPTIONS)
+            .collect(),
+        tags: TagEdits {
+            title: text(&tags["title"]).unwrap_or_default(),
+            artist: text(&tags["artist"]),
+            album: text(&tags["album"]),
+            album_artist: text(&tags["albumArtist"]),
+            genre: text(&tags["genre"]),
+            year: tags["year"].as_i64(),
+            track_no: tags["trackNo"].as_i64(),
+            disc_no: tags["discNo"].as_i64(),
+        },
+        cover_url: answer["coverUrl"].as_str().and_then(|u| u.parse().ok()),
+    })
+}
+
+fn choice(item: &Value) -> Option<Choice> {
+    let headers = item["headers"].as_object().into_iter().flatten();
+    Some(Choice {
+        id: text(&item["id"])?,
+        label: text(&item["label"])?,
+        format: text(&item["format"]),
+        bit_depth: item["bitDepth"].as_i64(),
+        sample_rate: item["sampleRate"].as_i64(),
+        size_bytes: item["sizeBytes"].as_u64(),
+        url: item["url"].as_str()?.parse().ok()?,
+        headers: headers
+            .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
+            .collect(),
     })
 }
 
@@ -217,6 +304,32 @@ mod tests {
         for odd in [json!(null), json!([]), json!({ "items": "none" })] {
             assert_eq!(search_page(&odd), Err(CallError::NotUnderstood));
         }
+    }
+
+    #[test]
+    fn reads_what_can_be_downloaded() {
+        let good = json!({
+            "id": "flac", "label": "FLAC", "format": "flac", "bitDepth": 24, "sampleRate": null,
+            "sizeBytes": 5, "url": "https://a.org/a.flac", "headers": { "X-Key": "k", "odd": 1 }
+        });
+        let answer = json!({
+            "options": [good, { "id": "x", "label": "No address" }, null],
+            "tags": { "title": "T", "trackNo": 3, "year": "1999", "genre": "" },
+            "coverUrl": "nonsense"
+        });
+        let r = resolved(&answer).unwrap();
+        assert_eq!(r.options.len(), 1);
+        assert_eq!(r.options[0].headers, [("X-Key".into(), "k".into())]);
+        assert_eq!((r.tags.title.as_str(), r.tags.track_no), ("T", Some(3)));
+        assert_eq!((r.tags.year, r.tags.genre, r.cover_url), (None, None, None));
+        let shown = serde_json::to_string(&r.options).unwrap();
+        assert!(!shown.contains("a.org") && !shown.contains("X-Key"));
+
+        assert!(resolved(&json!({ "options": [] }))
+            .unwrap()
+            .options
+            .is_empty());
+        assert_eq!(resolved(&json!({})), Err(CallError::NotUnderstood));
     }
 
     #[test]

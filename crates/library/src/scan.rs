@@ -190,6 +190,15 @@ pub fn scan_files(
     Ok(report)
 }
 
+/// Add or update one file. Returns the track's id.
+pub fn add_file(lib: &mut Library, path: &Path) -> Result<i64, LibraryError> {
+    let stat = std::fs::metadata(path)?;
+    let meta = read_metadata(path).map_err(|e| LibraryError::Invalid(e.to_string()))?;
+    let size = stat.len() as i64;
+    let track = Track::from_metadata(&path.to_string_lossy(), &meta, size, modified_secs(&stat));
+    lib.upsert_track(&track)
+}
+
 /// Normalized path key for DB lookups: case-insensitive on all platforms,
 /// and `/`/`\` equivalent — a file picked from a dialog can carry either
 /// separator on Windows, while walking a folder yields the other.

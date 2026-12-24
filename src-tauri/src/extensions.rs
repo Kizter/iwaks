@@ -210,7 +210,7 @@ pub fn set_extension_setting(
 
 /// Several of these run at once and each may wait half a minute, so they get
 /// threads meant for waiting.
-async fn waiting<T: Send + 'static>(
+pub async fn waiting<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(work)

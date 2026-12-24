@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use iwaks_core::track::{TagEdits, Track};
+use iwaks_extensions::downloads::Queue;
 use iwaks_extensions::runner::Runner;
 use iwaks_library::db::{Library, TrackFilter, TrackSort};
 use iwaks_library::persist::EqPreset;
@@ -17,6 +18,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub mod cover;
+mod downloads;
 mod extensions;
 pub mod history;
 pub mod persist;
@@ -39,6 +41,8 @@ pub struct AppState {
     pending_extension: extensions::PendingSlot,
     /// Runs extensions for the Search page (issue #47).
     extension_runner: Arc<Runner>,
+    /// Songs being downloaded (issue #49).
+    downloads: Arc<Queue>,
 }
 
 /// Payload pushed to the frontend during / after a scan.
@@ -1110,6 +1114,9 @@ pub fn run() {
 
             let persist = persist::Persist::spawn(db_path.clone(), Arc::clone(&player_cell));
 
+            let extension_runner = Arc::default();
+            let downloads = downloads::start(app.handle(), &db_path, &extension_runner);
+
             app.manage(AppState {
                 db_path,
                 scanning: Arc::new(AtomicBool::new(false)),
@@ -1118,7 +1125,8 @@ pub fn run() {
                 cover_memo,
                 persist,
                 pending_extension: Default::default(),
-                extension_runner: Default::default(),
+                extension_runner,
+                downloads,
             });
 
             // Auto-open the mini player while the main window is minimized,
@@ -1157,6 +1165,13 @@ pub fn run() {
             extensions::set_extension_setting,
             extensions::search_extension,
             extensions::get_extension_cover,
+            downloads::get_download_options,
+            downloads::add_download,
+            downloads::get_downloads,
+            downloads::cancel_download,
+            downloads::retry_download,
+            downloads::dismiss_download,
+            downloads::get_downloaded_songs,
             get_recently_played,
             get_recently_added,
             list_genres,

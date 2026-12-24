@@ -3,6 +3,7 @@
 
 use std::io::{Cursor, Read, Write};
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -81,12 +82,49 @@ pub(crate) fn reply(status: &str, headers: &str, body: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-pub(crate) fn manifest(domains: &[&str], local_network: bool) -> Manifest {
-    let json = json!({
+pub(crate) fn manifest_json(domains: &[&str], local_network: bool) -> String {
+    json!({
         "id": "demo", "name": "Demo", "version": "1.0.0", "apiVersion": 1,
         "domains": domains, "localNetwork": local_network
-    });
-    Manifest::parse(json.to_string().as_bytes()).unwrap()
+    })
+    .to_string()
+}
+
+pub(crate) fn manifest(domains: &[&str], local_network: bool) -> Manifest {
+    Manifest::parse(manifest_json(domains, local_network).as_bytes()).unwrap()
+}
+
+/// 24-bit stereo at 96 kHz with this many bytes of sound, rounded up.
+pub(crate) fn silent_wav(bytes: usize) -> Vec<u8> {
+    let bytes = bytes.div_ceil(12) * 12;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + bytes as u32).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    wav.extend(96_000u32.to_le_bytes());
+    wav.extend(576_000u32.to_le_bytes());
+    wav.extend(b"\x06\0\x18\0data");
+    wav.extend((bytes as u32).to_le_bytes());
+    wav.resize(wav.len() + bytes, 0);
+    wav
+}
+
+/// An empty folder, removed at the end.
+pub(crate) struct TempDir(pub PathBuf);
+
+impl TempDir {
+    pub fn new(name: &str) -> Self {
+        let id = std::process::id();
+        let dir = std::env::temp_dir().join(format!("iwaks-extensions-{id}-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 pub(crate) fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {

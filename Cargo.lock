@@ -1629,9 +1629,12 @@ dependencies = [
 name = "iwaks-extensions"
 version = "0.3.0"
 dependencies = [
+ "iwaks-core",
  "iwaks-library",
  "iwaks-log",
+ "iwaks-tags",
  "rquickjs",
+ "rusqlite",
  "semver",
  "serde",
  "serde_json",

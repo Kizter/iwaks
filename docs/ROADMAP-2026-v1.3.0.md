@@ -65,7 +65,7 @@ every sandbox limit has a failing-extension test.
       Enter, isolated errors, stale results discarded.
 - [x] **48** Tag filling and cover writing in `crates/tags`, without `.bak` and
       without overwriting existing tags.
-- [ ] **49** Download queue: three at a time, `.part` files, resume, validation,
+- [x] **49** Download queue: three at a time, `.part` files, resume, validation,
       safe file names, persisted across restarts, added to Library when saved.
 - [ ] **50** Download UI and the Downloads group in Settings.
 

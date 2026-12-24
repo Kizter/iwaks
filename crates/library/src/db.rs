@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use iwaks_core::track::Track;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 /// Schema v1: denormalized tracks table + FTS5 external-content index.
@@ -151,10 +151,37 @@ CREATE TABLE extension_settings (
 );
 ";
 
+/// Schema v7: downloads (issue #49).
+///
+/// The song is described here because its extension may be gone by the time it
+/// is shown. `state` never says "downloading": that is known only while it
+/// happens, so after a crash nothing here is wrong.
+const SCHEMA_V7: &str = "
+CREATE TABLE downloads (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    extension_id TEXT    NOT NULL,
+    song_id      TEXT    NOT NULL,
+    option_id    TEXT    NOT NULL,
+    quality      TEXT    NOT NULL,
+    title        TEXT    NOT NULL,
+    artist       TEXT,
+    album        TEXT,
+    cover_url    TEXT,
+    folder       TEXT    NOT NULL,
+    state        TEXT    NOT NULL DEFAULT 'queued',
+    error        TEXT,
+    validator    TEXT,
+    track_id     INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+    dismissed    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX idx_downloads_track ON downloads(track_id);
+";
+
 /// Every step in order: `SCHEMAS[n]` takes a database from v`n` to v`n + 1`.
 /// Released steps are frozen; a change to the schema is a new step.
-const SCHEMAS: [&str; 6] = [
-    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6,
+const SCHEMAS: [&str; 7] = [
+    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
 ];
 const LATEST_SCHEMA: i32 = SCHEMAS.len() as i32;
 
@@ -174,6 +201,13 @@ pub enum LibraryError {
     UnsupportedSchema(i32),
     #[error("could not back up the library before updating it: {0}")]
     Backup(String),
+}
+
+impl LibraryError {
+    /// Another connection is writing, for instance a scan; try again later.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Sql(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy))
+    }
 }
 
 /// Optional narrowing applied to every track query (issue #20).
@@ -675,7 +709,7 @@ mod tests {
 
     #[test]
     fn every_older_database_opens_with_its_data() {
-        for version in 1..=5 {
+        for version in 1..=6 {
             let tmp = TempDb::new(&format!("v{version}"));
             drop(old_database(&tmp.path(), version));
 
