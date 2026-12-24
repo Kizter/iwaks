@@ -1,8 +1,8 @@
 # Fetches libmpv-2.dll (mpv dev build) for local dev / CI on Windows.
 # Output: src-tauri\libmpv\libmpv-2.dll  (+ copied into target\debug if the dev exe exists)
 #
-# Primary source: GitHub releases of shinchiro/mpv-winbuild-cmake — release
-# assets are direct CDN downloads (no Cloudflare challenge, unlike SourceForge).
+# Source: the SourceForge archive of shinchiro/mpv-winbuild-cmake. Its GitHub
+# releases hold the same files, but are deleted after about two months.
 # The archive is .7z, so we also fetch 7zr.exe (7-Zip standalone, extract-only)
 # into %TEMP% once.
 $ErrorActionPreference = "Stop"
@@ -12,21 +12,20 @@ $DestDir = Join-Path $Root "src-tauri\libmpv"
 New-Item -ItemType Directory -Force -Path $DestDir | Out-Null
 
 # Pin the mpv dev build (tag = release date, commit = mpv git hash).
-$Tag = "20260924"
-$Commit = "2a4eb8067c"
+$Tag = "20260927"
+$Commit = "a1bf4b6559"
+$Sha256 = "3a80c48d271a8aa77f7b6617cd7f182a87370361cd23635562927c9eac74ac5c"
 $ArcName = "mpv-dev-x86_64-$Tag-git-$Commit.7z"
-$ArcUrl = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$Tag/$ArcName"
+$ArcUrl = "https://downloads.sourceforge.net/project/mpv-player-windows/libmpv/$ArcName"
 $Arc = Join-Path $env:TEMP $ArcName
 
 # --- download the archive ---
-if (-not (Test-Path $Arc) -or (Get-Item $Arc).Length -lt 1000000) {
+if (-not (Test-Path $Arc) -or (Get-FileHash $Arc).Hash -ne $Sha256) {
   Remove-Item $Arc -ErrorAction SilentlyContinue
-  & curl.exe -L -sS --max-time 600 -o $Arc $ArcUrl
-  if (-not (Test-Path $Arc)) { throw "download failed: $ArcUrl" }
-  $b = [System.IO.File]::ReadAllBytes($Arc)[0..1]
-  if ($b[0] -ne 0x37) {
-    throw ("downloaded file is not a 7z archive (magic {0:X2}{1:X2})" -f $b[0], $b[1])
-  }
+  & curl.exe -f -L -sS --retry 3 --max-time 600 -o $Arc $ArcUrl
+  if ($LASTEXITCODE -ne 0) { throw "download failed: $ArcUrl" }
+  $Got = (Get-FileHash $Arc).Hash
+  if ($Got -ne $Sha256) { throw "not the pinned file: $ArcUrl has SHA-256 $Got" }
 }
 
 # --- ensure an extractor (7-Zip standalone handles .7z) ---
