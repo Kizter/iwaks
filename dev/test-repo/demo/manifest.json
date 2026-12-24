@@ -1,0 +1,26 @@
+{
+  "id": "demo",
+  "name": "Demo",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "domains": [
+    "example.org"
+  ],
+  "settings": [
+    {
+      "key": "server",
+      "label": "Server name",
+      "type": "text"
+    },
+    {
+      "key": "token",
+      "label": "Access token",
+      "type": "secret"
+    },
+    {
+      "key": "lossless",
+      "label": "Lossless only",
+      "type": "toggle"
+    }
+  ]
+}

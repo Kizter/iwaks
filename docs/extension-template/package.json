@@ -1,0 +1,11 @@
+{
+  "name": "my-iwaks-extensions",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.2" },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "try": "node tools/try.mjs",
+    "pack": "node tools/pack.mjs"
+  }
+}

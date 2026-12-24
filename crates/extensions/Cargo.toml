@@ -1,0 +1,27 @@
+[package]
+name = "iwaks-extensions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Extension repos and packages: reading and checking what a repo offers"
+
+[dependencies]
+iwaks-core.workspace = true
+iwaks-library.workspace = true
+iwaks-log.workspace = true
+iwaks-tags.workspace = true
+# The JavaScript engine (QuickJS-ng), built from C by its own build script.
+rquickjs = "0.15"
+semver = { version = "1", features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+# Exact minor: the resolver hook in `net.rs` is outside ureq's semver promise.
+ureq = { version = "~3.4", default-features = false, features = ["rustls", "gzip"] }
+url = { version = "2", features = ["serde"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+rusqlite.workspace = true

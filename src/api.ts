@@ -3,18 +3,28 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   CrossfadeSettings,
+  DownloadFolder,
+  DownloadItem,
+  DownloadOption,
+  DownloadProgress,
   EqPreset,
+  ExtensionOverview,
+  ExtensionSetting,
   Lyrics,
-  Playlist,
+  PendingExtension,
+  SearchAnswer,
   PlayerState,
-  ReplayGainMode,
+  ImportedPlaylist,
+  Playlist,
   RepeatMode,
+  ReplayGainMode,
   ScanEvent,
   ScanProgress,
   TagEdits,
   Track,
   TrackFilter,
   TrackSort,
+  WantedSong,
 } from "./types";
 
 /** Tracks in the library, narrowed and ordered by the filter bar (issues #20/#21). */
@@ -24,6 +34,21 @@ export function getTracks(filter: TrackFilter, sort: TrackSort): Promise<Track[]
 
 export function searchTracks(query: string, filter: TrackFilter, sort: TrackSort): Promise<Track[]> {
   return invoke<Track[]>("search_tracks", { query, filter, sort });
+}
+
+/** The last tracks listened to, most recent first (issue #38). */
+export function getRecentlyPlayed(limit: number): Promise<Track[]> {
+  return invoke<Track[]>("get_recently_played", { limit });
+}
+
+/** The tracks that joined the library last, most recent first (issue #38). */
+export function getRecentlyAdded(limit: number): Promise<Track[]> {
+  return invoke<Track[]>("get_recently_added", { limit });
+}
+
+/** Called whenever a play has been added to the history. */
+export function listenHistory(onChange: () => void): Promise<UnlistenFn> {
+  return listen("history-changed", onChange);
 }
 
 /** Every genre in the library, for the filter chips (blank/NULL excluded). */
@@ -342,9 +367,9 @@ export function reorderPlaylist(playlistId: number, trackIds: number[]): Promise
   return invoke<void>("reorder_playlist", { playlistId, trackIds });
 }
 
-/** Import an `.m3u` file as a new playlist; resolves to its id. */
-export function importM3u(path: string): Promise<number> {
-  return invoke<number>("import_m3u", { path });
+/** Import an `.m3u` file as a new playlist. */
+export function importM3u(path: string): Promise<ImportedPlaylist> {
+  return invoke<ImportedPlaylist>("import_m3u", { path });
 }
 
 export function exportM3u(playlistId: number, path: string): Promise<void> {
@@ -383,4 +408,118 @@ export async function listenPlayer(
     unState();
     unErr();
   };
+}
+
+// ---------- extensions (issue #45) ----------
+
+export function getExtensions(): Promise<ExtensionOverview> {
+  return invoke<ExtensionOverview>("get_extensions");
+}
+
+export function addRepo(address: string): Promise<void> {
+  return invoke<void>("add_repo", { address });
+}
+
+/** Download a repo's list again, to see new versions. */
+export function refreshRepo(url: string): Promise<void> {
+  return invoke<void>("refresh_repo", { url });
+}
+
+export function removeRepo(url: string): Promise<void> {
+  return invoke<void>("remove_repo", { url });
+}
+
+/** Download and check an extension; nothing is installed yet. */
+export function prepareExtension(repoUrl: string, id: string): Promise<PendingExtension> {
+  return invoke<PendingExtension>("prepare_extension", { repoUrl, id });
+}
+
+/** Install what `prepareExtension` returned last. */
+export function installExtension(id: string, version: string): Promise<void> {
+  return invoke<void>("install_extension", { id, version });
+}
+
+export function setExtensionEnabled(id: string, enabled: boolean): Promise<void> {
+  return invoke<void>("set_extension_enabled", { id, enabled });
+}
+
+export function removeExtension(id: string): Promise<void> {
+  return invoke<void>("remove_extension", { id });
+}
+
+export function getExtensionSettings(id: string): Promise<ExtensionSetting[]> {
+  return invoke<ExtensionSetting[]>("get_extension_settings", { id });
+}
+
+/** An empty text clears the setting. */
+export function setExtensionSetting(
+  id: string,
+  key: string,
+  value: string | boolean,
+): Promise<void> {
+  return invoke<void>("set_extension_setting", { id, key, value });
+}
+
+/** Ask one extension for a page of results; pages start at 1. */
+export function searchExtension(id: string, query: string, page: number): Promise<SearchAnswer> {
+  return invoke<SearchAnswer>("search_extension", { id, query, page });
+}
+
+/** A result's cover as a `data:` URL, or `null` when there is none. */
+export function getExtensionCover(id: string, url: string): Promise<string | null> {
+  return invoke<string | null>("get_extension_cover", { id, url });
+}
+
+// ---------- downloads (issue #50) ----------
+
+/** Asks the extension, so it can take a few seconds. */
+export function getDownloadOptions(extensionId: string, songId: string): Promise<DownloadOption[]> {
+  return invoke<DownloadOption[]>("get_download_options", { extensionId, songId });
+}
+
+export function addDownload(song: WantedSong): Promise<number> {
+  return invoke<number>("add_download", { song });
+}
+
+export function getDownloads(): Promise<DownloadItem[]> {
+  return invoke<DownloadItem[]>("get_downloads");
+}
+
+/** Extension and song id of what was downloaded and is still in the library. */
+export function getDownloadedSongs(): Promise<Array<[string, string]>> {
+  return invoke<Array<[string, string]>>("get_downloaded_songs");
+}
+
+export function cancelDownload(id: number): Promise<void> {
+  return invoke<void>("cancel_download", { id });
+}
+
+export function retryDownload(id: number): Promise<void> {
+  return invoke<void>("retry_download", { id });
+}
+
+/** Take a finished, failed or cancelled download off the list. */
+export function dismissDownload(id: number): Promise<void> {
+  return invoke<void>("dismiss_download", { id });
+}
+
+/** Called when a download is added, removed, or enters another phase. */
+export function listenDownloads(onChange: () => void): Promise<UnlistenFn> {
+  return listen("downloads-changed", onChange);
+}
+
+/** Fires about 4x/second for each running download. */
+export function listenDownloadProgress(
+  onProgress: (progress: DownloadProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<DownloadProgress>("download-progress", (e) => onProgress(e.payload));
+}
+
+export function getDownloadFolder(): Promise<DownloadFolder> {
+  return invoke<DownloadFolder>("get_download_folder");
+}
+
+/** `null` goes back to the default folder. */
+export function setDownloadFolder(path: string | null): Promise<DownloadFolder> {
+  return invoke<DownloadFolder>("set_download_folder", { path });
 }

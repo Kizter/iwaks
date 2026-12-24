@@ -1,3 +1,5 @@
+import type { PlayFailure } from "./types";
+
 /** Format milliseconds as `m:ss` (0 → "0:00"). */
 export function formatDuration(ms: number): string {
   // `Number.isFinite` first: `Math.max(0, NaN)` is NaN, which used to reach the
@@ -66,13 +68,31 @@ export function formatTech(track: {
 }): string {
   const parts: string[] = [formatBadge(track.format)];
   if (track.sampleRate != null && Number.isFinite(track.sampleRate)) {
-    const rate = track.sampleRate;
-    parts.push(rate >= 1_000_000 ? `${trimOne(rate / 1_000_000)} MHz` : `${trimOne(rate / 1_000)} kHz`);
+    parts.push(formatRate(track.sampleRate));
   }
   if (track.bitDepth != null && Number.isFinite(track.bitDepth)) {
     parts.push(`${track.bitDepth} bit`);
   }
   return parts.join(" · ");
+}
+
+/** A sample rate in hertz, e.g. "44.1 kHz". */
+export function formatRate(rate: number): string {
+  return rate >= 1_000_000
+    ? `${trimOne(rate / 1_000_000)} MHz`
+    : `${trimOne(rate / 1_000)} kHz`;
+}
+
+/** A file size the way Windows counts, e.g. "58.2 MB". */
+export function formatBytes(bytes: number): string {
+  const mb = bytes / 1024 ** 2;
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  return `${mb.toFixed(1)} MB`;
+}
+
+/** "Artist · Album", for a song that may miss either. */
+export function byLine(artist: string | null, album: string | null): string {
+  return [artist ?? "Unknown artist", album].filter(Boolean).join(" · ");
 }
 
 /** One decimal, no trailing `.0`: 44.1 stays, 48 does not become 48.0. */
@@ -88,7 +108,10 @@ function trimOne(value: number): string {
 export function friendlyError(e: unknown): string {
   const raw = e instanceof Error ? e.message : String(e);
   console.error(e);
+  // Says where the user's file is, and is written for them already.
+  if (raw.includes("The original is safe in")) return raw;
   const s = raw.toLowerCase();
+  if (s.includes("already exists")) return "That name is already taken.";
   if (s.includes("libmpv") || s.includes("playback is unavailable")) {
     return "Playback is unavailable right now. Try restarting Iwaks.";
   }
@@ -108,4 +131,30 @@ export function friendlyError(e: unknown): string {
     return "Iwaks couldn't read that playlist file.";
   }
   return "Something went wrong. Please try again.";
+}
+
+/**
+ * The reason a repo or extension command failed. The backend writes these for
+ * the user already, so they are shown as they are.
+ */
+export function extensionError(e: unknown): string {
+  return typeof e === "string" ? e : friendlyError(e);
+}
+
+/** Why playback skipped or stopped. */
+export function playFailure({ title, count, output }: PlayFailure): string {
+  if (output) {
+    return "Iwaks couldn't open the audio output. It may be unplugged, or in use by another app.";
+  }
+  return count === 1
+    ? `Couldn't play “${title}”. The file may be missing or damaged.`
+    : `Couldn't play ${count} songs, the last one “${title}”. The files may be missing or damaged.`;
+}
+
+/** A repo's address the way people know it: `github.com/me/music`. */
+export function repoLabel(url: string): string {
+  const { host, pathname } = new URL(url);
+  if (host !== "raw.githubusercontent.com") return host + pathname;
+  const [owner, repo] = pathname.split("/").filter(Boolean);
+  return `github.com/${owner}/${repo}`;
 }

@@ -2,6 +2,8 @@
 //! writing + backup lands with the tag editor in M4).
 
 pub mod cover;
+pub mod fill;
+mod flac;
 pub mod lyrics;
 pub mod read;
 pub mod write;
@@ -73,4 +75,7 @@ pub enum TagError {
     NoTagSlot,
     #[error("unsupported operation: {0}")]
     Unsupported(String),
+    /// Shown to the user as it is.
+    #[error("The song could not be written completely. The original is safe in {}", .0.display())]
+    Damaged(std::path::PathBuf),
 }

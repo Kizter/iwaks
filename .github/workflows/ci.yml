@@ -33,6 +33,10 @@ jobs:
       - name: Frontend tests (vitest)
         run: npm test
 
+      - name: Extension template tests
+        run: npm test
+        working-directory: docs/extension-template
+
       - name: cargo fmt (workspace)
         run: cargo fmt --all -- --check
 

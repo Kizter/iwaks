@@ -1,22 +1,12 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type DragEventHandler,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addFiles,
   addToPlaylist,
-  clearQueue,
   createPlaylist,
   deletePlaylist,
   exportM3u,
   getPlayerState,
   getPlaylistTracks,
-  getQueue,
   getTracks,
   importM3u,
   listenPlayer,
@@ -36,42 +26,46 @@ import {
   removeFromPlaylist,
   renamePlaylist,
   reorderPlaylist,
-  reorderQueue,
-  removeFromQueue,
-  saveQueueAsPlaylist,
   scanFolder,
   searchTracks,
-  writeTags,
 } from "./api";
 import "./App.css";
-import { formatBadge, formatDuration, friendlyError, scanSummary } from "./format";
+import { friendlyError, scanSummary } from "./format";
 import { Cover } from "./Cover";
+import { NoResultsState, OnboardingState } from "./EmptyStates";
+import { FolderCrumb, FolderDetail } from "./FolderViews";
+import { Home } from "./Home";
+import { InlineName } from "./InlineName";
 import { NowPlaying } from "./NowPlaying";
-import PlayerBar from "./PlayerBar";
+import { RepoPage } from "./RepoPage";
+import { ScrollArea } from "./scrollMemory";
+import { SearchPage } from "./SearchPage";
 import Settings from "./Settings";
+import { Shell } from "./Shell";
+import { TagEditor } from "./TagEditor";
+import { Skeleton, TrackList } from "./TrackList";
+import {
+  buildFolderTree,
+  folderNameCompare,
+  groupBy,
+  groupKeyOf,
+  matches,
+  nameOfDir,
+  parentOf,
+  type GroupKind,
+} from "./grouping";
+import { isActive, useDownloads } from "./useDownloads";
+import { useSearch } from "./useSearch";
+import { LIBRARY_TABS, menuOf, tabOf, viewKey, type MenuId, type View } from "./views";
 import {
   ArrowsDownUp,
   CaretLeft,
-  DotsSixVertical,
-  Folder,
   FunnelSimple,
-  GearSix,
   ListBullets,
   MagnifyingGlass,
-  MusicNote,
-  PencilSimple,
-  Plus,
-  Queue as QueueIcon,
-  UserCircle,
-  VinylRecord,
-  X,
-  type Icon,
 } from "@phosphor-icons/react";
 import type { Playlist, PlayerState, ScanProgress, Track, TrackFilter, TrackSort } from "./types";
 import iwaksMark from "./assets/iwaks-mark.png";
-import { NoResultsState, OnboardingState } from "./EmptyStates";
-
-const ROW_HEIGHT = 56;
 
 /** Seconds moved by the ← / → seek shortcuts. */
 const SEEK_STEP = 10;
@@ -84,160 +78,6 @@ const SORT_OPTIONS: Array<{ value: TrackSort; label: string }> = [
   { value: "longest", label: "Longest first" },
 ];
 
-// ---- library navigation views (grouped browse) ----
-
-type View =
-  | { kind: "songs" }
-  | { kind: "albums" }
-  | { kind: "artists" }
-  | { kind: "folders" }
-  | { kind: "playlists" }
-  | { kind: "playlist"; id: number }
-  | { kind: "queue" }
-  | { kind: "album"; key: string }
-  | { kind: "artist"; key: string }
-  | { kind: "folder"; key: string }
-  | { kind: "settings" };
-
-type GroupKind = "album" | "artist" | "folder";
-
-/** Directory of a track file — the folder-grouping key. */
-function dirOf(path: string): string {
-  const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  return i < 0 ? path : path.slice(0, i);
-}
-
-/** Last path segment of a directory (the display name of a folder group). */
-function nameOfDir(dir: string): string {
-  const trimmed = dir.replace(/[\\/]$/, "");
-  const i = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  return i < 0 ? trimmed : trimmed.slice(i + 1);
-}
-
-/** Parent directory of `dir` (separator-agnostic), or `null` at a drive/root. */
-function parentOf(dir: string): string | null {
-  const trimmed = dir.replace(/[\\/]+$/, "");
-  const i = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  return i <= 0 ? null : trimmed.slice(0, i);
-}
-
-/** Root→leaf segments of a directory path, each with its full dir path. */
-function folderSegments(path: string): Array<{ part: string; dir: string }> {
-  const segs: Array<{ part: string; dir: string }> = [];
-  let rest = path.replace(/[\\/]+$/, "");
-  for (;;) {
-    const i = Math.max(rest.lastIndexOf("/"), rest.lastIndexOf("\\"));
-    if (i < 0) {
-      if (rest) segs.unshift({ part: rest, dir: rest });
-      break;
-    }
-    segs.unshift({ part: rest.slice(i + 1), dir: rest });
-    rest = rest.slice(0, i);
-  }
-  return segs;
-}
-
-/** Case-insensitive sort of folder paths by display name. */
-function folderNameCompare(a: string, b: string): number {
-  return nameOfDir(a).localeCompare(nameOfDir(b), undefined, { sensitivity: "base" });
-}
-
-/** Group key a track belongs to — must match `groupBy` exactly. */
-function groupKeyOf(track: Track, kind: GroupKind): string {
-  if (kind === "album") return track.album ?? "(Unknown album)";
-  if (kind === "artist") return track.artist ?? "Unknown artist";
-  return dirOf(track.path);
-}
-
-/** Case-insensitive title/artist/album filter (playlist detail search). */
-function matches(track: Track, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  return (
-    track.title.toLowerCase().includes(q) ||
-    (track.artist ?? "").toLowerCase().includes(q) ||
-    (track.album ?? "").toLowerCase().includes(q)
-  );
-}
-
-interface Group {
-  key: string;
-  label: string;
-  sub: string;
-  tracks: Track[];
-}
-
-/** Group tracks by album / artist / containing folder (case-insensitive alpha). */
-function groupBy(tracks: Track[], kind: GroupKind): Group[] {
-  const index = new Map<string, Track[]>();
-  for (const t of tracks) {
-    const key = groupKeyOf(t, kind);
-    const list = index.get(key);
-    if (list) list.push(t);
-    else index.set(key, [t]);
-  }
-  const groups: Group[] = [];
-  for (const [key, list] of index) {
-    const count = `${list.length} ${list.length === 1 ? "track" : "tracks"}`;
-    groups.push({
-      key,
-      label: kind === "folder" ? nameOfDir(key) : key,
-      sub: kind === "album" ? (list[0].albumArtist ?? list[0].artist ?? "Unknown artist") : count,
-      tracks: list,
-    });
-  }
-  return groups.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
-}
-
-// ---- folder browse tree (M4 slice 3) — hierarchy derived client-side ----
-
-/** Stats of one directory node in the folder browse tree. */
-interface FolderStat {
-  /** Tracks directly inside this folder (not its subfolders). */
-  direct: number;
-  /** Direct subfolders that also contain tracks. */
-  subfolder: number;
-  /** First track for card art and ordering. */
-  cover: Track;
-}
-
-interface FolderTree {
-  /** All library directories, keyed by path → stats. */
-  stats: Map<string, FolderStat>;
-  /** Top-level roots: directories whose parent has no tracks of its own. */
-  roots: string[];
-}
-
-/**
- * Build the folder hierarchy from the library: every distinct directory is a
- * node; a directory is a *root* when its parent holds no tracks itself, and a
- * node's children are the directories whose parent is exactly that node.
- */
-function buildFolderTree(tracks: Track[]): FolderTree {
-  const direct = new Map<string, { n: number; cover: Track }>();
-  for (const t of tracks) {
-    const dir = dirOf(t.path);
-    const cur = direct.get(dir);
-    direct.set(dir, { n: (cur?.n ?? 0) + 1, cover: cur?.cover ?? t });
-  }
-  const sub = new Map<string, number>();
-  for (const dir of direct.keys()) {
-    const p = parentOf(dir);
-    if (p !== null && direct.has(p)) sub.set(p, (sub.get(p) ?? 0) + 1);
-  }
-  const stats = new Map<string, FolderStat>();
-  for (const [dir, { n, cover }] of direct) {
-    stats.set(dir, { direct: n, subfolder: sub.get(dir) ?? 0, cover });
-  }
-  const roots = [...direct.keys()]
-    .filter((d) => {
-      const p = parentOf(d);
-      return p === null || !direct.has(p);
-    })
-    .sort(folderNameCompare);
-  return { stats, roots };
-}
-
 /** Debounced search-as-you-type hook, narrowed by the filter bar. A blank
  *  query returns the whole (filtered, sorted) library. */
 function useTracks(
@@ -246,185 +86,34 @@ function useTracks(
   sort: TrackSort,
   refreshKey: number,
 ) {
-  const [tracks, setTracks] = useState<Track[] | null>(null);
+  const [state, setState] = useState<{
+    tracks: Track[] | null;
+    error: string | null;
+    loading: boolean;
+  }>({ tracks: null, error: null, loading: true });
   useEffect(() => {
     let alive = true;
+    setState((s) => ({ ...s, error: null, loading: true }));
     const timer = setTimeout(() => {
       const run = query.trim() === "" ? getTracks(filter, sort) : searchTracks(query, filter, sort);
       run
         .then((t) => {
-          if (alive) setTracks(t);
+          if (alive) setState({ tracks: t, error: null, loading: false });
         })
         // Keep the rows already on screen rather than throwing away the list
         // because one refetch failed.
-        .catch(() => {});
+        .catch((e) => {
+          if (alive) setState((s) => ({ ...s, error: friendlyError(e), loading: false }));
+        });
     }, 180);
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-    // refreshKey: bump after scan/add so the list reflects new rows.
+    // refreshKey: bump after scan/add so the list reflects new rows, or to try
+    // again.
   }, [query, filter, sort, refreshKey]);
-  return tracks;
-}
-
-function PlusIcon() {
-  return <Plus size={13} aria-hidden="true" />;
-}
-
-function CloseIcon() {
-  return <X size={11} aria-hidden="true" />;
-}
-
-function EditIcon() {
-  return <PencilSimple size={12} aria-hidden="true" />;
-}
-
-/** Per-index HTML5 drag handlers, present only when the list is reorderable. */
-interface RowDrag {
-  start: DragEventHandler;
-  over: DragEventHandler;
-  leave: DragEventHandler;
-  drop: DragEventHandler;
-  end: DragEventHandler;
-  source: boolean;
-  overTarget: boolean;
-}
-
-function TrackRow({
-  track,
-  top,
-  isPlaying,
-  onPlay,
-  onAdd,
-  onRemove,
-  onEdit,
-  reorder,
-  drag,
-}: {
-  track: Track;
-  top: number;
-  isPlaying: boolean;
-  onPlay: () => void;
-  onAdd?: (t: Track) => void;
-  onRemove?: (t: Track) => void;
-  onEdit?: (t: Track) => void;
-  /** Row index and list length, set only when the list can be reordered. */
-  reorder?: { index: number; total: number; move: (from: number, to: number) => void };
-  drag?: RowDrag;
-}) {
-  const artist = track.artist ?? "Unknown artist";
-  const album = track.album ?? "";
-  // A finished drag ends with a click event in most browsers; swallow that one
-  // so dropping a row never also starts playback.
-  const dragged = useRef(false);
-  return (
-    <li
-      className={`track-row${isPlaying ? " is-playing" : ""}${drag?.source ? " queue-source" : ""}${drag?.overTarget ? " drag-over" : ""}`}
-      style={{ transform: `translateY(${top}px)` }}
-      title={track.path}
-      onMouseDown={() => {
-        // A new press always starts clean, so a cancelled drag cannot swallow
-        // the click that follows it.
-        dragged.current = false;
-      }}
-      onClick={() => {
-        if (dragged.current) {
-          dragged.current = false;
-          return;
-        }
-        onPlay();
-      }}
-      onKeyDown={(e) => {
-        if (reorder && e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-          e.preventDefault();
-          reorder.move(reorder.index, reorder.index + (e.key === "ArrowUp" ? -1 : 1));
-          return;
-        }
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onPlay();
-        }
-      }}
-      tabIndex={0}
-      role="button"
-      draggable={drag ? true : undefined}
-      onDragStart={
-        drag
-          ? (e) => {
-              dragged.current = true;
-              drag.start(e);
-            }
-          : undefined
-      }
-      onDragOver={drag?.over}
-      onDragLeave={drag?.leave}
-      onDrop={drag?.drop}
-      onDragEnd={drag?.end}
-      data-track-index={reorder ? reorder.index : undefined}
-      aria-label={
-        reorder
-          ? `${track.title}${artist ? ` — ${artist}` : ""}, position ${reorder.index + 1} of ${reorder.total}${isPlaying ? ", now playing" : ""}. Alt+Up or Alt+Down to reorder.`
-          : undefined
-      }
-      aria-keyshortcuts={reorder ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-    >
-      <Cover track={track} />
-      <span className="track-main">
-        <span className="track-title">{track.title}</span>
-        <span className="track-sub">
-          {artist}
-          {album ? ` · ${album}` : ""}
-        </span>
-      </span>
-      <span className="track-meta">
-        {onAdd && (
-          <button
-            type="button"
-            className="row-btn"
-            title="Add to playlist"
-            aria-label={`Add ${track.title} to a playlist`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onAdd(track);
-            }}
-          >
-            <PlusIcon />
-          </button>
-        )}
-        {onRemove && (
-          <button
-            type="button"
-            className="row-btn"
-            title="Remove from playlist"
-            aria-label={`Remove ${track.title} from this playlist`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onRemove(track);
-            }}
-          >
-            <CloseIcon />
-          </button>
-        )}
-        {onEdit && (
-          <button
-            type="button"
-            className="row-btn"
-            title="Edit tags"
-            aria-label={`Edit tags for ${track.title}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onEdit(track);
-            }}
-          >
-            <EditIcon />
-          </button>
-        )}
-        <span className="track-badge">{formatBadge(track.format)}</span>
-        <span className="track-dur">{formatDuration(track.durationMs)}</span>
-      </span>
-    </li>
-  );
+  return state;
 }
 
 /** Back arrow for toolbar title when browsing inside a group. */
@@ -432,760 +121,8 @@ function BackIcon() {
   return <CaretLeft size={15} aria-hidden="true" />;
 }
 
-/** Fixed-row-height virtualized list (hand-rolled — no dependency, React-19-safe).
- *
- * When `onReorder` is given, rows become draggable and `Alt`+`↑`/`↓` moves
- * them — the same affordance as the session queue, so the playlist editor
- * finally has a way to set its own play order (issue #18).
- */
-function TrackList({
-  tracks,
-  playingPath,
-  onPlay,
-  onAdd,
-  onRemove,
-  onEdit,
-  onReorder,
-}: {
-  tracks: Track[];
-  playingPath: string | null;
-  onPlay: (index: number) => void;
-  onAdd?: (t: Track) => void;
-  onRemove?: (t: Track) => void;
-  onEdit?: (t: Track) => void;
-  onReorder?: (from: number, to: number) => void;
-}) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewH, setViewH] = useState(0);
-  const dragFrom = useRef<number | null>(null);
-  const [dragSrc, setDragSrc] = useState<number | null>(null);
-  const [dragOver, setDragOver] = useState<number | null>(null);
-  const [announce, setAnnounce] = useState("");
-  const pendingFocus = useRef<number | null>(null);
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setViewH(el.clientHeight));
-    ro.observe(el);
-    setViewH(el.clientHeight);
-    return () => ro.disconnect();
-  }, []);
-
-  const onScroll = useCallback(() => {
-    setScrollTop(scrollRef.current?.scrollTop ?? 0);
-  }, []);
-
-  const clearDrag = useCallback(() => {
-    dragFrom.current = null;
-    setDragSrc(null);
-    setDragOver(null);
-  }, []);
-
-  // Keyboard reorder: keep focus on the row that moved.
-  useEffect(() => {
-    const idx = pendingFocus.current;
-    if (idx === null) return;
-    pendingFocus.current = null;
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-track-index="${idx}"]`);
-    el?.scrollIntoView({ block: "nearest" });
-    el?.focus();
-  }, [tracks]);
-
-  const moveRow = useCallback(
-    (from: number, to: number) => {
-      if (!onReorder || to < 0 || to >= tracks.length || to === from) return;
-      pendingFocus.current = to;
-      onReorder(from, to);
-      setAnnounce(`${tracks[from].title} moved to position ${to + 1} of ${tracks.length}`);
-    },
-    [tracks, onReorder],
-  );
-
-  const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 8);
-  const end = Math.min(tracks.length, Math.ceil((scrollTop + viewH) / ROW_HEIGHT) + 8);
-  const rows: ReactNode[] = [];
-  for (let i = start; i < end; i++) {
-    const t = tracks[i];
-    rows.push(
-      <TrackRow
-        key={t.id === 0 ? t.path : t.id}
-        track={t}
-        top={i * ROW_HEIGHT}
-        isPlaying={t.path === playingPath}
-        onPlay={() => onPlay(i)}
-        onAdd={onAdd}
-        onRemove={onRemove}
-        onEdit={onEdit}
-        reorder={onReorder ? { index: i, total: tracks.length, move: moveRow } : undefined}
-        drag={
-          onReorder
-            ? {
-                source: dragSrc === i,
-                overTarget: dragOver === i,
-                start: (e) => {
-                  dragFrom.current = i;
-                  setDragSrc(i);
-                  e.dataTransfer.effectAllowed = "move";
-                },
-                over: (e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  setDragOver(i);
-                },
-                leave: () => setDragOver((cur) => (cur === i ? null : cur)),
-                drop: (e) => {
-                  e.preventDefault();
-                  const from = dragFrom.current;
-                  if (from !== null && from !== i) onReorder(from, i);
-                  clearDrag();
-                },
-                end: clearDrag,
-              }
-            : undefined
-        }
-      />,
-    );
-  }
-
-  return (
-    <div
-      className="track-scroll"
-      ref={scrollRef}
-      onScroll={onScroll}
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        e.preventDefault();
-        clearDrag();
-      }}
-    >
-      <ul className="track-inner" style={{ height: tracks.length * ROW_HEIGHT }}>
-        {rows}
-      </ul>
-      <span className="visually-hidden" role="status" aria-live="polite">
-        {announce}
-      </span>
-    </div>
-  );
-}
-
-/** Six-dot grip shown on queue rows (drag to reorder). */
-function GripIcon() {
-  return <DotsSixVertical size={14} aria-hidden="true" />;
-}
-
-/**
- * Session queue (M4 slice 2): play-order rows with drag-handle reorder.
- * Same fixed-row virtualization as `TrackList`; HTML5 drag & drop maps to
- * `reorder_queue(from, to)` — the dragged track lands at the hovered slot.
- */
-function QueueList({
-  tracks,
-  playingPath,
-  onReorder,
-  onRemove,
-}: {
-  tracks: Track[];
-  playingPath: string | null;
-  onReorder: (from: number, to: number) => void;
-  onRemove?: (position: number) => void;
-}) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewH, setViewH] = useState(0);
-  const dragFrom = useRef<number | null>(null);
-  const [dragSrc, setDragSrc] = useState<number | null>(null);
-  const [dragOver, setDragOver] = useState<number | null>(null);
-  const [announce, setAnnounce] = useState("");
-  const pendingFocus = useRef<number | null>(null);
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setViewH(el.clientHeight));
-    ro.observe(el);
-    setViewH(el.clientHeight);
-    return () => ro.disconnect();
-  }, []);
-
-  const onScroll = useCallback(() => {
-    setScrollTop(scrollRef.current?.scrollTop ?? 0);
-  }, []);
-
-  const clearDrag = useCallback(() => {
-    dragFrom.current = null;
-    setDragSrc(null);
-    setDragOver(null);
-  }, []);
-
-  // Keyboard reorder: once the order changes, keep focus on the moved track.
-  useEffect(() => {
-    const idx = pendingFocus.current;
-    if (idx === null) return;
-    pendingFocus.current = null;
-    const el = scrollRef.current?.querySelector<HTMLElement>(
-      `[data-queue-index="${idx}"]`,
-    );
-    el?.scrollIntoView({ block: "nearest" });
-    el?.focus();
-  }, [tracks]);
-
-  const moveRow = useCallback(
-    (from: number, to: number) => {
-      if (to < 0 || to >= tracks.length || to === from) return;
-      pendingFocus.current = to;
-      onReorder(from, to);
-      setAnnounce(`${tracks[from].title} moved to position ${to + 1}`);
-    },
-    [tracks, onReorder],
-  );
-
-  const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 8);
-  const end = Math.min(tracks.length, Math.ceil((scrollTop + viewH) / ROW_HEIGHT) + 8);
-  const rows: ReactNode[] = [];
-  for (let i = start; i < end; i++) {
-    const t = tracks[i];
-    const isPlaying = t.path === playingPath;
-    rows.push(
-      <li
-        key={t.id === 0 ? `${t.path}-${i}` : t.id}
-        className={`track-row queue-row${isPlaying ? " is-playing" : ""}${dragSrc === i ? " queue-source" : ""}${dragOver === i ? " drag-over" : ""}`}
-        style={{ transform: `translateY(${i * ROW_HEIGHT}px)` }}
-        title={t.path}
-        tabIndex={0}
-        data-queue-index={i}
-        aria-label={`${t.title}${t.artist ? ` — ${t.artist}` : ""}, position ${i + 1} of ${tracks.length}${isPlaying ? ", now playing" : ""}. Alt+Up or Alt+Down to reorder.${onRemove ? " Press Delete to drop it from the queue." : ""}`}
-        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-        onKeyDown={(e) => {
-          if (onRemove && (e.key === "Delete" || e.key === "Backspace")) {
-            e.preventDefault();
-            onRemove(i);
-            return;
-          }
-          if (!e.altKey) return;
-          if (e.key === "ArrowUp") {
-            e.preventDefault();
-            moveRow(i, i - 1);
-          } else if (e.key === "ArrowDown") {
-            e.preventDefault();
-            moveRow(i, i + 1);
-          }
-        }}
-        draggable
-        onDragStart={(e) => {
-          dragFrom.current = i;
-          setDragSrc(i);
-          e.dataTransfer.effectAllowed = "move";
-        }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.dataTransfer.dropEffect = "move";
-          setDragOver(i);
-        }}
-        onDragLeave={() => setDragOver((cur) => (cur === i ? null : cur))}
-        onDrop={(e) => {
-          e.preventDefault();
-          const from = dragFrom.current;
-          if (from !== null && from !== i) onReorder(from, i);
-          clearDrag();
-        }}
-        onDragEnd={clearDrag}
-      >
-        <span className="queue-pos" aria-hidden="true">
-          {i + 1}
-        </span>
-        <Cover track={t} />
-        <span className="track-main">
-          <span className="track-title">{t.title}</span>
-          <span className="track-sub">
-            {t.artist ?? "Unknown artist"}
-            {t.album ? ` · ${t.album}` : ""}
-          </span>
-        </span>
-        <span className="track-meta">
-          {isPlaying && (
-            <span className="queue-now" role="status">
-              <span className="queue-now-dot" aria-hidden="true" /> Now playing
-            </span>
-          )}
-          <span className="track-badge">{formatBadge(t.format)}</span>
-          <span className="track-dur">{formatDuration(t.durationMs)}</span>
-          {onRemove && (
-            <button
-              type="button"
-              className="row-btn"
-              title="Remove from queue"
-              aria-label={`Remove ${t.title} from the queue`}
-              onClick={() => onRemove(i)}
-            >
-              <CloseIcon />
-            </button>
-          )}
-          <span className="queue-handle" title="Drag to reorder" aria-hidden="true">
-            <GripIcon />
-          </span>
-        </span>
-      </li>,
-    );
-  }
-
-  return (
-    <div
-      className="track-scroll"
-      ref={scrollRef}
-      onScroll={onScroll}
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        e.preventDefault();
-        clearDrag();
-      }}
-    >
-      <ul className="track-inner" style={{ height: tracks.length * ROW_HEIGHT }}>
-        {rows}
-      </ul>
-      <span className="visually-hidden" role="status" aria-live="polite">
-        {announce}
-      </span>
-    </div>
-  );
-}
-
-/**
- * Breadcrumb for a folder detail: every path segment is clickable and drills
- * back up to that directory; the last segment marks the current folder.
- */
-function FolderCrumb({
-  path,
-  onNavigate,
-}: {
-  path: string;
-  onNavigate: (dir: string) => void;
-}) {
-  const segs = folderSegments(path);
-  const last = segs.length - 1;
-  return (
-    <nav className="folder-crumb" aria-label="Folder path">
-      <ol>
-        {segs.map((s, i) => (
-          <li key={`${s.dir}-${i}`}>
-            {i > 0 && (
-              <span className="crumb-sep" aria-hidden="true">
-                ›
-              </span>
-            )}
-            {i === last ? (
-              <span className="crumb-current" title={s.dir}>
-                {s.part}
-              </span>
-            ) : (
-              <button type="button" title={s.dir} onClick={() => onNavigate(s.dir)}>
-                {s.part}
-              </button>
-            )}
-          </li>
-        ))}
-      </ol>
-    </nav>
-  );
-}
-
-/**
- * Detail of one folder in the browse tree (M4 slice 3): clickable subfolder
- * cards on top, then the folder's own tracks — Poweramp-style drill-down, so
- * a folder plays exactly the files directly inside it.
- */
-function FolderDetail({
-  children,
-  stats,
-  tracks,
-  playingPath,
-  noTracksNote,
-  onOpen,
-  onPlay,
-  onAdd,
-  onEdit,
-}: {
-  children: string[];
-  stats: Map<string, FolderStat>;
-  tracks: Track[];
-  playingPath: string | null;
-  noTracksNote: string;
-  onOpen: (dir: string) => void;
-  onPlay: (index: number) => void;
-  onAdd: (t: Track) => void;
-  onEdit?: (t: Track) => void;
-}) {
-  return (
-    <>
-      {children.length > 0 && (
-        <section className="subfolders" aria-label="Subfolders">
-          <h2 className="subfolders-title">Subfolders</h2>
-          <div className="group-grid">
-            {children.map((dir) => {
-              const s = stats.get(dir)!;
-              return (
-                <button
-                  key={dir}
-                  type="button"
-                  className="group-card"
-                  title={dir}
-                  onClick={() => onOpen(dir)}
-                >
-                  <Cover track={s.cover} />
-                  <span className="group-name">{nameOfDir(dir)}</span>
-                  <span className="group-sub">
-                    {s.direct} {s.direct === 1 ? "song" : "songs"}
-                    {s.subfolder > 0
-                      ? ` · ${s.subfolder} ${s.subfolder === 1 ? "subfolder" : "subfolders"}`
-                      : ""}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-      {tracks.length === 0 ? (
-        <p className="scan-note">{noTracksNote}</p>
-      ) : (
-        <TrackList
-          tracks={tracks}
-          playingPath={playingPath}
-          onPlay={onPlay}
-          onAdd={onAdd}
-          onEdit={onEdit}
-        />
-      )}
-    </>
-  );
-}
-
-/** Trimmed value or `null` when blank (blank fields remove the tag). */
-function blankField(s: string): string | null {
-  const t = s.trim();
-  return t ? t : null;
-}
-
-/**
- * Modal tag editor (M4 slice 4): edit the 8 core tag fields of one track.
- * Saving writes the file via `write_tags` (a `.bak` backup is created first)
- * and refreshes the library row; the dialog stays open on failure. Blank
- * fields remove that tag from the file.
- */
-function TagEditor({
-  track,
-  onCancel,
-  onSaved,
-}: {
-  track: Track;
-  onCancel: () => void;
-  onSaved: () => void;
-}) {
-  const [title, setTitle] = useState(track.title);
-  const [artist, setArtist] = useState(track.artist ?? "");
-  const [album, setAlbum] = useState(track.album ?? "");
-  const [albumArtist, setAlbumArtist] = useState(track.albumArtist ?? "");
-  const [genre, setGenre] = useState(track.genre ?? "");
-  const [year, setYear] = useState(track.year?.toString() ?? "");
-  const [trackNo, setTrackNo] = useState(track.trackNo?.toString() ?? "");
-  const [discNo, setDiscNo] = useState(track.discNo?.toString() ?? "");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  /** "" → `null` (removes the tag); malformed input → "invalid". */
-  const parseNum = (v: string): number | null | "invalid" => {
-    const t = v.trim();
-    if (!t) return null;
-    const n = Number(t);
-    return Number.isInteger(n) && n >= 0 ? n : "invalid";
-  };
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const y = parseNum(year);
-    const tn = parseNum(trackNo);
-    const dn = parseNum(discNo);
-    if (y === "invalid" || tn === "invalid" || dn === "invalid") {
-      setError("Year, track and disc numbers must be whole numbers.");
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      await writeTags(track.path, {
-        title,
-        artist: blankField(artist),
-        album: blankField(album),
-        albumArtist: blankField(albumArtist),
-        genre: blankField(genre),
-        year: y,
-        trackNo: tn,
-        discNo: dn,
-      });
-      onSaved();
-    } catch (err) {
-      setError(`Couldn't save tags — ${friendlyError(err)}`);
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="picker-backdrop" onClick={onCancel}>
-      <div
-        className="picker tag-editor"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Edit tags"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2 className="tag-editor-title">Edit tags</h2>
-        <p className="tag-editor-path" title={track.path}>
-          {track.path}
-        </p>
-        <form onSubmit={submit}>
-          <div className="tag-grid">
-            <label className="tag-field tag-field-wide">
-              <span>Title</span>
-              <input
-                autoFocus
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                aria-label="Title"
-              />
-            </label>
-            <label className="tag-field">
-              <span>Artist</span>
-              <input value={artist} onChange={(e) => setArtist(e.target.value)} />
-            </label>
-            <label className="tag-field">
-              <span>Album</span>
-              <input value={album} onChange={(e) => setAlbum(e.target.value)} />
-            </label>
-            <label className="tag-field">
-              <span>Album artist</span>
-              <input value={albumArtist} onChange={(e) => setAlbumArtist(e.target.value)} />
-            </label>
-            <label className="tag-field">
-              <span>Genre</span>
-              <input value={genre} onChange={(e) => setGenre(e.target.value)} />
-            </label>
-          </div>
-          <div className="tag-nums">
-            <label className="tag-field">
-              <span>Year</span>
-              <input
-                inputMode="numeric"
-                placeholder="—"
-                value={year}
-                onChange={(e) => setYear(e.target.value)}
-              />
-            </label>
-            <label className="tag-field">
-              <span>Track #</span>
-              <input
-                inputMode="numeric"
-                placeholder="—"
-                value={trackNo}
-                onChange={(e) => setTrackNo(e.target.value)}
-              />
-            </label>
-            <label className="tag-field">
-              <span>Disc #</span>
-              <input
-                inputMode="numeric"
-                placeholder="—"
-                value={discNo}
-                onChange={(e) => setDiscNo(e.target.value)}
-              />
-            </label>
-          </div>
-          {error && (
-            <p className="tag-editor-error" role="alert">
-              {error}
-            </p>
-          )}
-          <p className="tag-editor-note">
-            A backup (<code>.bak</code>) of the original file is created before saving. Blank
-            fields remove that tag.
-          </p>
-          <div className="tag-editor-actions">
-            <button type="button" className="btn-ghost" onClick={onCancel} disabled={saving}>
-              Cancel
-            </button>
-            <button type="submit" className="btn-primary" disabled={saving}>
-              {saving ? "Saving…" : "Save tags"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-function Skeleton({ count }: { count: number }) {
-  return (
-    <div className="skeleton" aria-hidden="true">
-      {Array.from({ length: Math.min(count, 14) }, (_, i) => (
-        <div key={i} className="sk-row" style={{ top: i * ROW_HEIGHT }} />
-      ))}
-    </div>
-  );
-}
-
-const NAV_ITEMS: Array<{
-  id: "songs" | "albums" | "artists" | "folders" | "playlists" | "queue";
-  label: string;
-  icon: Icon;
-}> = [
-  { id: "songs", label: "Songs", icon: MusicNote },
-  { id: "albums", label: "Albums", icon: VinylRecord },
-  { id: "artists", label: "Artists", icon: UserCircle },
-  { id: "folders", label: "Folders", icon: Folder },
-  { id: "playlists", label: "Playlists", icon: QueueIcon },
-  { id: "queue", label: "Queue", icon: ListBullets },
-];
-
-/** Pinned to the sidebar bottom — not part of the Library group. */
-const FOOT_ITEMS: Array<{ id: "settings"; label: string; icon: Icon }> = [
-  { id: "settings", label: "Settings", icon: GearSix },
-];
-
-/** Which sidebar entries the current view belongs under (grid or its detail). */
-function homeOf(view: View): View["kind"] {
-  if (view.kind === "albums" || view.kind === "album") return "albums";
-  if (view.kind === "artists" || view.kind === "artist") return "artists";
-  if (view.kind === "folders" || view.kind === "folder") return "folders";
-  if (view.kind === "playlists" || view.kind === "playlist") return "playlists";
-  if (view.kind === "queue") return "queue";
-  if (view.kind === "settings") return "settings";
-  return "songs";
-}
-
-/** Small inline input for naming/renaming a playlist (toolbar). */
-function InlineName({
-  initial,
-  placeholder,
-  onSave,
-  onCancel,
-}: {
-  initial: string;
-  placeholder?: string;
-  onSave: (name: string) => void;
-  onCancel: () => void;
-}) {
-  const [draft, setDraft] = useState(initial);
-  return (
-    <form
-      className="inline-name"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (draft.trim()) onSave(draft.trim());
-      }}
-    >
-      <input
-        autoFocus
-        value={draft}
-        placeholder={placeholder}
-        aria-label="Playlist name"
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel();
-        }}
-      />
-      <button type="submit" className="btn-ghost" disabled={!draft.trim()}>
-        Save
-      </button>
-      <button type="button" className="btn-ghost" onClick={onCancel}>
-        Cancel
-      </button>
-    </form>
-  );
-}
-
-function Shell({
-  children,
-  playerState,
-  view,
-  onNavigate,
-  nowPlaying,
-  onToggleNowPlaying,
-}: {
-  children: ReactNode;
-  playerState: PlayerState | null;
-  view: View;
-  onNavigate: (v: View) => void;
-  nowPlaying?: boolean;
-  onToggleNowPlaying?: () => void;
-}) {
-  const home = homeOf(view);
-  return (
-    <main className="app">
-      <aside className="sidebar">
-        <div className="brand-row">
-          <img className="brand-mark" src={iwaksMark} alt="" />
-          <span className="brand-name">Iwaks</span>
-        </div>
-        <p className="sidebar-label">Library</p>
-        <nav className="nav" aria-label="Library">
-          {NAV_ITEMS.map((item) => {
-            const active = home === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`nav-item${active ? " active" : ""}`}
-                aria-current={active ? "page" : undefined}
-                onClick={() => onNavigate({ kind: item.id })}
-              >
-                <item.icon
-                  className="nav-ico"
-                  size={18}
-                  weight={active ? "fill" : "regular"}
-                  aria-hidden="true"
-                />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-        <nav className="nav nav-foot" aria-label="Application">
-          {FOOT_ITEMS.map((item) => {
-            const active = home === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`nav-item${active ? " active" : ""}`}
-                aria-current={active ? "page" : undefined}
-                onClick={() => onNavigate({ kind: item.id })}
-              >
-                <item.icon
-                  className="nav-ico"
-                  size={18}
-                  weight={active ? "fill" : "regular"}
-                  aria-hidden="true"
-                />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-      </aside>
-      <section className="main" aria-label="Library content">{children}</section>
-      <PlayerBar
-        state={playerState}
-        nowPlaying={nowPlaying}
-        onToggleNowPlaying={onToggleNowPlaying}
-      />
-    </main>
-  );
-}
-
 function App() {
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [adding, setAdding] = useState(false);
   const [scanProg, setScanProg] = useState<ScanProgress | null>(null);
@@ -1201,7 +138,7 @@ function App() {
   // Playlist awaiting delete confirmation in the app's own modal.
   const [deleteTarget, setDeleteTarget] = useState<Playlist | null>(null);
   // Active library view: song list, browse grid, or a specific group detail.
-  const [view, setView] = useState<View>({ kind: "songs" });
+  const [view, setView] = useState<View>({ kind: "home" });
   // The album-art-first Now Playing surface (issue #10). Kept separate from
   // `view` so closing it returns to whatever the library was showing.
   const [nowPlaying, setNowPlaying] = useState(false);
@@ -1213,11 +150,11 @@ function App() {
   const filter = useMemo<TrackFilter>(() => ({ genre, decade }), [genre, decade]);
   const [genres, setGenres] = useState<string[]>([]);
   const [decades, setDecades] = useState<number[]>([]);
-  const tracks = useTracks(query, filter, sort, refreshKey);
-
-  // ---- session queue (M4 slice 2) ----
-  const [queue, setQueue] = useState<Track[] | null>(null);
-  const [saveQueueOpen, setSaveQueueOpen] = useState(false);
+  const {
+    tracks,
+    error: loadError,
+    loading,
+  } = useTracks(query, filter, sort, refreshKey);
 
   // ---- playlists (M4 slice 1) ----
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
@@ -1313,28 +250,6 @@ function App() {
     };
   }, []);
 
-  // Session queue: refetch whenever the playing position, list size, shuffle
-  // state, or queue order (reshuffle/reorder) changes. `queueVersion` is the
-  // only signal for a reshuffle, where index/listLen/shuffle all stay put.
-  const queueSig = useMemo(
-    () =>
-      playerState
-        ? `${playerState.index ?? "-"}|${playerState.listLen}|${playerState.shuffle}|${playerState.queueVersion}`
-        : "",
-    [playerState],
-  );
-  useEffect(() => {
-    let alive = true;
-    getQueue()
-      .then((q) => {
-        if (alive) setQueue(q);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [queueSig]);
-
   // Space toggles play/pause (never while typing or when a button is focused).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1413,21 +328,6 @@ function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-
-  // Track-level load states: the search hook owns data; a failed load shows a banner.
-  useEffect(() => {
-    if (tracks === null && status === "loading") {
-      const t = setTimeout(
-        () =>
-          getTracks(filter, sort)
-            .catch((e) => setLoadError(friendlyError(e)))
-            .finally(() => setStatus("ready")),
-        1200,
-      );
-      return () => clearTimeout(t);
-    }
-    if (tracks !== null && status === "loading") setStatus("ready");
-  }, [tracks, status, filter, sort]);
 
   // ---- playlists: list load, detail load on entry, picker Esc handler ----
   useEffect(() => {
@@ -1541,8 +441,16 @@ function App() {
     const path = await pickM3uFile();
     if (!path) return;
     try {
-      const id = await importM3u(path);
-      setNotice("Playlist imported");
+      const { id, matched, skipped } = await importM3u(path);
+      const songs = (n: number) => `${n.toLocaleString()} ${n === 1 ? "song" : "songs"}`;
+      if (skipped === 0) {
+        setNotice(`Playlist imported with ${songs(matched)}`);
+      } else {
+        // Stays until dismissed: the playlist is not what the file says.
+        setBanner(
+          `Imported ${songs(matched)}. Left out ${songs(skipped)} that ${skipped === 1 ? "is" : "are"} not in your library.`,
+        );
+      }
       await refreshPlaylists();
       setView({ kind: "playlist", id });
     } catch (e) {
@@ -1625,48 +533,6 @@ function App() {
     [view, plDetail, query, refreshPlaylists],
   );
 
-  const onReorderQueue = useCallback(async (from: number, to: number) => {
-    try {
-      await reorderQueue(from, to);
-      setQueue(await getQueue());
-    } catch (e) {
-      setBanner(`Reorder failed — ${friendlyError(e)}`);
-    }
-  }, []);
-
-  const onRemoveFromQueue = useCallback(async (position: number) => {
-    try {
-      await removeFromQueue(position);
-      setQueue(await getQueue());
-    } catch (e) {
-      setBanner(`Couldn't remove track — ${friendlyError(e)}`);
-    }
-  }, []);
-
-  const onClearQueue = useCallback(async () => {
-    try {
-      await clearQueue();
-      setQueue([]);
-    } catch (e) {
-      setBanner(`Couldn't clear the queue — ${friendlyError(e)}`);
-    }
-  }, []);
-
-  const onSaveQueue = useCallback(
-    async (name: string) => {
-      try {
-        const id = await saveQueueAsPlaylist(name);
-        setSaveQueueOpen(false);
-        setNotice("Queue saved as playlist");
-        await refreshPlaylists();
-        setView({ kind: "playlist", id });
-      } catch (e) {
-        setBanner(`Couldn't save queue — ${friendlyError(e)}`);
-      }
-    },
-    [refreshPlaylists],
-  );
-
   const addTrackToPlaylist = useCallback(
     async (playlistId: number) => {
       const t = addTarget;
@@ -1738,11 +604,7 @@ function App() {
     }
   }, []);
 
-  const retryLoad = useCallback(() => {
-    setStatus("loading");
-    setLoadError(null);
-    setQuery("");
-  }, []);
+  const retryLoad = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   const showing = tracks ?? [];
   const progressPct =
@@ -1789,14 +651,15 @@ function App() {
   const isGrid = gridKind !== null;
   const isPlaylists = view.kind === "playlists";
   const isPlaylistDetail = view.kind === "playlist";
-  const isQueue = view.kind === "queue";
   const currentPlaylist = isPlaylistDetail
     ? (playlists ?? []).find((p) => p.id === (view as { id: number }).id) ?? null
     : null;
   const plName = currentPlaylist?.name ?? plDetail?.name ?? "Playlist";
   const filteredPlTracks =
     isPlaylistDetail && plDetail ? plDetail.tracks.filter((t) => matches(t, query)) : null;
-  const ready = status === "ready" && tracks !== null;
+  // Playlists do not come from the track list, so its state does not matter.
+  const needsTracks = !isPlaylists && !isPlaylistDetail;
+  const ready = !needsTracks || tracks !== null;
   const hasQuery = query.trim() !== "";
   // Onboarding ("Your music lives here") is only for a genuinely empty
   // library — never for a search that returned nothing.
@@ -1805,9 +668,7 @@ function App() {
       ? playlists !== null && playlists.length === 0
       : isPlaylistDetail
         ? plDetail !== null && plDetail.tracks.length === 0 && !hasQuery
-        : isQueue
-          ? false // the queue renders its own empty state below
-          : !hasQuery && (isGrid ? groups.length === 0 : showing.length === 0)
+        : !hasQuery && (isGrid ? groups.length === 0 : showing.length === 0)
     : false;
   // A genre/decade filter narrows just like typing does, so the empty state
   // has to account for it too (issue #20).
@@ -1823,12 +684,11 @@ function App() {
     (hasQuery || hasFilter) &&
     (isPlaylistDetail
       ? (filteredPlTracks?.length ?? 0) === 0
-      : !isQueue && !isPlaylists && (isGrid ? groups.length === 0 : showing.length === 0));
+      : !isPlaylists && (isGrid ? groups.length === 0 : showing.length === 0));
   const activeTracks = filteredPlTracks ?? groupTracks ?? showing;
-  // The query only filters views that honour it: the queue and the playlists
-  // grid ignore it, so the box is hidden there instead of typing into nothing
-  // (issue #16).
-  const searchApplies = !isQueue && !isPlaylists;
+  // The playlists grid ignores the query, so the box is hidden there instead of
+  // typing into nothing (issue #16).
+  const searchApplies = !isPlaylists;
 
   const onPlay = useCallback(
     (index: number) => {
@@ -1838,12 +698,46 @@ function App() {
     [activeTracks],
   );
 
-  // Sidebar navigation also dismisses Now Playing.
-  const goTo = useCallback((v: View) => {
-    setNowPlaying(false);
-    setView(v);
-  }, []);
+  // ---- menus (issue #36) ----
+  const menu = menuOf(view);
+  const tab = tabOf(view);
+  // Where the Library menu goes back to after visiting another one.
+  const lastLibrary = useRef<View>({ kind: "songs" });
+  useEffect(() => {
+    if (tabOf(view)) lastLibrary.current = view;
+  }, [view]);
 
+  const navigate = useCallback(
+    (to: MenuId) => {
+      setNowPlaying(false);
+      if (to !== "library") {
+        setView({ kind: to });
+      } else if (tab === null) {
+        setView(lastLibrary.current);
+      } else if (!nowPlaying) {
+        // Already in the Library: go up from an album, folder… to its tab.
+        setView({ kind: tab });
+      }
+    },
+    [tab, nowPlaying],
+  );
+  // A search or filter left on in the Library could hide what was clicked.
+  const openFromHome = useCallback(
+    (to: View) => {
+      setQuery("");
+      clearFilters();
+      setView(to);
+    },
+    [clearFilters],
+  );
+  const search = useSearch();
+  const downloads = useDownloads(useCallback(() => setRefreshKey((k) => k + 1), []));
+  const downloading = downloads.items.filter(isActive).length;
+  const toggleNowPlaying = useCallback(() => setNowPlaying((on) => !on), []);
+
+  // A page and the track list inside it scroll separately.
+  const scrollKey = viewKey(view);
+  const listKey = `${scrollKey} list`;
   const detailTitle =
     groupKind === "folder" && groupKey ? nameOfDir(groupKey) : (groupKey ?? "");
   // Now Playing is a full content surface of its own (issue #10): big art and
@@ -1852,63 +746,134 @@ function App() {
     return (
       <Shell
         playerState={playerState}
-        view={view}
-        onNavigate={goTo}
-        nowPlaying
-        onToggleNowPlaying={() => setNowPlaying(false)}
+        menu={menu}
+        downloading={downloading}
+        onNavigate={navigate}
+        nowPlaying={nowPlaying}
+        onToggleNowPlaying={toggleNowPlaying}
+        onQueueSaved={refreshPlaylists}
       >
         <NowPlaying state={playerState} onClose={() => setNowPlaying(false)} />
       </Shell>
     );
   }
-  // Settings is its own surface: no search box, no add-folder buttons, no list.
-  // Rendered before the library shell's body so the toolbar stays minimal.
-  if (view.kind === "settings") {
+  // Scan progress and banners, for the pages a scan can be started from.
+  const messages = (
+    <>
+      {scanning && scanProg && (
+        <div className="progress" role="status" aria-label="Scanning your music folder">
+          <div className="progress-bar">
+            <div className="progress-fill" style={{ transform: `scaleX(${progressPct / 100})` }} />
+          </div>
+          <span className="progress-label">
+            Scanning… {scanProg.scanned.toLocaleString()}
+            {scanProg.totalFiles > 0
+              ? ` of ${scanProg.totalFiles.toLocaleString()} files`
+              : " files"}
+          </span>
+        </div>
+      )}
+
+      {scanNote && (
+        <p className="scan-note">
+          Scan finished — {scanNote}
+          {query.trim() !== "" && " · showing results for “" + query.trim() + "”"}
+        </p>
+      )}
+      {playerError && (
+        <div className="banner error" role="alert">
+          <span>{playerError}</span>
+          <button className="btn-ghost" onClick={() => setPlayerError(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {banner && (
+        <div className="banner error" role="alert">
+          <span>{banner}</span>
+          <button className="btn-ghost" onClick={() => setBanner(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div className="banner notice" role="status">
+          <span>{notice}</span>
+        </div>
+      )}
+    </>
+  );
+  // The other menus are surfaces of their own: no library toolbar, no list.
+  if (
+    view.kind === "home" ||
+    view.kind === "repo" ||
+    view.kind === "search" ||
+    view.kind === "settings"
+  ) {
     return (
       <Shell
         playerState={playerState}
-        view={view}
-        onNavigate={goTo}
-        onToggleNowPlaying={() => setNowPlaying(true)}
+        menu={menu}
+        downloading={downloading}
+        onNavigate={navigate}
+        nowPlaying={nowPlaying}
+        onToggleNowPlaying={toggleNowPlaying}
+        onQueueSaved={refreshPlaylists}
       >
-        <Settings />
+        {view.kind === "home" ? (
+          <Home
+            playerState={playerState}
+            playlists={playlists ?? []}
+            refreshKey={refreshKey}
+            scanning={scanning}
+            messages={messages}
+            onScan={() => void onScan()}
+            onOpen={openFromHome}
+          />
+        ) : view.kind === "settings" ? (
+          <Settings
+            scanning={scanning || adding}
+            messages={messages}
+            onScan={() => void onScan()}
+          />
+        ) : view.kind === "repo" ? (
+          <RepoPage />
+        ) : (
+          <SearchPage
+            search={search}
+            downloads={downloads}
+            refreshKey={refreshKey}
+            onOpenRepo={() => setView({ kind: "repo" })}
+            onOpenLibrary={(q) => {
+              clearFilters();
+              setQuery(q);
+              setView({ kind: "songs" });
+            }}
+          />
+        )}
       </Shell>
     );
   }
-  const pageTitle =
-    view.kind === "songs"
-      ? "Songs"
-      : view.kind === "albums"
-        ? "Albums"
-        : view.kind === "artists"
-          ? "Artists"
-          : view.kind === "folders"
-            ? "Folders"
-            : view.kind === "playlists"
-              ? "Playlists"
-              : view.kind === "queue"
-                ? "Queue"
-                : view.kind === "playlist"
-                  ? plName
-                  : detailTitle;
+  const pageTitle = isPlaylistDetail ? plName : groupKind ? detailTitle : "Library";
   const count = isGrid
     ? groups.length
     : isPlaylists
       ? playlists?.length ?? 0
       : isPlaylistDetail
         ? filteredPlTracks?.length ?? 0
-        : isQueue
-          ? queue?.length ?? 0
-          : groupKind && groupTracks
-            ? groupTracks.length
-            : showing.length;
+        : groupKind && groupTracks
+          ? groupTracks.length
+          : showing.length;
 
   return (
     <Shell
       playerState={playerState}
-      view={view}
-      onNavigate={goTo}
-      onToggleNowPlaying={() => setNowPlaying(true)}
+      menu={menu}
+      downloading={downloading}
+      onNavigate={navigate}
+      nowPlaying={nowPlaying}
+      onToggleNowPlaying={toggleNowPlaying}
+      onQueueSaved={refreshPlaylists}
     >
       <div className="toolbar">
         <div className="toolbar-title">
@@ -2021,151 +986,107 @@ function App() {
               </button>
             </>
           )}
-          {isQueue && (queue?.length ?? 0) > 0 && (
-            <>
-              {saveQueueOpen ? (
-                <InlineName
-                  initial=""
-                  placeholder="Playlist name…"
-                  onSave={(n) => void onSaveQueue(n)}
-                  onCancel={() => setSaveQueueOpen(false)}
-                />
-              ) : (
-                <button
-                  className="btn-ghost"
-                  onClick={() => setSaveQueueOpen(true)}
-                >
-                  Save as playlist
-                </button>
-              )}
-              <button className="btn-danger" onClick={() => void onClearQueue()}>
-                Clear queue
-              </button>
-            </>
-          )}
         </div>
       </div>
 
-      {searchApplies && (genres.length > 0 || decades.length > 0) && (
-        <div className="filter-bar" role="group" aria-label="Filter and sort the library">
-          {genres.length > 0 && (
-            <label className="filter-ctl">
-              <FunnelSimple size={14} aria-hidden="true" />
-              <span className="visually-hidden">Filter by genre</span>
-              <select
-                value={genre ?? ""}
-                aria-label="Filter by genre"
-                onChange={(e) => setGenre(e.target.value || null)}
+      <div className="library-bar">
+        {view.kind === tab && (
+          <nav className="tabs" aria-label="Library sections">
+            {LIBRARY_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={`tab${t.id === tab ? " on" : ""}`}
+                aria-current={t.id === tab ? "page" : undefined}
+                onClick={() => setView({ kind: t.id })}
               >
-                <option value="">All genres</option>
-                {genres.map((g) => (
-                  <option key={g} value={g}>
-                    {g}
+                {t.label}
+              </button>
+            ))}
+          </nav>
+        )}
+        {searchApplies && (genres.length > 0 || decades.length > 0) && (
+          <div className="filter-bar" role="group" aria-label="Filter and sort the library">
+            {genres.length > 0 && (
+              <label className="filter-ctl">
+                <FunnelSimple size={14} aria-hidden="true" />
+                <span className="visually-hidden">Filter by genre</span>
+                <select
+                  value={genre ?? ""}
+                  aria-label="Filter by genre"
+                  onChange={(e) => setGenre(e.target.value || null)}
+                >
+                  <option value="">All genres</option>
+                  {genres.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {decades.length > 0 && (
+              <label className="filter-ctl">
+                <span className="visually-hidden">Filter by decade</span>
+                <select
+                  value={decade ?? ""}
+                  aria-label="Filter by decade"
+                  onChange={(e) => setDecade(e.target.value ? Number(e.target.value) : null)}
+                >
+                  <option value="">All years</option>
+                  {decades.map((d) => (
+                    <option key={d} value={d}>
+                      {d}s
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="filter-ctl">
+              <ArrowsDownUp size={14} aria-hidden="true" />
+              <span className="visually-hidden">Sort tracks by</span>
+              <select
+                value={sort}
+                aria-label="Sort tracks by"
+                onChange={(e) => setSort(e.target.value as TrackSort)}
+              >
+                {SORT_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
                   </option>
                 ))}
               </select>
             </label>
-          )}
-          {decades.length > 0 && (
-            <label className="filter-ctl">
-              <span className="visually-hidden">Filter by decade</span>
-              <select
-                value={decade ?? ""}
-                aria-label="Filter by decade"
-                onChange={(e) => setDecade(e.target.value ? Number(e.target.value) : null)}
-              >
-                <option value="">All years</option>
-                {decades.map((d) => (
-                  <option key={d} value={d}>
-                    {d}s
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <label className="filter-ctl">
-            <ArrowsDownUp size={14} aria-hidden="true" />
-            <span className="visually-hidden">Sort tracks by</span>
-            <select
-              value={sort}
-              aria-label="Sort tracks by"
-              onChange={(e) => setSort(e.target.value as TrackSort)}
-            >
-              {SORT_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          {hasFilter && (
-            <button className="btn-ghost" onClick={clearFilters}>
-              Clear filters
-            </button>
-          )}
-        </div>
-      )}
-
-      {scanning && scanProg && (
-        <div className="progress" role="status" aria-label="Scanning your music folder">
-          <div className="progress-bar">
-            <div className="progress-fill" style={{ transform: `scaleX(${progressPct / 100})` }} />
+            {hasFilter && (
+              <button className="btn-ghost" onClick={clearFilters}>
+                Clear filters
+              </button>
+            )}
           </div>
-          <span className="progress-label">
-            Scanning… {scanProg.scanned.toLocaleString()}
-            {scanProg.totalFiles > 0
-              ? ` of ${scanProg.totalFiles.toLocaleString()} files`
-              : " files"}
-          </span>
-        </div>
-      )}
+        )}
+      </div>
 
-      {scanNote && (
-        <p className="scan-note">
-          Scan finished — {scanNote}
-          {query.trim() !== "" && " · showing results for “" + query.trim() + "”"}
-        </p>
-      )}
-      {playerError && (
+      {messages}
+      {needsTracks && loadError && tracks !== null && (
         <div className="banner error" role="alert">
-          <span>{playerError}</span>
-          <button className="btn-ghost" onClick={() => setPlayerError(null)}>
-            Dismiss
+          <span>Couldn't refresh this list — {loadError}</span>
+          <button className="btn-ghost" onClick={retryLoad}>
+            Try again
           </button>
-        </div>
-      )}
-      {banner && (
-        <div className="banner error" role="alert">
-          <span>{banner}</span>
-          <button className="btn-ghost" onClick={() => setBanner(null)}>
-            Dismiss
-          </button>
-        </div>
-      )}
-      {notice && (
-        <div className="banner notice" role="status">
-          <span>{notice}</span>
         </div>
       )}
 
       {!isGrid && !isPlaylists && !(groupKind === "folder" && (folderChildren?.length ?? 0) > 0) &&
-        (isQueue ? (
-          <div className="queue-head">
-            <span aria-hidden="true" />
-            <span aria-hidden="true" />
-            <span>Title</span>
-            <span className="queue-head-dur">Time</span>
-          </div>
-        ) : (
+        (
           <div className="track-head">
             <span aria-hidden="true" />
             <span>Title</span>
             <span className="track-head-dur">Time</span>
           </div>
-        ))}
+        )}
 
-      <div className="list-wrap">
-        {status === "loading" && tracks === null ? (
+      <ScrollArea key={scrollKey} memoryKey={scrollKey}>
+        {needsTracks && loading && tracks === null ? (
           <Skeleton count={16} />
         ) : (isPlaylists && playlists === null) || (isPlaylistDetail && plDetail === null) ? (
           <Skeleton count={12} />
@@ -2188,24 +1109,6 @@ function App() {
             <h2>This playlist is empty</h2>
             <p>Use the “+” button next to any song to add it here.</p>
           </div>
-        ) : isQueue && queue === null ? (
-          <Skeleton count={10} />
-        ) : isQueue && queue !== null && queue.length === 0 ? (
-          <div className="empty">
-            <img className="empty-mark" src={iwaksMark} alt="" />
-            <h2>The queue is empty</h2>
-            <p>
-              Start playing anything to build your session queue — then reorder
-              it here, or save it as a playlist.
-            </p>
-          </div>
-        ) : isQueue && queue ? (
-          <QueueList
-            tracks={queue}
-            playingPath={playerState?.current?.path ?? null}
-            onReorder={(from, to) => void onReorderQueue(from, to)}
-            onRemove={(position) => void onRemoveFromQueue(position)}
-          />
         ) : noResults ? (
           <NoResultsState
             query={query}
@@ -2215,10 +1118,10 @@ function App() {
           />
         ) : isEmpty ? (
           <OnboardingState scanning={scanning} onScan={onScan} />
-        ) : loadError || status === "error" ? (
+        ) : needsTracks && tracks === null ? (
           <div className="error-state">
             <h2>Couldn't load your library</h2>
-            <p>{loadError ?? "Something went wrong while reading the database."}</p>
+            <p>{loadError}</p>
             <button className="btn-primary" onClick={retryLoad}>
               Try again
             </button>
@@ -2244,6 +1147,8 @@ function App() {
           </div>
         ) : isPlaylistDetail && filteredPlTracks ? (
           <TrackList
+            key={listKey}
+            scrollKey={listKey}
             tracks={filteredPlTracks}
             playingPath={playerState?.current?.path ?? null}
             onPlay={onPlay}
@@ -2307,6 +1212,7 @@ function App() {
           <FolderDetail
             children={folderChildren ?? []}
             stats={folderTree.stats}
+            scrollKey={listKey}
             tracks={groupTracks ?? []}
             playingPath={playerState?.current?.path ?? null}
             noTracksNote={
@@ -2325,6 +1231,8 @@ function App() {
           <p className="scan-note">No tracks in this {groupKind} match your search.</p>
         ) : (
           <TrackList
+            key={listKey}
+            scrollKey={listKey}
             tracks={groupTracks ?? showing}
             playingPath={playerState?.current?.path ?? null}
             onPlay={onPlay}
@@ -2332,7 +1240,7 @@ function App() {
             onEdit={(t) => setEditTarget(t)}
           />
         )}
-      </div>
+      </ScrollArea>
 
       {addTarget && (
         <div className="picker-backdrop" onClick={() => setAddTarget(null)}>

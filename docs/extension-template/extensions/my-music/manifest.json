@@ -1,0 +1,7 @@
+{
+  "id": "my-music",
+  "name": "My Music",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "domains": ["example.org"]
+}

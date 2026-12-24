@@ -1,6 +1,6 @@
 //! Album-art lookup for the Discord Rich Presence.
 //!
-//! This is the only crate in the workspace that opens a network connection —
+//! Besides `iwaks-extensions`, the only crate that opens a network connection —
 //! `iwaks-presence` stays dependency-light and pipe-only. It is opt-in: nothing
 //! here runs unless the user turns the feature on.
 //!

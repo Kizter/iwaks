@@ -15,8 +15,9 @@
 //! * Every pump wake (~4 Hz + on each command/event) recomputes the full
 //!   [`PlayerState`] and stores it in a shared slot, then pushes it to the
 //!   [`StateSink`]. `snapshot()` just clones that slot — no mpv access.
-//! * `END_FILE` events drive auto-advance / stop; a file mpv can't demux
-//!   surfaces as `EndFileReason::Redirect` and is skipped like an error.
+//! * `END_FILE` events drive auto-advance / stop; a file mpv can't play ends
+//!   with `EndFileReason::Error` and is skipped, but not forever: see
+//!   [`Player::on_failure`].
 //!
 //! # Shutdown
 //! `shutdown()` is deterministic: set `cancelled`; the pump's 100 ms
@@ -36,7 +37,7 @@ use iwaks_core::track::Track;
 use serde::Serialize;
 
 use crate::engine::Engine;
-use crate::ffi::{EndFileReason, Mpv, MpvEvent};
+use crate::ffi::{EndFileReason, Mpv, MpvEvent, ERROR_AUDIO_OUTPUT};
 use crate::queue::{Queue, RepeatMode};
 
 /// Seconds of core runtime the pump grants libmpv per `wait_event` call.
@@ -176,6 +177,22 @@ fn equal_power(t: f64) -> (f64, f64) {
     (angle.cos(), angle.sin())
 }
 
+/// Songs that may fail one after another before playback stops. When a whole
+/// drive is gone, trying thousands of them would only take long.
+const MAX_FAILURES: usize = 20;
+
+/// What could not be played since the user last chose something.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayFailure {
+    /// The last song that failed.
+    pub title: String,
+    /// How many failed in a row.
+    pub count: usize,
+    /// The audio output is the problem, not the song.
+    pub output: bool,
+}
+
 /// Full playback state pushed to the frontend on `player-state`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -215,6 +232,8 @@ pub struct PlayerState {
     /// waiting for its fade (issue #27). Prefetching never changes what is
     /// audible — only stage 3 turns this into sound.
     pub prefetched: bool,
+    /// Set until a song plays to its end or the user chooses another one.
+    pub failure: Option<PlayFailure>,
 }
 
 /// ReplayGain mode (libmpv `replaygain` option).
@@ -368,6 +387,8 @@ pub struct Player {
     /// Monotonic counter bumped on every queue-order mutation; surfaced as
     /// [`PlayerState::queue_version`].
     queue_version: AtomicU64,
+    /// Mirrored in [`PlayerState::failure`].
+    failure: Mutex<Option<PlayFailure>>,
     thread: Mutex<Option<JoinHandle<()>>>,
     /// Id of the pump thread, recorded at spawn. `shutdown` compares it against
     /// the caller: a `Drop` that runs *on* the pump thread (the last `Arc`
@@ -467,6 +488,7 @@ impl Player {
                 replaygain: ReplayGainMode::Track,
                 audio_device: options.audio_device.clone(),
                 prefetched: false,
+                failure: None,
             }),
             tracks: Mutex::new(Vec::new()),
             queue: Mutex::new(Queue::new(0)),
@@ -477,6 +499,7 @@ impl Player {
             replaygain: Mutex::new(ReplayGainMode::Track),
             shuffle_seed: AtomicU64::new(0xDEADBEEF),
             queue_version: AtomicU64::new(1),
+            failure: Mutex::new(None),
             thread: Mutex::new(None),
             pump_thread: Mutex::new(None),
             stopped: AtomicBool::new(false),
@@ -530,6 +553,7 @@ impl Player {
         }
         *self.tracks.lock().unwrap() = tracks;
         *self.queue.lock().unwrap() = queue.start(index);
+        self.clear_failure();
         self.invalidate_queue();
         self.push(Cmd::Load(index));
     }
@@ -878,6 +902,7 @@ impl Player {
                     // (which locks the queue again) would self-deadlock.
                     let current = self.queue.lock().unwrap().current();
                     if let Some(i) = current {
+                        self.clear_failure();
                         self.stopped.store(false, Ordering::SeqCst);
                         self.play_index(i);
                     }
@@ -894,6 +919,7 @@ impl Player {
                 // Bind the lock result: the guard from a `match lock()...`
                 // scrutinee stays alive for the whole match, which would
                 // self-deadlock when play_index re-locks the queue below.
+                self.clear_failure();
                 let next = self.queue.lock().unwrap().user_next();
                 match next {
                     Some(i) => self.play_index(i),
@@ -901,6 +927,7 @@ impl Player {
                 }
             }
             Cmd::Prev => {
+                self.clear_failure();
                 let prev = self.queue.lock().unwrap().user_prev();
                 match prev {
                     Some(i) => self.play_index(i),
@@ -1086,7 +1113,9 @@ impl Player {
         };
         self.stopped.store(false, Ordering::SeqCst);
         if let Some(path) = path {
-            let _ = self.api().command(&["loadfile", path.as_str()]);
+            if let Err(e) = self.api().command(&["loadfile", path.as_str()]) {
+                self.on_failure(e);
+            }
         }
         self.emit();
     }
@@ -1233,8 +1262,6 @@ impl Player {
         }
     }
     fn on_end_file(&self, reason: EndFileReason) {
-        // `Redirect` = the file could not be demuxed (mpv reports unreadable
-        // input that way) — treat it like an error so the queue moves on.
         // `Stop` (manual stop/next) is deliberately ignored: no auto-advance.
         //
         // This handler never touches libmpv: right after an END_FILE the
@@ -1243,22 +1270,66 @@ impl Player {
         // self-deadlock it. The advance path queues a `Cmd::Load` for the
         // pump's command drain; the stop path only updates the stored state.
         match reason {
-            EndFileReason::Eof | EndFileReason::Error | EndFileReason::Redirect => {
-                match self.queue.lock().unwrap().after_end() {
-                    Some(i) => self.advance_to(i),
-                    None => {
-                        self.stopped.store(true, Ordering::SeqCst);
-                        let mut s = self.state.lock().unwrap();
-                        s.stopped = true;
-                        s.paused = true;
-                        if let Some(sink) = self.sink.lock().unwrap().as_ref() {
-                            sink(&s);
-                        }
-                    }
-                }
+            EndFileReason::Eof => {
+                self.clear_failure();
+                let next = self.queue.lock().unwrap().after_end();
+                self.advance_or_stop(next);
             }
+            EndFileReason::Error(code) => self.on_failure(code),
             // Manual `Stop` was already emitted from `run_cmd(Cmd::Stop)`.
             _ => {}
+        }
+    }
+
+    /// The current song could not be played: go on with the next one, unless
+    /// that would only repeat the failure. Does not touch libmpv.
+    fn on_failure(&self, code: i32) {
+        let (song, next, limit) = {
+            // Same order as `play_index` (queue → tracks) to avoid ABBA.
+            let queue = self.queue.lock().unwrap();
+            let tracks = self.tracks.lock().unwrap();
+            let song = queue.current().and_then(|i| tracks.get(i).cloned());
+            let limit = match queue.repeat {
+                RepeatMode::One => 1,
+                _ => tracks.len().min(MAX_FAILURES),
+            };
+            (song, queue.after_end(), limit)
+        };
+        let (path, title) = song.map(|t| (t.path, t.title)).unwrap_or_default();
+        iwaks_log::line(
+            iwaks_log::Level::Warn,
+            &format!("could not play {path} (mpv error {code})"),
+        );
+        let output = code == ERROR_AUDIO_OUTPUT;
+        let count = {
+            let mut failure = self.failure.lock().unwrap();
+            let count = failure.as_ref().map_or(0, |f| f.count) + 1;
+            *failure = Some(PlayFailure {
+                title,
+                count,
+                output,
+            });
+            count
+        };
+        self.advance_or_stop(next.filter(|_| !output && count < limit));
+    }
+
+    fn clear_failure(&self) {
+        *self.failure.lock().unwrap() = None;
+    }
+
+    fn advance_or_stop(&self, next: Option<usize>) {
+        if let Some(index) = next {
+            return self.advance_to(index);
+        }
+        self.stopped.store(true, Ordering::SeqCst);
+        let failure = self.failure.lock().unwrap().clone();
+        let mut s = self.state.lock().unwrap();
+        s.stopped = true;
+        s.paused = true;
+        s.failure = failure;
+        if let Some(sink) = self.sink.lock().unwrap().as_ref() {
+            sink(&s);
         }
     }
 
@@ -1449,6 +1520,7 @@ impl Player {
             // Only now: before the midpoint the fading core was the active one.
             engine.set_outgoing(fade.outgoing);
         }
+        self.clear_failure();
         let adopted = self.queue.lock().unwrap().adopt_track(fade.incoming_track);
         *self.queue.lock().unwrap() = adopted;
         let mut slot = self.fade.lock().unwrap();
@@ -1688,6 +1760,7 @@ impl Player {
             replaygain,
             audio_device: api.get_string("audio-device").unwrap_or_default(),
             prefetched: self.engine.lock().unwrap().has_idle(),
+            failure: self.failure.lock().unwrap().clone(),
         }
     }
 }

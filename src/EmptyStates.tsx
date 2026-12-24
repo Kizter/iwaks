@@ -77,7 +77,7 @@ export function OnboardingState({ scanning, onScan }: OnboardingProps) {
           : "Point Iwaks at a folder on this PC and it will scan hi-res & lossless formats."}
       </p>
       <button className="btn-primary" onClick={onScan} disabled={scanning}>
-        {scanning ? "Scanning…" : "Scan a folder"}
+        {scanning ? "Scanning…" : "Add music folder"}
       </button>
     </div>
   );

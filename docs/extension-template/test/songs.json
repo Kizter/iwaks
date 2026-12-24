@@ -1,0 +1,29 @@
+[
+  {
+    "file": "First Album/01 Café.flac",
+    "title": "Café",
+    "artist": "My Band",
+    "album": "First Album",
+    "trackNo": 1,
+    "year": 2026,
+    "durationMs": 185000,
+    "bitDepth": 24,
+    "sampleRate": 96000,
+    "sizeBytes": 61000000,
+    "cover": "First Album/cover.jpg",
+    "license": "CC BY 4.0"
+  },
+  {
+    "file": "First Album/02 Harbour.flac",
+    "title": "Harbour",
+    "artist": "My Band",
+    "album": "First Album",
+    "trackNo": 2,
+    "year": 2026,
+    "durationMs": 240000,
+    "bitDepth": 24,
+    "sampleRate": 96000,
+    "sizeBytes": 79000000,
+    "license": "CC BY 4.0"
+  }
+]

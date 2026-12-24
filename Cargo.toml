@@ -1,15 +1,16 @@
 [workspace]
 resolver = "2"
-members = ["src-tauri", "crates/core", "crates/library", "crates/log", "crates/tags", "crates/player", "crates/presence", "crates/cover"]
+members = ["src-tauri", "crates/core", "crates/library", "crates/log", "crates/tags", "crates/player", "crates/presence", "crates/cover", "crates/extensions"]
 
 [workspace.package]
-version = "0.3.0"
+version = "1.3.0"
 edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
 iwaks-core = { path = "crates/core" }
 iwaks-cover = { path = "crates/cover" }
+iwaks-extensions = { path = "crates/extensions" }
 iwaks-library = { path = "crates/library" }
 iwaks-log = { path = "crates/log" }
 iwaks-presence = { path = "crates/presence" }

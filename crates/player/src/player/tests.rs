@@ -39,6 +39,7 @@ fn bare_player(thread: Option<JoinHandle<()>>, pump_thread: Option<ThreadId>) ->
             replaygain: ReplayGainMode::Track,
             audio_device: String::new(),
             prefetched: false,
+            failure: None,
         }),
 
         tracks: Mutex::new(Vec::new()),
@@ -50,6 +51,7 @@ fn bare_player(thread: Option<JoinHandle<()>>, pump_thread: Option<ThreadId>) ->
         replaygain: Mutex::new(ReplayGainMode::Track),
         shuffle_seed: AtomicU64::new(1),
         queue_version: AtomicU64::new(1),
+        failure: Mutex::new(None),
         thread: Mutex::new(thread),
         pump_thread: Mutex::new(pump_thread),
         stopped: AtomicBool::new(false),
@@ -357,7 +359,7 @@ fn corrupt_file_is_skipped_automatically() {
     let bad = dir.join("bad.wav");
     let good = dir.join("good.wav");
     std::fs::write(&bad, b"this is definitely not a wave file").unwrap();
-    write_wav(&good, 0.3);
+    write_wav(&good, 1.5);
     let tracks = vec![
         track(bad.to_str().unwrap(), "BAD", 0.3),
         track(good.to_str().unwrap(), "GOOD", 0.3),
@@ -371,7 +373,60 @@ fn corrupt_file_is_skipped_automatically() {
     })
     .expect("skips the corrupt file and plays the next");
     assert_eq!(s.index, Some(1));
+    let failure = s.failure.expect("says what was skipped");
+    assert_eq!((failure.title.as_str(), failure.count), ("BAD", 1));
+    wait_for(&player, Duration::from_secs(8), |s| s.failure.is_none())
+        .expect("forgotten once a song played to its end");
     player.shutdown();
+}
+
+#[test]
+fn songs_that_all_fail_stop_playback_instead_of_looping() {
+    if !have_libmpv() {
+        return;
+    }
+    let bad = test_dir("all-bad").join("bad.wav");
+    std::fs::write(&bad, b"this is definitely not a wave file").unwrap();
+    let bad = bad.to_str().unwrap();
+    for (repeat, expected) in [(RepeatMode::One, 1), (RepeatMode::All, 3)] {
+        let player = start_player();
+        player.set_repeat(repeat);
+        player.play_tracks(
+            vec![
+                track(bad, "A", 1.0),
+                track("Z:/not/here.wav", "B", 1.0),
+                track(bad, "C", 1.0),
+            ],
+            0,
+        );
+        let s = wait_for(&player, Duration::from_secs(8), |s| s.stopped).expect("gives up");
+        assert_eq!(s.failure.unwrap().count, expected, "{repeat:?}");
+        // It stays stopped, and still says why.
+        std::thread::sleep(Duration::from_millis(400));
+        let s = player.snapshot();
+        assert!(s.stopped);
+        assert_eq!(s.failure.unwrap().count, expected, "{repeat:?}");
+        player.shutdown();
+    }
+}
+
+#[test]
+fn a_dead_audio_output_or_a_missing_drive_stops_early() {
+    let player = bare_player(None, None);
+    let songs = |n| (0..n).map(|_| track("Z:/x.wav", "X", 1.0)).collect();
+    player.play_tracks(songs(500), 0);
+    player.on_failure(ERROR_AUDIO_OUTPUT);
+    let s = player.snapshot();
+    assert!(s.stopped && s.failure.unwrap().output);
+
+    player.play_tracks(songs(500), 0);
+    player.stopped.store(false, Ordering::SeqCst);
+    let mut tried = 0;
+    while !player.stopped.load(Ordering::SeqCst) {
+        player.on_failure(-13);
+        tried += 1;
+    }
+    assert_eq!(tried, MAX_FAILURES);
 }
 
 #[test]

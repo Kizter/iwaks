@@ -42,6 +42,14 @@ export interface Playlist {
   trackCount: number;
 }
 
+/** Matches iwaks_library::playlists::Imported (serde camelCase). */
+export interface ImportedPlaylist {
+  id: number;
+  /** Entries that are in the library, and those that are not. */
+  matched: number;
+  skipped: number;
+}
+
 /** Matches iwaks_player::queue::RepeatMode (serde lowercase). */
 export type RepeatMode = "off" | "all" | "one";
 
@@ -76,6 +84,18 @@ export interface PlayerState {
   /** True while a second core holds the next track — loaded, and either paused
    * (crossfade armed but the window not open yet) or fading in. */
   prefetched: boolean;
+  /** What could not be played since the user last chose something. */
+  failure: PlayFailure | null;
+}
+
+/** Mirrors iwaks_player::PlayFailure (serde camelCase). */
+export interface PlayFailure {
+  /** The last song that failed. */
+  title: string;
+  /** How many failed in a row. */
+  count: number;
+  /** The audio output is the problem, not the song. */
+  output: boolean;
 }
 
 /** Mirrors iwaks_player::ReplayGainMode (serde lowercase; mpv: no|track|album). */
@@ -133,4 +153,141 @@ export interface TagEdits {
   year: number | null;
   trackNo: number | null;
   discNo: number | null;
+}
+
+// ---------- extensions (issue #45) ----------
+
+export interface ExtensionField {
+  key: string;
+  label: string;
+  type: "text" | "secret" | "toggle";
+}
+
+export interface ExtensionManifest {
+  id: string;
+  name: string;
+  version: string;
+  /** Hosts it may reach, such as `archive.org` or `*.archive.org`. */
+  domains: string[];
+  localNetwork: boolean;
+  settings: ExtensionField[];
+}
+
+export interface ExtensionSetting extends ExtensionField {
+  isSet: boolean;
+  /** Always `null` for a secret. */
+  value: string | boolean | null;
+}
+
+export type OfferStatus =
+  | "available"
+  | "installed"
+  | "updateAvailable"
+  | "needsNewerIwaks"
+  | "fromAnotherRepo";
+
+export interface ExtensionOffer {
+  id: string;
+  name: string;
+  version: string;
+  status: OfferStatus;
+}
+
+export interface ExtensionRepo {
+  url: string;
+  name: string;
+  offers: ExtensionOffer[];
+}
+
+export interface InstalledExtension {
+  manifest: ExtensionManifest;
+  repoUrl: string;
+  /** `data:` URL. */
+  icon: string | null;
+  enabled: boolean;
+}
+
+export interface ExtensionOverview {
+  repos: ExtensionRepo[];
+  installed: InstalledExtension[];
+}
+
+/** Downloaded and checked, but not installed. */
+export interface PendingExtension {
+  manifest: ExtensionManifest;
+  repoUrl: string;
+  icon: string | null;
+  /** The installed version it would replace. */
+  replaces: ExtensionManifest | null;
+}
+
+// ---------- extension results (issue #47) ----------
+
+/** A song an extension found. */
+export interface FoundSong {
+  /** Unique within its extension. */
+  id: string;
+  title: string;
+  artist: string | null;
+  album: string | null;
+  durationMs: number | null;
+  coverUrl: string | null;
+  license: string | null;
+  qualities: string[];
+}
+
+export interface SearchAnswer {
+  items: FoundSong[];
+  nextPage: number | null;
+}
+
+// ---------- downloads (issue #50) ----------
+
+/** One quality a song can be had in, as its extension describes it. */
+export interface DownloadOption {
+  id: string;
+  label: string;
+  format: string | null;
+  bitDepth: number | null;
+  sampleRate: number | null;
+  sizeBytes: number | null;
+}
+
+/** What the queue has to know about a song. */
+export interface WantedSong {
+  extensionId: string;
+  songId: string;
+  optionId: string;
+  quality: string;
+  title: string;
+  artist: string | null;
+  album: string | null;
+  coverUrl: string | null;
+}
+
+export type DownloadPhase =
+  | "queued"
+  | "downloading"
+  | "checking"
+  | "saved"
+  | "failed"
+  | "cancelled";
+
+export interface DownloadProgress {
+  id: number;
+  received: number;
+  total: number | null;
+}
+
+export interface DownloadItem extends DownloadProgress, Omit<WantedSong, "optionId"> {
+  phase: DownloadPhase;
+  error: string | null;
+  /** `null` until it is saved, and after it left the library. */
+  trackId: number | null;
+}
+
+export interface DownloadFolder {
+  path: string;
+  /** The user has not chosen another one. */
+  isDefault: boolean;
 }

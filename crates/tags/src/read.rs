@@ -4,8 +4,10 @@ use std::path::Path;
 
 use iwaks_core::track::AudioMetadata;
 use lofty::config::ParseOptions;
+use lofty::file::{FileType, TaggedFile};
 use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::prelude::*;
+use lofty::probe::Probe;
 
 use crate::TagError;
 
@@ -14,9 +16,39 @@ use crate::TagError;
 /// unreadable/unsupported files return `Err`.
 pub fn read_metadata(path: &Path) -> Result<AudioMetadata, TagError> {
     let tagged = lofty::read_from_path(path)?;
-    let props = tagged.properties();
+    Ok(metadata(&tagged, stream_format(path)))
+}
 
-    let mut meta = AudioMetadata::new(stream_format(path));
+/// The same for a file whose name says nothing, such as a `.part`: the kind is
+/// read from the content. Also returns the extension it should have; a kind the
+/// library does not play is an error.
+pub fn read_unnamed(path: &Path) -> Result<(AudioMetadata, &'static str), TagError> {
+    let tagged = Probe::open(path)?.guess_file_type()?.read()?;
+    let extension = match tagged.file_type() {
+        FileType::Flac => "flac",
+        FileType::Mpeg => "mp3",
+        FileType::Mp4 => "m4a",
+        FileType::Aac => "aac",
+        FileType::Wav => "wav",
+        FileType::Aiff => "aiff",
+        FileType::Vorbis => "ogg",
+        FileType::Opus => "opus",
+        FileType::WavPack => "wv",
+        other => return Err(TagError::Unsupported(format!("{other:?} file"))),
+    };
+    if tagged.properties().duration().is_zero() {
+        return Err(TagError::NoProperties);
+    }
+    let format = match extension {
+        "m4a" => mp4_codec(path).unwrap_or_else(|| "m4a".into()),
+        other => other.into(),
+    };
+    Ok((metadata(&tagged, format), extension))
+}
+
+fn metadata(tagged: &TaggedFile, format: String) -> AudioMetadata {
+    let props = tagged.properties();
+    let mut meta = AudioMetadata::new(format);
     meta.duration_ms = props.duration().as_millis() as i64;
     meta.sample_rate = props.sample_rate().map(i64::from);
     meta.bit_depth = props.bit_depth().map(i64::from);
@@ -32,7 +64,7 @@ pub fn read_metadata(path: &Path) -> Result<AudioMetadata, TagError> {
         meta.track_no = tag.track().map(i64::from);
         meta.disc_no = tag.disk().map(i64::from);
     }
-    Ok(meta)
+    meta
 }
 
 /// Canonical short format name from the file extension, e.g. "wav", "flac",
@@ -95,6 +127,23 @@ mod tests {
             m.bitrate.is_some(),
             "bitrate should be available for pcm wav"
         );
+    }
+
+    #[test]
+    fn the_name_of_a_part_file_does_not_matter() {
+        let tmp = TempDir::new("unnamed");
+        let p = tmp.path("1.part");
+        write_silent_wav(&p, 96_000, 2, 0.5);
+        let (m, extension) = read_unnamed(&p).unwrap();
+        assert_eq!((extension, m.format.as_str()), ("wav", "wav"));
+        assert_eq!(m.sample_rate, Some(96_000));
+
+        for not_music in [&b"<!doctype html><title>Sign in</title>"[..], b""] {
+            std::fs::write(&p, not_music).unwrap();
+            assert!(read_unnamed(&p).is_err());
+        }
+        write_silent_wav(&p, 96_000, 2, 0.0);
+        assert!(read_unnamed(&p).is_err(), "no sound in it");
     }
 
     #[test]
