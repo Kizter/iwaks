@@ -29,7 +29,7 @@ Everything ships together as v1.3.0.
 - [x] **36** Five-item navigation. Library becomes one page with five tabs that
       remember tab and scroll position. Move the views out of `App.tsx` as they
       are touched, with no behaviour change.
-- [ ] **37** Queue panel and Sound panel in the player bar. Every existing
+- [x] **37** Queue panel and Sound panel in the player bar. Every existing
       control and keyboard shortcut still works.
 - [ ] **38** Home page: last played, recently added, playlists, empty state.
 - [ ] **39** Mini player: new style, progress bar, title kept while paused.

@@ -25,7 +25,7 @@
      ended up 140px away from the durations, and how the Queue header drifted
      to 3 columns while its rows had 4. `App.css.test.ts` guards this. */
   --track-cols: 44px 1fr 128px;
-  --queue-cols: 28px 44px 1fr 240px;
+  --queue-cols: 28px 36px 1fr auto;
 
   /* Families (issue #34). Titles are Mochiy Pop; anything scanned in bulk is
      not. It has one weight, already heavy, and covers kana and kanji. */
@@ -181,14 +181,20 @@ body {
 .app {
   display: grid;
   grid-template-columns: 236px 1fr;
-  grid-template-rows: 1fr auto;
+  grid-template-rows: minmax(0, 1fr) auto; /* a tall panel must not push the bar out */
   height: 100vh;
 }
 
+/* Both columns are named: the panels share the content's cell, and automatic
+   placement would push the content out of it. */
 .sidebar,
 .main {
   min-height: 0;
   grid-row: 1;
+  grid-column: 1;
+}
+.main {
+  grid-column: 2;
 }
 
 .sidebar {
@@ -1149,86 +1155,139 @@ kbd {
   color: var(--ink);
 }
 
-.icon-btn.speed-btn {
-  font-size: var(--font-xs);
-  font-weight: 700;
-  color: var(--text);
-  white-space: nowrap;
+.panel-btn[aria-expanded="true"] {
+  background: var(--ice);
+  color: var(--ink-strong);
 }
 
-.sleep-wrap {
-  position: relative;
-}
+/* ---------- panels above the player bar (issue #37) ---------- */
 
-.sleep-pop {
-  position: absolute;
-  bottom: calc(100% + 10px);
-  right: 0;
-  z-index: 40;
-  width: 168px;
-  padding: 6px;
+.panel {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  align-self: end;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: min(400px, calc(100% - 28px));
+  max-height: calc(100% - 28px);
+  margin: 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: 0 8px 24px var(--shadow-float);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  animation: pop-in 140ms cubic-bezier(0.23, 1, 0.32, 1);
+  outline: none;
+  /* In and out along one path, from the button side. A transition rather than
+     keyframes, so it can turn around halfway. */
+  opacity: 0;
+  transform: translateY(16px);
+  transition:
+    opacity 160ms ease-out,
+    transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.panel[data-open="true"] {
+  opacity: 1;
+  transform: none;
+}
+@starting-style {
+  .panel[data-open="true"] {
+    opacity: 0;
+    transform: translateY(16px);
+  }
 }
 
-.sleep-opt {
+.panel-queue {
+  height: calc(100% - 28px);
+}
+
+.panel-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 9px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
+  padding: 10px 10px 6px 16px;
+}
+.panel-head h2 {
+  margin: 0;
+  font-family: var(--family-display);
+  font-weight: 400;
+  font-size: var(--font-xl);
+  line-height: 1.5;
+}
+
+.panel-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 8px 8px;
+}
+
+.panel-note {
+  flex: none;
+  margin: 0;
+  padding: 0 16px 8px;
   font-size: var(--font-md);
-  text-align: left;
-  cursor: pointer;
+  color: var(--text-dim);
+}
+.panel-note.error {
+  color: var(--danger);
 }
 
-.sleep-opt:hover {
-  background: var(--mint);
+.panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px 10px;
+  overflow-y: auto;
+}
+.panel-queue .panel-body {
+  overflow: hidden; /* the list inside scrolls */
+}
+.panel-queue .track-row {
+  padding: 0 8px;
+  gap: 10px;
+}
+.panel-lyrics .lyr-plain {
+  max-height: none;
+  padding: 0 8px;
 }
 
-.sleep-opt.on {
-  color: var(--ink);
-  font-weight: 600;
+.panel-body.sound {
+  gap: 18px;
+  padding: 4px 16px 16px;
 }
-
-.sleep-opt-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-circle);
-  background: var(--ink);
+.sound-group {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-
-.sleep-count {
-  font-size: var(--font-xs);
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
+.sound-group h3 {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  font-size: var(--font-md);
+  font-weight: 700;
+  color: var(--text);
+}
+.sound-group .segmented-btn {
+  flex: 1;
+  padding: 4px 6px;
   white-space: nowrap;
 }
-
-/* ---- EQ popover ---- */
-
-@keyframes pop-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+.sound-group .segmented {
+  display: flex;
 }
+.sound-left {
+  font-weight: 500;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- equalizer ---- */
 
 @keyframes panel-in {
   from {
@@ -1239,27 +1298,6 @@ kbd {
     opacity: 1;
     transform: scale(1);
   }
-}
-
-.eq-wrap {
-  position: relative;
-}
-
-.eq-pop {
-  position: absolute;
-  bottom: calc(100% + 10px);
-  right: 0;
-  z-index: 40;
-  width: 300px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: 0 8px 24px var(--shadow-float);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  animation: pop-in 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .eq-head {
@@ -1440,8 +1478,9 @@ input[type="range"].eq-slider::-moz-range-thumb {
   color: var(--text-dim);
 }
 
-.eq-preamp-slider {
-  width: 90px;
+input[type="range"].eq-preamp-slider {
+  flex: 1;
+  width: auto;
   height: 4px;
   writing-mode: horizontal-tb;
   direction: ltr;
@@ -1457,28 +1496,7 @@ input[type="range"].eq-slider::-moz-range-thumb {
   cursor: pointer;
 }
 
-/* ---- Lyrics popover ---- */
-
-.lyr-wrap {
-  position: relative;
-}
-
-.lyr-pop {
-  position: absolute;
-  bottom: calc(100% + 10px);
-  right: 0;
-  z-index: 40;
-  width: 340px;
-  max-height: min(55vh, 420px);
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: 0 8px 24px var(--shadow-float);
-  display: flex;
-  flex-direction: column;
-  animation: pop-in 140ms cubic-bezier(0.23, 1, 0.32, 1);
-}
+/* ---- lyrics ---- */
 
 .lyr-list {
   overflow-y: auto;
@@ -2044,8 +2062,7 @@ input[type="range"].eq-slider::-moz-range-thumb {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -2094,9 +2111,6 @@ input[type="range"]:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .eq-pop,
-  .lyr-pop,
-  .sleep-pop,
   .mp-panel {
     animation: none;
   }
@@ -2293,33 +2307,10 @@ input[type="range"]:disabled {
 
 /* ---------- session queue (M4 slice 2) ---------- */
 
-.queue-head,
 .queue-row {
   /* position number — cover — main — meta(+now-playing, +handle) */
   grid-template-columns: var(--queue-cols);
   cursor: grab;
-}
-
-.queue-head {
-  display: grid;
-  gap: 12px;
-  padding: 0 16px 8px;
-  font-size: var(--font-xs);
-  font-weight: 600;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  color: var(--text-dim);
-  cursor: default;
-}
-
-.queue-head > span:first-child,
-.queue-head > span:nth-child(2) {
-  visibility: hidden;
-}
-
-.queue-head-dur {
-  text-align: right;
-  grid-column: 4;
 }
 
 .queue-row:active {
@@ -2530,55 +2521,21 @@ input[type="range"]:disabled {
   margin-top: 14px;
 }
 
-/* ---------- player bar responsive (M4 post-test fix) ----------
-   The right tool strip is ~10 controls wide (~500px) and used to overflow
-   its 1fr grid track when the window was narrower than ~100%, so icons
-   collided with the transport column. Now:
-   - .pb-right wraps instead of overflowing (never overlaps),
-   - rarely-used controls drop out at narrower widths,
-   - below 920px the bar collapses to two rows: transport on top, the tool
-     strip full-width underneath. */
+/* ---------- narrow windows ----------
+   The tools keep their size and the title gives way, so the bar stays one row
+   down to the 900px minimum window. */
 
 @media (max-width: 1160px) {
   .player-bar {
+    grid-template-columns: minmax(0, 1fr) auto auto;
     gap: 10px;
     padding: 8px 10px;
   }
   .pb-center {
-    width: min(400px, 38vw);
+    width: min(400px, 34vw);
   }
   input[type="range"].vol {
     width: 64px;
-  }
-  .dice-btn {
-    display: none;
-  }
-  .sleep-count {
-    display: none;
-  }
-}
-
-@media (max-width: 920px) {
-  .player-bar {
-    grid-template-rows: auto auto;
-  }
-  .pb-left {
-    grid-column: 1;
-    grid-row: 1;
-  }
-  .pb-center {
-    grid-column: 2;
-    grid-row: 1;
-    width: min(430px, 52vw);
-    justify-self: center;
-  }
-  .pb-right {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    justify-content: center;
-  }
-  .pb-art {
-    display: none;
   }
 }
 
@@ -2704,14 +2661,15 @@ input[type="range"]:disabled {
   .sk-row::after {
     animation: none;
   }
-  .eq-pop,
-  .lyr-pop,
-  .sleep-pop,
   .mp-panel {
     animation: none;
   }
   .queue-now-dot {
     animation: none;
+  }
+  .panel,
+  .panel[data-open="true"] {
+    transform: none; /* still fades */
   }
   .icon-btn:active:not(:disabled),
   .icon-btn.play-main:active:not(:disabled),

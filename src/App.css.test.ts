@@ -95,23 +95,12 @@ describe("list column tracks (issue #05)", () => {
     expect(declares(".track-row", "grid-template-columns")).toBe("var(--track-cols)");
   });
 
-  it("gives the queue header and its rows the same tracks", () => {
-    expect(declares(".queue-head", "grid-template-columns")).toBe("var(--queue-cols)");
-    expect(declares(".queue-row", "grid-template-columns")).toBe("var(--queue-cols)");
-  });
-
   it("keeps the queue on four columns, which is what its rows have", () => {
-    // The original defect: a 3-column header over 4-column rows, so the Queue's
-    // "Time" had nowhere to go and was auto-placed into the `1fr` track.
-    const tracks = token("--queue-cols").split(/\s+/);
-    expect(tracks, "position, cover, main, meta").toHaveLength(4);
-    expect(tracks[3]).toBe("240px");
+    expect(declares(".queue-row", "grid-template-columns")).toBe("var(--queue-cols)");
+    expect(token("--queue-cols").split(/\s+/), "position, cover, main, meta").toHaveLength(4);
   });
 
   it("pins the duration header to the last track instead of letting it float", () => {
-    // With the tracks shared, "Time" still needs to be told which one it is;
-    // auto-placement is what put it in `1fr` when the counts disagreed.
-    expect(declares(".queue-head-dur", "grid-column")).toBe("4");
     expect(declares(".track-head-dur", "text-align")).toBe("right");
   });
 
@@ -120,9 +109,6 @@ describe("list column tracks (issue #05)", () => {
     // "position, cover, title, duration". The hidden first span takes the row
     // number's column, which is why it must exist.
     expect(css).toMatch(/\.track-head\s*>\s*span:first-child\s*\{[^}]*visibility:\s*hidden/);
-    expect(css).toMatch(
-      /\.queue-head\s*>\s*span:first-child,\s*\.queue-head\s*>\s*span:nth-child\(2\)\s*\{[^}]*visibility:\s*hidden/,
-    );
   });
 });
 

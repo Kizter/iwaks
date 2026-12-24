@@ -38,7 +38,7 @@ function Menu({
   items: MenuItem[];
   label: string;
   className: string;
-  active: MenuId | null;
+  active: MenuId;
   onNavigate: (menu: MenuId) => void;
 }) {
   return (
@@ -75,17 +75,15 @@ export function Shell({
   onNavigate,
   nowPlaying,
   onToggleNowPlaying,
-  queueOpen,
-  onToggleQueue,
+  onQueueSaved,
 }: {
   children: ReactNode;
   playerState: PlayerState | null;
-  menu: MenuId | null;
+  menu: MenuId;
   onNavigate: (menu: MenuId) => void;
   nowPlaying: boolean;
   onToggleNowPlaying: () => void;
-  queueOpen: boolean;
-  onToggleQueue: () => void;
+  onQueueSaved: () => void;
 }) {
   return (
     <main className="app">
@@ -116,8 +114,7 @@ export function Shell({
         state={playerState}
         nowPlaying={nowPlaying}
         onToggleNowPlaying={onToggleNowPlaying}
-        queueOpen={queueOpen}
-        onToggleQueue={onToggleQueue}
+        onQueueSaved={onQueueSaved}
       />
     </main>
   );

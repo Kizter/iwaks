@@ -2,13 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addFiles,
   addToPlaylist,
-  clearQueue,
   createPlaylist,
   deletePlaylist,
   exportM3u,
   getPlayerState,
   getPlaylistTracks,
-  getQueue,
   getTracks,
   importM3u,
   listenPlayer,
@@ -28,9 +26,6 @@ import {
   removeFromPlaylist,
   renamePlaylist,
   reorderPlaylist,
-  reorderQueue,
-  removeFromQueue,
-  saveQueueAsPlaylist,
   scanFolder,
   searchTracks,
 } from "./api";
@@ -40,8 +35,8 @@ import { ComingSoon } from "./ComingSoon";
 import { Cover } from "./Cover";
 import { NoResultsState, OnboardingState } from "./EmptyStates";
 import { FolderCrumb, FolderDetail } from "./FolderViews";
+import { InlineName } from "./InlineName";
 import { NowPlaying } from "./NowPlaying";
-import { QueueList } from "./QueueList";
 import { ScrollArea } from "./scrollMemory";
 import Settings from "./Settings";
 import { Shell } from "./Shell";
@@ -114,47 +109,6 @@ function BackIcon() {
   return <CaretLeft size={15} aria-hidden="true" />;
 }
 
-/** Small inline input for naming/renaming a playlist (toolbar). */
-function InlineName({
-  initial,
-  placeholder,
-  onSave,
-  onCancel,
-}: {
-  initial: string;
-  placeholder?: string;
-  onSave: (name: string) => void;
-  onCancel: () => void;
-}) {
-  const [draft, setDraft] = useState(initial);
-  return (
-    <form
-      className="inline-name"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (draft.trim()) onSave(draft.trim());
-      }}
-    >
-      <input
-        autoFocus
-        value={draft}
-        placeholder={placeholder}
-        aria-label="Playlist name"
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel();
-        }}
-      />
-      <button type="submit" className="btn-ghost" disabled={!draft.trim()}>
-        Save
-      </button>
-      <button type="button" className="btn-ghost" onClick={onCancel}>
-        Cancel
-      </button>
-    </form>
-  );
-}
-
 function App() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -187,10 +141,6 @@ function App() {
   const [genres, setGenres] = useState<string[]>([]);
   const [decades, setDecades] = useState<number[]>([]);
   const tracks = useTracks(query, filter, sort, refreshKey);
-
-  // ---- session queue (M4 slice 2) ----
-  const [queue, setQueue] = useState<Track[] | null>(null);
-  const [saveQueueOpen, setSaveQueueOpen] = useState(false);
 
   // ---- playlists (M4 slice 1) ----
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
@@ -285,28 +235,6 @@ function App() {
       unlisten?.();
     };
   }, []);
-
-  // Session queue: refetch whenever the playing position, list size, shuffle
-  // state, or queue order (reshuffle/reorder) changes. `queueVersion` is the
-  // only signal for a reshuffle, where index/listLen/shuffle all stay put.
-  const queueSig = useMemo(
-    () =>
-      playerState
-        ? `${playerState.index ?? "-"}|${playerState.listLen}|${playerState.shuffle}|${playerState.queueVersion}`
-        : "",
-    [playerState],
-  );
-  useEffect(() => {
-    let alive = true;
-    getQueue()
-      .then((q) => {
-        if (alive) setQueue(q);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [queueSig]);
 
   // Space toggles play/pause (never while typing or when a button is focused).
   useEffect(() => {
@@ -598,48 +526,6 @@ function App() {
     [view, plDetail, query, refreshPlaylists],
   );
 
-  const onReorderQueue = useCallback(async (from: number, to: number) => {
-    try {
-      await reorderQueue(from, to);
-      setQueue(await getQueue());
-    } catch (e) {
-      setBanner(`Reorder failed — ${friendlyError(e)}`);
-    }
-  }, []);
-
-  const onRemoveFromQueue = useCallback(async (position: number) => {
-    try {
-      await removeFromQueue(position);
-      setQueue(await getQueue());
-    } catch (e) {
-      setBanner(`Couldn't remove track — ${friendlyError(e)}`);
-    }
-  }, []);
-
-  const onClearQueue = useCallback(async () => {
-    try {
-      await clearQueue();
-      setQueue([]);
-    } catch (e) {
-      setBanner(`Couldn't clear the queue — ${friendlyError(e)}`);
-    }
-  }, []);
-
-  const onSaveQueue = useCallback(
-    async (name: string) => {
-      try {
-        const id = await saveQueueAsPlaylist(name);
-        setSaveQueueOpen(false);
-        setNotice("Queue saved as playlist");
-        await refreshPlaylists();
-        setView({ kind: "playlist", id });
-      } catch (e) {
-        setBanner(`Couldn't save queue — ${friendlyError(e)}`);
-      }
-    },
-    [refreshPlaylists],
-  );
-
   const addTrackToPlaylist = useCallback(
     async (playlistId: number) => {
       const t = addTarget;
@@ -762,7 +648,6 @@ function App() {
   const isGrid = gridKind !== null;
   const isPlaylists = view.kind === "playlists";
   const isPlaylistDetail = view.kind === "playlist";
-  const isQueue = view.kind === "queue";
   const currentPlaylist = isPlaylistDetail
     ? (playlists ?? []).find((p) => p.id === (view as { id: number }).id) ?? null
     : null;
@@ -778,9 +663,7 @@ function App() {
       ? playlists !== null && playlists.length === 0
       : isPlaylistDetail
         ? plDetail !== null && plDetail.tracks.length === 0 && !hasQuery
-        : isQueue
-          ? false // the queue renders its own empty state below
-          : !hasQuery && (isGrid ? groups.length === 0 : showing.length === 0)
+        : !hasQuery && (isGrid ? groups.length === 0 : showing.length === 0)
     : false;
   // A genre/decade filter narrows just like typing does, so the empty state
   // has to account for it too (issue #20).
@@ -796,12 +679,11 @@ function App() {
     (hasQuery || hasFilter) &&
     (isPlaylistDetail
       ? (filteredPlTracks?.length ?? 0) === 0
-      : !isQueue && !isPlaylists && (isGrid ? groups.length === 0 : showing.length === 0));
+      : !isPlaylists && (isGrid ? groups.length === 0 : showing.length === 0));
   const activeTracks = filteredPlTracks ?? groupTracks ?? showing;
-  // The query only filters views that honour it: the queue and the playlists
-  // grid ignore it, so the box is hidden there instead of typing into nothing
-  // (issue #16).
-  const searchApplies = !isQueue && !isPlaylists;
+  // The playlists grid ignores the query, so the box is hidden there instead of
+  // typing into nothing (issue #16).
+  const searchApplies = !isPlaylists;
 
   const onPlay = useCallback(
     (index: number) => {
@@ -835,12 +717,6 @@ function App() {
     [tab, nowPlaying],
   );
   const toggleNowPlaying = useCallback(() => setNowPlaying((on) => !on), []);
-  // The queue is a page until it becomes a panel of the player bar (issue #37).
-  const queueOpen = view.kind === "queue" && !nowPlaying;
-  const toggleQueue = useCallback(() => {
-    setNowPlaying(false);
-    setView(queueOpen ? lastLibrary.current : { kind: "queue" });
-  }, [queueOpen]);
 
   // A page and the track list inside it scroll separately.
   const scrollKey = viewKey(view);
@@ -857,8 +733,7 @@ function App() {
         onNavigate={navigate}
         nowPlaying={nowPlaying}
         onToggleNowPlaying={toggleNowPlaying}
-        queueOpen={queueOpen}
-        onToggleQueue={toggleQueue}
+        onQueueSaved={refreshPlaylists}
       >
         <NowPlaying state={playerState} onClose={() => setNowPlaying(false)} />
       </Shell>
@@ -878,31 +753,22 @@ function App() {
         onNavigate={navigate}
         nowPlaying={nowPlaying}
         onToggleNowPlaying={toggleNowPlaying}
-        queueOpen={queueOpen}
-        onToggleQueue={toggleQueue}
+        onQueueSaved={refreshPlaylists}
       >
         {view.kind === "settings" ? <Settings /> : <ComingSoon page={view.kind} />}
       </Shell>
     );
   }
-  const pageTitle = isQueue
-    ? "Queue"
-    : isPlaylistDetail
-      ? plName
-      : groupKind
-        ? detailTitle
-        : "Library";
+  const pageTitle = isPlaylistDetail ? plName : groupKind ? detailTitle : "Library";
   const count = isGrid
     ? groups.length
     : isPlaylists
       ? playlists?.length ?? 0
       : isPlaylistDetail
         ? filteredPlTracks?.length ?? 0
-        : isQueue
-          ? queue?.length ?? 0
-          : groupKind && groupTracks
-            ? groupTracks.length
-            : showing.length;
+        : groupKind && groupTracks
+          ? groupTracks.length
+          : showing.length;
 
   return (
     <Shell
@@ -911,8 +777,7 @@ function App() {
       onNavigate={navigate}
       nowPlaying={nowPlaying}
       onToggleNowPlaying={toggleNowPlaying}
-      queueOpen={queueOpen}
-      onToggleQueue={toggleQueue}
+      onQueueSaved={refreshPlaylists}
     >
       <div className="toolbar">
         <div className="toolbar-title">
@@ -1025,109 +890,85 @@ function App() {
               </button>
             </>
           )}
-          {isQueue && (queue?.length ?? 0) > 0 && (
-            <>
-              {saveQueueOpen ? (
-                <InlineName
-                  initial=""
-                  placeholder="Playlist name…"
-                  onSave={(n) => void onSaveQueue(n)}
-                  onCancel={() => setSaveQueueOpen(false)}
-                />
-              ) : (
-                <button
-                  className="btn-ghost"
-                  onClick={() => setSaveQueueOpen(true)}
-                >
-                  Save as playlist
-                </button>
-              )}
-              <button className="btn-danger" onClick={() => void onClearQueue()}>
-                Clear queue
-              </button>
-            </>
-          )}
         </div>
       </div>
 
-      {!isQueue && (
-        <div className="library-bar">
-          {view.kind === tab && (
-            <nav className="tabs" aria-label="Library sections">
-              {LIBRARY_TABS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`tab${t.id === tab ? " on" : ""}`}
-                  aria-current={t.id === tab ? "page" : undefined}
-                  onClick={() => setView({ kind: t.id })}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </nav>
-          )}
-          {searchApplies && (genres.length > 0 || decades.length > 0) && (
-            <div className="filter-bar" role="group" aria-label="Filter and sort the library">
-              {genres.length > 0 && (
-                <label className="filter-ctl">
-                  <FunnelSimple size={14} aria-hidden="true" />
-                  <span className="visually-hidden">Filter by genre</span>
-                  <select
-                    value={genre ?? ""}
-                    aria-label="Filter by genre"
-                    onChange={(e) => setGenre(e.target.value || null)}
-                  >
-                    <option value="">All genres</option>
-                    {genres.map((g) => (
-                      <option key={g} value={g}>
-                        {g}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {decades.length > 0 && (
-                <label className="filter-ctl">
-                  <span className="visually-hidden">Filter by decade</span>
-                  <select
-                    value={decade ?? ""}
-                    aria-label="Filter by decade"
-                    onChange={(e) => setDecade(e.target.value ? Number(e.target.value) : null)}
-                  >
-                    <option value="">All years</option>
-                    {decades.map((d) => (
-                      <option key={d} value={d}>
-                        {d}s
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+      <div className="library-bar">
+        {view.kind === tab && (
+          <nav className="tabs" aria-label="Library sections">
+            {LIBRARY_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={`tab${t.id === tab ? " on" : ""}`}
+                aria-current={t.id === tab ? "page" : undefined}
+                onClick={() => setView({ kind: t.id })}
+              >
+                {t.label}
+              </button>
+            ))}
+          </nav>
+        )}
+        {searchApplies && (genres.length > 0 || decades.length > 0) && (
+          <div className="filter-bar" role="group" aria-label="Filter and sort the library">
+            {genres.length > 0 && (
               <label className="filter-ctl">
-                <ArrowsDownUp size={14} aria-hidden="true" />
-                <span className="visually-hidden">Sort tracks by</span>
+                <FunnelSimple size={14} aria-hidden="true" />
+                <span className="visually-hidden">Filter by genre</span>
                 <select
-                  value={sort}
-                  aria-label="Sort tracks by"
-                  onChange={(e) => setSort(e.target.value as TrackSort)}
+                  value={genre ?? ""}
+                  aria-label="Filter by genre"
+                  onChange={(e) => setGenre(e.target.value || null)}
                 >
-                  {SORT_OPTIONS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
+                  <option value="">All genres</option>
+                  {genres.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
                     </option>
                   ))}
                 </select>
               </label>
-              {hasFilter && (
-                <button className="btn-ghost" onClick={clearFilters}>
-                  Clear filters
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+            )}
+            {decades.length > 0 && (
+              <label className="filter-ctl">
+                <span className="visually-hidden">Filter by decade</span>
+                <select
+                  value={decade ?? ""}
+                  aria-label="Filter by decade"
+                  onChange={(e) => setDecade(e.target.value ? Number(e.target.value) : null)}
+                >
+                  <option value="">All years</option>
+                  {decades.map((d) => (
+                    <option key={d} value={d}>
+                      {d}s
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="filter-ctl">
+              <ArrowsDownUp size={14} aria-hidden="true" />
+              <span className="visually-hidden">Sort tracks by</span>
+              <select
+                value={sort}
+                aria-label="Sort tracks by"
+                onChange={(e) => setSort(e.target.value as TrackSort)}
+              >
+                {SORT_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {hasFilter && (
+              <button className="btn-ghost" onClick={clearFilters}>
+                Clear filters
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
       {scanning && scanProg && (
         <div className="progress" role="status" aria-label="Scanning your music folder">
@@ -1172,20 +1013,13 @@ function App() {
       )}
 
       {!isGrid && !isPlaylists && !(groupKind === "folder" && (folderChildren?.length ?? 0) > 0) &&
-        (isQueue ? (
-          <div className="queue-head">
-            <span aria-hidden="true" />
-            <span aria-hidden="true" />
-            <span>Title</span>
-            <span className="queue-head-dur">Time</span>
-          </div>
-        ) : (
+        (
           <div className="track-head">
             <span aria-hidden="true" />
             <span>Title</span>
             <span className="track-head-dur">Time</span>
           </div>
-        ))}
+        )}
 
       <ScrollArea key={scrollKey} memoryKey={scrollKey}>
         {status === "loading" && tracks === null ? (
@@ -1211,24 +1045,6 @@ function App() {
             <h2>This playlist is empty</h2>
             <p>Use the “+” button next to any song to add it here.</p>
           </div>
-        ) : isQueue && queue === null ? (
-          <Skeleton count={10} />
-        ) : isQueue && queue !== null && queue.length === 0 ? (
-          <div className="empty">
-            <img className="empty-mark" src={iwaksMark} alt="" />
-            <h2>The queue is empty</h2>
-            <p>
-              Start playing anything to build your session queue — then reorder
-              it here, or save it as a playlist.
-            </p>
-          </div>
-        ) : isQueue && queue ? (
-          <QueueList
-            tracks={queue}
-            playingPath={playerState?.current?.path ?? null}
-            onReorder={(from, to) => void onReorderQueue(from, to)}
-            onRemove={(position) => void onRemoveFromQueue(position)}
-          />
         ) : noResults ? (
           <NoResultsState
             query={query}

@@ -10,8 +10,7 @@ export type View =
   | { kind: "playlist"; id: number }
   | { kind: "album"; key: string }
   | { kind: "artist"; key: string }
-  | { kind: "folder"; key: string }
-  | { kind: "queue" };
+  | { kind: "folder"; key: string };
 
 export const LIBRARY_TABS: ReadonlyArray<{ id: LibraryTab; label: string }> = [
   { id: "songs", label: "Songs" },
@@ -37,8 +36,8 @@ export function tabOf(view: View): LibraryTab | null {
   }
 }
 
-/** The menu to highlight; the queue belongs to the player bar, so to none. */
-export function menuOf(view: View): MenuId | null {
+/** The menu a view belongs to. */
+export function menuOf(view: View): MenuId {
   switch (view.kind) {
     case "home":
     case "repo":
@@ -46,7 +45,7 @@ export function menuOf(view: View): MenuId | null {
     case "settings":
       return view.kind;
     default:
-      return tabOf(view) ? "library" : null;
+      return "library";
   }
 }
 

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DotsSixVertical, X } from "@phosphor-icons/react";
 import { Cover } from "./Cover";
-import { formatBadge, formatDuration } from "./format";
+import { formatDuration } from "./format";
 import { ROW_HEIGHT } from "./TrackList";
 import type { Track } from "./types";
 
@@ -11,7 +11,7 @@ function GripIcon() {
 }
 
 /**
- * Session queue (M4 slice 2): play-order rows with drag-handle reorder.
+ * Rows of the queue panel (M4 slice 2, issue #37): play-order rows with drag-handle reorder.
  * Same fixed-row virtualization as `TrackList`; HTML5 drag & drop maps to
  * `reorder_queue(from, to)` — the dragged track lands at the hovered slot.
  */
@@ -34,6 +34,17 @@ export function QueueList({
   const [dragOver, setDragOver] = useState<number | null>(null);
   const [announce, setAnnounce] = useState("");
   const pendingFocus = useRef<number | null>(null);
+
+  // Open on the playing track, with one played track above it for context.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const playing = tracks.findIndex((t) => t.path === playingPath);
+    if (!el || playing < 1) return;
+    el.scrollTop = (playing - 1) * ROW_HEIGHT;
+    setScrollTop(el.scrollTop);
+    // Only when the panel opens: later moves must not yank the list around.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -141,10 +152,10 @@ export function QueueList({
         <span className="track-meta">
           {isPlaying && (
             <span className="queue-now" role="status">
-              <span className="queue-now-dot" aria-hidden="true" /> Now playing
+              <span className="queue-now-dot" aria-hidden="true" />
+              <span className="visually-hidden">Now playing</span>
             </span>
           )}
-          <span className="track-badge">{formatBadge(t.format)}</span>
           <span className="track-dur">{formatDuration(t.durationMs)}</span>
           {onRemove && (
             <button

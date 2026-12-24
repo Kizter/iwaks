@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as api from "./api";
 import App from "./App";
@@ -175,16 +175,116 @@ describe("navigation (issue #36)", () => {
     list().scrollTop = 0;
     fireEvent.scroll(list());
   });
+});
 
-  it("reaches the queue from the player bar, and goes back the same way", async () => {
+describe("player bar panels (issue #37)", () => {
+  const openPanel = async (name: string) => {
+    await userEvent.click(screen.getByRole("button", { name }));
+    return within(await screen.findByRole("dialog", { name }));
+  };
+  const gone = (name: string) =>
+    waitFor(() => expect(screen.queryByRole("dialog", { name })).toBeNull());
+
+  it("opens the queue over the page, on the playing track, and closes it again", async () => {
+    vi.mocked(api).getPlayerState.mockResolvedValue({ ...player, current: tracks[30], index: 30 });
     await open();
-    await tab("Playlists");
-    const button = screen.getByRole("button", { name: "Queue" });
-    await userEvent.click(button);
-    await heading("Queue");
-    expect(screen.getByRole("button", { name: "Clear queue" })).toBeInTheDocument();
+    await tab("Albums");
+    const queue = await openPanel("Queue");
+    expect(await queue.findByText("Song 30")).toBeInTheDocument();
+    expect(queue.queryByText("Song 0")).toBeNull();
+    expect(screen.getByText("Red", { selector: ".group-name" })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Queue" }));
-    expect(await screen.findByText("Night", { selector: ".group-name" })).toBeInTheDocument();
+    await gone("Queue");
+  });
+
+  it("keeps every queue action", async () => {
+    await open();
+    const queue = await openPanel("Queue");
+    await userEvent.click(await queue.findByRole("button", { name: "Remove Song 1 from the queue" }));
+    expect(api.removeFromQueue).toHaveBeenCalledWith(1);
+
+    fireEvent.keyDown(queue.getByText("Song 2").closest("li")!, { key: "ArrowUp", altKey: true });
+    await waitFor(() => expect(api.reorderQueue).toHaveBeenCalledWith(2, 1));
+
+    await userEvent.click(queue.getByRole("button", { name: "Reshuffle" }));
+    expect(api.playerReshuffle).toHaveBeenCalled();
+
+    await userEvent.click(queue.getByRole("button", { name: "Save as playlist" }));
+    await userEvent.type(queue.getByRole("textbox", { name: "Playlist name" }), "Mine{Enter}");
+    expect(await queue.findByText("Saved as “Mine”")).toBeInTheDocument();
+    expect(api.saveQueueAsPlaylist).toHaveBeenCalledWith("Mine");
+
+    vi.mocked(api).getQueue.mockResolvedValue([]);
+    await userEvent.click(queue.getByRole("button", { name: "Clear queue" }));
+    expect(await queue.findByText("The queue is empty")).toBeInTheDocument();
+    expect(api.clearQueue).toHaveBeenCalled();
+  });
+
+  it("says so in the panel when a queue action fails", async () => {
+    await open();
+    vi.mocked(api).clearQueue.mockRejectedValueOnce(new Error("boom"));
+    const queue = await openPanel("Queue");
+    await userEvent.click(await queue.findByRole("button", { name: "Clear queue" }));
+    expect(await queue.findByRole("alert")).toHaveTextContent("Couldn't clear the queue");
+  });
+
+  it("keeps every sound control, and applies it", async () => {
+    await open();
+    const sound = await openPanel("Sound");
+    await userEvent.click(sound.getByRole("button", { name: "1.5×" }));
+    expect(api.playerSetSpeed).toHaveBeenCalledWith(1.5);
+    await userEvent.click(sound.getByRole("button", { name: "30 min" }));
+    expect(api.playerSetSleepTimer).toHaveBeenCalledWith(1800);
+    await userEvent.selectOptions(sound.getByLabelText("Equalizer preset"), "Jazz");
+    expect(api.playerSetEq).toHaveBeenCalledWith(0, [3, 2, 1, 2, -1, -1, 0, 1, 2, 3]);
+    await userEvent.selectOptions(sound.getByLabelText("ReplayGain mode"), "album");
+    expect(api.playerSetReplayGain).toHaveBeenCalledWith("album");
+    expect(sound.getAllByRole("slider")).toHaveLength(11);
+
+    fireEvent.change(sound.getByLabelText("EQ 1k Hz"), { target: { value: "4" } });
+    fireEvent.pointerUp(sound.getByLabelText("EQ 1k Hz"));
+    expect(api.playerSetEq).toHaveBeenLastCalledWith(0, [0, 0, 0, 0, 0, 4, 0, 0, 0, 0]);
+  });
+
+  it("shows what the player reports: time left, and what is switched on", async () => {
+    vi.mocked(api).getPlayerState.mockResolvedValue({ ...player, speed: 1.25, sleepRemaining: 90 });
+    await open();
+    expect(screen.getByRole("button", { name: "Sound" })).toHaveAttribute(
+      "title",
+      "Sound · 1.25× · sleep timer on",
+    );
+    const sound = await openPanel("Sound");
+    expect(sound.getByText("Stops in 1:30")).toBeInTheDocument();
+    expect(sound.getByRole("button", { name: "Off" })).toHaveAttribute("aria-pressed", "false");
+    expect(sound.getByRole("button", { name: "1.25×" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows one panel at a time", async () => {
+    await open();
+    await openPanel("Queue");
+    await openPanel("Lyrics");
+    await gone("Queue");
+    expect(screen.getByRole("dialog", { name: "Lyrics" })).toBeInTheDocument();
+  });
+
+  it("closes the panel before Now Playing on Escape, and hands focus back", async () => {
+    await open();
+    await userEvent.keyboard("n");
+    await openPanel("Queue");
+    await userEvent.keyboard("{Escape}");
+    await gone("Queue");
+    expect(screen.getByRole("button", { name: "Queue" })).toHaveFocus();
+    expect(screen.queryByRole("navigation", { name: "Library sections" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(await screen.findByRole("navigation", { name: "Library sections" })).toBeInTheDocument();
+  });
+
+  it("lets Escape cancel naming a playlist without closing the queue", async () => {
+    await open();
+    const queue = await openPanel("Queue");
+    await userEvent.click(await queue.findByRole("button", { name: "Save as playlist" }));
+    await userEvent.keyboard("{Escape}");
+    expect(await queue.findByRole("button", { name: "Save as playlist" })).toBeInTheDocument();
   });
 });
