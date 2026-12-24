@@ -26,7 +26,7 @@ Everything ships together as v1.3.0.
 - [x] **35** Schema v5, library part: `tracks.added_at` (backfilled from
       `modified_at`) and play history. Copy the v4 file before migrating. Tests
       open v1–v4 databases and assert no rows are lost.
-- [ ] **36** Five-item navigation. Library becomes one page with five tabs that
+- [x] **36** Five-item navigation. Library becomes one page with five tabs that
       remember tab and scroll position. Move the views out of `App.tsx` as they
       are touched, with no behaviour change.
 - [ ] **37** Queue panel and Sound panel in the player bar. Every existing

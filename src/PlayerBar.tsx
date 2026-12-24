@@ -24,6 +24,7 @@ import {
 import type { EqPreset, PlayerState, ReplayGainMode, RepeatMode } from "./types";
 import {
   DiceFour,
+  ListBullets,
   Moon,
   MusicNotes,
   Pause,
@@ -70,10 +71,14 @@ export default function PlayerBar({
   state,
   nowPlaying,
   onToggleNowPlaying,
+  queueOpen,
+  onToggleQueue,
 }: {
   state: PlayerState | null;
   nowPlaying?: boolean;
   onToggleNowPlaying?: () => void;
+  queueOpen: boolean;
+  onToggleQueue: () => void;
 }) {
   const [drag, setDrag] = useState<number | null>(null);
   const [volDraft, setVolDraft] = useState<number | null>(null);
@@ -558,6 +563,15 @@ export default function PlayerBar({
             </div>
           )}
         </div>
+        <button
+          className={`icon-btn${queueOpen ? " repeat-on" : ""}`}
+          onClick={onToggleQueue}
+          title="Queue"
+          aria-label="Queue"
+          aria-pressed={queueOpen}
+        >
+          <ListBullets size={18} aria-hidden="true" />
+        </button>
         <div className="lyr-wrap">
           <button
             className="icon-btn"

@@ -222,17 +222,8 @@ body {
   color: var(--ink-strong);
 }
 
-.sidebar-label {
-  margin: 18px 0 0;
-  padding: 0 6px;
-  font-size: var(--font-xs);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-dim);
-}
-
 .nav {
+  margin-top: 12px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -295,8 +286,7 @@ body {
 /* ---------- main ---------- */
 
 .nav-foot {
-  /* Pins the settings entry to the bottom of the sidebar, below the Library
-     group, without changing the nav's own layout. */
+  /* Pins the settings entry to the bottom of the sidebar. */
   margin-top: auto;
   padding-top: 12px;
   border-top: 1px solid var(--line);
@@ -518,6 +508,44 @@ body {
   color: var(--ink-strong);
 }
 
+/* ---------- library tabs, with the filters beside them ---------- */
+
+.library-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+}
+
+.tab {
+  padding: 6px 12px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--text-dim);
+  font-size: var(--font-md);
+  font-weight: 600;
+  cursor: pointer;
+}
+.tab:hover {
+  background: var(--ink-a07);
+  color: var(--text);
+}
+.tab:active {
+  background: var(--ink-a10);
+}
+.tab.on {
+  background: var(--ice);
+  color: var(--ink-strong);
+}
+
 /* ---------- filter / sort bar ---------- */
 
 .filter-bar {
@@ -525,7 +553,6 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-bottom: 12px;
 }
 
 .filter-ctl {
@@ -746,6 +773,7 @@ kbd {
 }
 .group-card .cover {
   width: 100%;
+  height: auto; /* the row thumbnail's fixed height would flatten the square */
   aspect-ratio: 1;
   border-radius: var(--radius-sm);
 }
