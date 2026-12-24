@@ -648,6 +648,68 @@ function App() {
     [folderTree, groupKind, groupKey],
   );
 
+  // Up to thousands of cards, and the player state changes ten times a second:
+  // built only when what they show changes.
+  const grid = useMemo(() => {
+    if (gridKind === "folders" && folderTree) {
+      return (
+        <div className="group-grid">
+          {folderTree.roots.map((dir) => {
+            const s = folderTree.stats.get(dir)!;
+            return (
+              <button
+                key={dir}
+                type="button"
+                className="group-card"
+                title={dir}
+                onClick={() => setView({ kind: "folder", key: dir })}
+              >
+                <Cover track={s.cover} />
+                <span className="group-name">{nameOfDir(dir)}</span>
+                <span className="group-sub">
+                  {s.direct} {s.direct === 1 ? "song" : "songs"}
+                  {s.subfolder > 0
+                    ? ` · ${s.subfolder} ${s.subfolder === 1 ? "subfolder" : "subfolders"}`
+                    : ""}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      );
+    }
+    if (!gridKind) return null;
+    return (
+      <div className="group-grid">
+        {groups.map((g) => (
+          <button
+            key={`${gridKind}-${g.key}`}
+            type="button"
+            className="group-card"
+            title={g.key}
+            onClick={() =>
+              setView(
+                gridKind === "albums"
+                  ? { kind: "album", key: g.key }
+                  : gridKind === "artists"
+                    ? { kind: "artist", key: g.key }
+                    : { kind: "folder", key: g.key },
+              )
+            }
+          >
+            <Cover track={g.tracks[0]} />
+            <span className="group-name">{g.label}</span>
+            <span className="group-sub">
+              {g.sub}
+              {" · "}
+              {g.tracks.length.toLocaleString()} {g.tracks.length === 1 ? "song" : "songs"}
+            </span>
+          </button>
+        ))}
+      </div>
+    );
+  }, [gridKind, folderTree, groups]);
+
   const isGrid = gridKind !== null;
   const isPlaylists = view.kind === "playlists";
   const isPlaylistDetail = view.kind === "playlist";
@@ -1156,58 +1218,8 @@ function App() {
             onRemove={(t) => void onRemoveFromDetail(t)}
             onReorder={(from, to) => void onReorderPlaylist(from, to)}
           />
-        ) : gridKind === "folders" && folderTree ? (
-          <div className="group-grid">
-            {folderTree.roots.map((dir) => {
-              const s = folderTree.stats.get(dir)!;
-              return (
-                <button
-                  key={dir}
-                  type="button"
-                  className="group-card"
-                  title={dir}
-                  onClick={() => setView({ kind: "folder", key: dir })}
-                >
-                  <Cover track={s.cover} />
-                  <span className="group-name">{nameOfDir(dir)}</span>
-                  <span className="group-sub">
-                    {s.direct} {s.direct === 1 ? "song" : "songs"}
-                    {s.subfolder > 0
-                      ? ` · ${s.subfolder} ${s.subfolder === 1 ? "subfolder" : "subfolders"}`
-                      : ""}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        ) : gridKind ? (
-          <div className="group-grid">
-            {groups.map((g) => (
-              <button
-                key={`${gridKind}-${g.key}`}
-                type="button"
-                className="group-card"
-                title={g.key}
-                onClick={() =>
-                  setView(
-                    gridKind === "albums"
-                      ? { kind: "album", key: g.key }
-                      : gridKind === "artists"
-                        ? { kind: "artist", key: g.key }
-                        : { kind: "folder", key: g.key },
-                  )
-                }
-              >
-                <Cover track={g.tracks[0]} />
-                <span className="group-name">{g.label}</span>
-                <span className="group-sub">
-                  {g.sub}
-                  {" · "}
-                  {g.tracks.length.toLocaleString()} {g.tracks.length === 1 ? "song" : "songs"}
-                </span>
-              </button>
-            ))}
-          </div>
+        ) : grid ? (
+          grid
         ) : groupKind === "folder" && groupKey && folderTree ? (
           <FolderDetail
             children={folderChildren ?? []}

@@ -351,8 +351,15 @@ impl Library {
     /// together. A track that is already stored keeps its original time.
     pub fn upsert_track_at(&mut self, t: &Track, added_at: i64) -> Result<i64, LibraryError> {
         self.rekey_normalized_path(&t.path)?;
+        self.upsert_exact(t, added_at)
+    }
+
+    /// [`Self::upsert_track_at`] for a caller that knows that no stored path
+    /// differs from this one only by case or separator. Finding that out takes
+    /// a look at every row, which a scan cannot afford for each file.
+    pub(crate) fn upsert_exact(&mut self, t: &Track, added_at: i64) -> Result<i64, LibraryError> {
         self.conn
-            .prepare(
+            .prepare_cached(
                 "INSERT INTO tracks
                     (path, title, artist, album, album_artist, genre, year, track_no,
                      disc_no, duration_ms, sample_rate, bit_depth, bitrate, format,

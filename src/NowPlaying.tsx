@@ -73,7 +73,7 @@ export function NowPlaying({
       <div className="now-grid">
         <section className="now-left" aria-label="Now playing">
           <div className="now-art">
-            {cur ? <Cover track={cur} size={96} /> : <span className="now-art-empty" />}
+            {cur ? <Cover track={cur} size={96} full /> : <span className="now-art-empty" />}
           </div>
           {cur ? (
             <>
