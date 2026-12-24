@@ -2,7 +2,7 @@
 title: "Roadmap v1.3.0 — new UI, extension repos, search and download"
 labels: ["roadmap", "enhancement", "priority:P1"]
 milestone: "v1.3.0"
-status: "draft"
+status: "done"
 ---
 
 # Roadmap v1.3.0
@@ -80,7 +80,9 @@ works on the user's machine.
       screenshots.
 - [x] Bump all manifests to 1.3.0, only after the user confirms M1–M3.
       Confirmed on 2026-12-25.
-- [ ] Tag and publish, only with explicit user approval.
+- [x] Tag and publish, only with explicit user approval. Shipped as
+      [v1.3.0](https://github.com/Kizter/iwaks/releases/tag/v1.3.0); the published
+      installer was installed, tried and removed again.
 
 ## Gates for every item
 
