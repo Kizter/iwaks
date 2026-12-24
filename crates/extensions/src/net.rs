@@ -54,12 +54,14 @@ pub enum NetError {
     Failed(String),
 }
 
-/// Where requests may go.
+/// Where requests may go. Keep one for requests that belong together: it uses
+/// a connection again, and opening one can take a second.
 #[derive(Debug, Clone)]
 pub struct Network {
     /// `None` for repos: any public host, as the user typed the address.
     domains: Option<Vec<DomainPattern>>,
     local: bool,
+    agent: ureq::Agent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,17 +101,31 @@ pub struct Response {
 impl Network {
     /// Any host on the internet, for fetching registries and packages.
     pub fn public() -> Self {
-        Self {
-            domains: None,
-            local: false,
-        }
+        Self::new(None, false)
     }
 
     /// The hosts an installed extension was allowed.
     pub fn of(manifest: &Manifest) -> Self {
+        Self::new(Some(manifest.domains.clone()), manifest.local_network)
+    }
+
+    fn new(domains: Option<Vec<DomainPattern>>, local: bool) -> Self {
+        let config = Config::builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .user_agent(USER_AGENT)
+            // A proxy would look names up itself, past the resolver below.
+            .proxy(None)
+            .build();
+        let resolver = GuardedResolver {
+            local,
+            inner: DefaultResolver::default(),
+        };
         Self {
-            domains: Some(manifest.domains.clone()),
-            local: manifest.local_network,
+            domains,
+            local,
+            agent: ureq::Agent::with_parts(config, DefaultConnector::default(), resolver),
         }
     }
 
@@ -144,7 +160,9 @@ impl Network {
                 .map_err(|_| NetError::BadAddress(shorten(target)))?;
             if next.origin() != request.url.origin() {
                 // They may hold a token meant for the first host only.
-                request.headers.clear();
+                request
+                    .headers
+                    .retain(|(name, _)| name.eq_ignore_ascii_case("range"));
             }
             if !matches!(status, 307 | 308) {
                 request.method = Method::Get;
@@ -179,21 +197,6 @@ impl Network {
         if left < Duration::from_millis(1) {
             return Err(NetError::TimedOut);
         }
-        let config = Config::builder()
-            .timeout_global(Some(left))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .user_agent(USER_AGENT)
-            // A proxy would look names up itself, past the resolver below.
-            .proxy(None)
-            .build();
-        let resolver = GuardedResolver {
-            local: self.local,
-            inner: DefaultResolver::default(),
-        };
-        let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), resolver);
-
         let mut builder = http::Request::builder().uri(request.url.as_str());
         for (name, value) in &request.headers {
             let name = http::HeaderName::try_from(name.as_str())
@@ -204,13 +207,17 @@ impl Network {
         }
         let bad = |_| NetError::BadAddress(shorten(request.url.as_str()));
         let sent = match request.method {
-            Method::Get => agent.run(builder.method("GET").body(()).map_err(bad)?),
-            Method::Post => agent.run(
-                builder
-                    .method("POST")
-                    .body(request.body.as_str())
-                    .map_err(bad)?,
-            ),
+            Method::Get => {
+                let request = builder.method("GET").body(()).map_err(bad)?;
+                let request = self.agent.configure_request(request);
+                self.agent.run(request.timeout_global(Some(left)).build())
+            }
+            Method::Post => {
+                let body = request.body.as_str();
+                let request = builder.method("POST").body(body).map_err(bad)?;
+                let request = self.agent.configure_request(request);
+                self.agent.run(request.timeout_global(Some(left)).build())
+            }
         };
         sent.map_err(|e| match e {
             ureq::Error::Other(e) if e.is::<Refused>() => {
@@ -512,10 +519,31 @@ mod tests {
         request
             .headers
             .push(("Authorization".into(), "secret".into()));
+        request.headers.push(("Range".into(), "bytes=5-".into()));
         let response = local().fetch(request, LIMIT, soon()).unwrap();
         let seen = String::from_utf8(response.body).unwrap();
         assert!(seen.starts_with("GET / HTTP/1.1"), "{seen}");
         assert!(!seen.contains("secret"), "{seen}");
+        assert!(seen.contains("range: bytes=5-"), "{seen}");
+    }
+
+    #[test]
+    fn a_connection_is_used_again() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        // Accepts a single connection, so a second one would get no answer.
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 4096];
+            while stream.read(&mut buffer).is_ok_and(|n| n > 0) {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        });
+        let network = local();
+        for _ in 0..3 {
+            assert_eq!(get(&network, &url).unwrap().body, b"ok");
+        }
     }
 
     #[test]

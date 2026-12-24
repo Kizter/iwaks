@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test-repo": "cargo run -q -p iwaks-extensions --example pack -- dev/test-repo target/test-repo https://iwaks-test.invalid \"Test repo\"",
     "test-repo:update": "cargo run -q -p iwaks-extensions --example pack -- dev/test-repo-update target/test-repo https://iwaks-test.invalid \"Test repo\"",
+    "test-repo:archive": "cargo run -q -p iwaks-extensions --example pack -- ../iwaks-extensions/extensions target/test-repo https://iwaks-test.invalid \"Iwaks Extensions\"",
     "test:watch": "vitest"
   },
   "dependencies": {

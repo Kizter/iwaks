@@ -43,14 +43,14 @@ fn main() -> Result<()> {
             "id": id,
             "name": manifest["name"],
             "version": manifest["version"],
-            "url": format!("{}/{id}.iwx", base.trim_end_matches('/')),
+            "url": format!("{}/{}", base.trim_end_matches('/'), file_name(&manifest)?),
             "sha256": hash.iter().map(|b| format!("{b:02x}")).collect::<String>(),
         });
         if let Some(min) = manifest.get("minAppVersion") {
             entry["minAppVersion"] = min.clone();
         }
         entries.push(entry);
-        packages.push(bytes);
+        packages.push((file_name(&manifest)?, bytes));
     }
     let registry = serde_json::to_string_pretty(&json!({
         "format": "iwaks-registry", "version": 1, "name": name, "extensions": entries
@@ -58,15 +58,28 @@ fn main() -> Result<()> {
 
     // Refuse to write anything Iwaks would refuse to read.
     let checked = Registry::parse(registry.as_bytes())?;
-    for (entry, bytes) in checked.extensions.iter().zip(&packages) {
+    for (entry, (_, bytes)) in checked.extensions.iter().zip(&packages) {
         Package::open(bytes, entry).map_err(|e| format!("{}: {e}", entry.id))?;
     }
-    for (entry, bytes) in checked.extensions.iter().zip(&packages) {
-        fs::write(to.join(format!("{}.iwx", entry.id)), bytes)?;
+    for (entry, (file, bytes)) in checked.extensions.iter().zip(&packages) {
+        let file = to.join(file);
+        if fs::read(&file).is_ok_and(|old| old != *bytes) {
+            return Err(format!("{} changed; raise its version", entry.id).into());
+        }
+        fs::write(file, bytes)?;
         println!("{} {}", entry.id, entry.version);
     }
     fs::write(to.join("registry.json"), registry)?;
     Ok(())
+}
+
+/// With the version, so that a list cached somewhere still finds its own files.
+fn file_name(manifest: &Value) -> Result<String> {
+    let id = manifest["id"].as_str().ok_or("manifest.json has no id")?;
+    let version = manifest["version"]
+        .as_str()
+        .ok_or("manifest.json has no version")?;
+    Ok(format!("{id}-{version}.iwx"))
 }
 
 fn pack(folder: &Path) -> Result<Vec<u8>> {
