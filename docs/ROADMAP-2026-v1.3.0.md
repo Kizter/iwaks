@@ -60,7 +60,7 @@ every sandbox limit has a failing-extension test.
 ## M3 — Search and download
 
 - [x] **46** `iwaks-extensions` repo with the Internet Archive extension, tested
-      offline against recorded responses. Not published yet: that needs user approval.
+      offline against recorded responses. Public since 2026-12-25.
 - [x] **47** Search page: local results while typing, extension results on
       Enter, isolated errors, stale results discarded.
 - [x] **48** Tag filling and cover writing in `crates/tags`, without `.bak` and
@@ -75,9 +75,10 @@ works on the user's machine.
 
 ## Release
 
-- [ ] Update `docs/design.md` (offline non-goal, network-crate rule), README and
+- [x] Update `docs/design.md` (offline non-goal, network-crate rule), README and
       screenshots.
-- [ ] Bump all manifests to 1.3.0, only after the user confirms M1–M3.
+- [x] Bump all manifests to 1.3.0, only after the user confirms M1–M3.
+      Confirmed on 2026-12-25.
 - [ ] Tag and publish, only with explicit user approval.
 
 ## Gates for every item

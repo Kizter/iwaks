@@ -1,6 +1,6 @@
 # Iwaks v1.3.0 — Desain: UI baru, Repo, Extension, Search + Download
 
-> Status: **disetujui user** (brainstorming 2026-12-24), belum diimplementasikan.
+> Status: **disetujui user** (brainstorming 2026-12-24) dan sudah diimplementasikan (#34–#51).
 > Rencana pengerjaan: `docs/ROADMAP-2026-v1.3.0.md`. Dasar aplikasi: `docs/design.md`.
 
 ## 1. Rangkuman pemahaman

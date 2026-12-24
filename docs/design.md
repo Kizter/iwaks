@@ -1,8 +1,8 @@
 # Iwaks — Design Document (v1)
 
-> Music player desktop Windows untuk audio hi-res & lossless offline, ala Poweramp Android.
+> Music player desktop Windows untuk audio hi-res & lossless, ala Poweramp Android. Memutar file lokal; sejak v1.3.0 bisa mencari dan mengunduh lewat extension.
 > Stack: **Tauri v2 + Rust + libmpv → WASAPI + SQLite + React/TS/Tailwind**.
-> Berikutnya: **v1.3.0** (UI baru, repo + extension, search + download) — lihat `docs/design-v1.3.0.md`. Dokumen ini tetap menjelaskan versi yang sudah dirilis.
+> **v1.3.0** (UI baru, repo + extension, search + download) dijelaskan di `docs/design-v1.3.0.md`. Kalau keduanya berbeda, dokumen v1.3.0 yang berlaku; ringkasannya ada di Amendemen v1.3.0.
 
 ---
 
@@ -14,7 +14,7 @@
 4. **Kendala:** Windows saja • Tauri v2 + Rust • libmpv → WASAPI • SQLite (skala medium 1.000–20.000 lagu).
 5. **Format audio:** Semua — FLAC/WAV/ALAC, MP3/AAC/OGG/Opus, WavPack/AIFF/WMA Lossless, DSD (DSF/DFF).
 6. **Fitur inti:** Scanner folder + metadata tag, pencarian + filter, playlist + queue, EQ, gapless + crossfade + ReplayGain, sleep timer + playback speed, lirik, tag editor, folder browse, mini player. Casting (DLNA → Chromecast) kini **post-v1** (Amendemen M5); Bluetooth post-v1 (D16).
-7. **Non-goals:** Tanpa streaming audio (tidak ada audio over network sama sekali), tanpa remote control jarak jauh, tanpa casting v1 (DLNA/Chromecast — keputusan M5), tanpa dark mode (**dilunasi di v0.3.0** — issue #25; lihat Amendemen pasca-v0.2.0). **Deviasi dari "offline murni":** satu lookup metadata opsional (cover album, Amendemen M6) — **default mati**, dan tidak ada byte audio yang pernah lewat jaringan.
+7. **Non-goals:** Tanpa streaming audio (yang diputar selalu file lokal; sejak v1.3.0 file itu bisa **diunduh** lewat extension — lihat Amendemen v1.3.0), tanpa remote control jarak jauh, tanpa casting v1 (DLNA/Chromecast — keputusan M5), tanpa dark mode (**dilunasi di v0.3.0** — issue #25; lihat Amendemen pasca-v0.2.0). **Deviasi dari "offline murni":** satu lookup metadata opsional (cover album, Amendemen M6) — **default mati**.
 
 ## 2. Assumptions
 
@@ -22,7 +22,7 @@
 |---|--------|
 | A1 | Resampler berkualitas tinggi (soxr) aktif melalui libmpv — hampir gratis, fallback saat device tidak mendukung sample rate file |
 | A2 | Performance target: warm start < 3 dtk, scan 10.000 file < 30 dtk, RAM < 300 MB, UI responsif saat lagu hi-res diputar |
-| A3 | Privasi: tanpa telemetri; koneksi jaringan **hanya untuk aksi yang diminta user** — scan, cast (ditunda post-v1), dan **lookup cover album online** yang **opt-in** (default mati, toggle di Settings; Amendemen M6). Lookup mengirim **hanya `<artist>` + `<album>`** ke iTunes Search API publik — tidak pernah path file, tidak pernah tag lain; hasil (termasuk "tidak ada cover") di-cache lokal | foldern |
+| A3 | Privasi: tanpa telemetri; koneksi jaringan **hanya untuk aksi yang diminta user** — scan, cast (ditunda post-v1), dan **lookup cover album online** yang **opt-in** (default mati, toggle di Settings; Amendemen M6), dan sejak v1.3.0 **repo serta extension yang dipasang user** (kata pencarian hanya dikirim ke extension yang aktif). Lookup mengirim **hanya `<artist>` + `<album>`** ke iTunes Search API publik — tidak pernah path file, tidak pernah tag lain; hasil (termasuk "tidak ada cover") di-cache lokal | foldern |
 | A4 | Bahasa UI: Inggris (netral untuk berbagi GitHub); nama app "Iwaks" (final) |
 | A5 | Lisensi GitHub: MIT |
 | A6 | Reliability: file corrupt/format aneh → skip + warning, tidak pernah crash |
@@ -162,6 +162,13 @@ playlist_tracks(playlist_id, track_id, position)
 
 - **Amendemen pasca-v0.2.0 (roadmap v0.3.0 — audit `design.md` ↔ kode + penyisiran bug):** audit setelah v0.2.0 menghasilkan **Roadmap v0.3.0** (`docs/ROADMAP-2026-v0.3.0.md`) + 13 isu `docs/issues/15…27`: tag editor dari baris playlist (15), UI rough edges (16), shortcut global (17), reorder playlist di UI (18), hapus/bersihkan queue (19), chip genre + dekade ber-indeks (20), kontrol sortir (21), file logging + panic hook dengan `panic = "unwind"` (22), pemilih output device (23), toggle WASAPI exclusive (24), **dark mode** (25), preset EQ (26), crossfade dua instance libmpv (27). Tema dilunasi di sini: palet light & dark adalah **dua blok token yang sama** di `App.css`, `data-theme` pada `<html>` yang memilih, `system` mengikuti OS lewat `matchMedia` — dan **per dokumen**: `initTheme()` dipanggil dari `main.tsx` untuk kedua root, `set_theme` menyiarkan `theme-changed` supaya jendela mini ikut berubah (isu #32). Setelah audit: #29 (`audio-device-list` kosong, `MPV_ERROR_PROPERTY_FORMAT`) dan #30 (temuan code review v0.3.0).
 - **Amendemen pasca-v0.2.0 (penyisiran bug uji rilis v0.3.0 — #31–#33):** uji manual kandidat rilis oleh user menemukan tiga bug; rilis **ditahan** sampai ketiganya beres dan dikonfirmasi manual, lalu terbit sebagai **v0.3.0** (tag `v0.3.0`, installer NSIS `Iwaks_0.3.0_x64-setup.exe` + SHA256). **(a) #31 — exclusive tidak bisa dimatikan tanpa restart:** `set_audio_exclusive` hanya menyimpan setting dan menerapkannya saat startup, berdasar klaim #24/"Amendemen M3 slice 5" bahwa libmpv hanya menerima `audio-exclusive` **sebelum inisialisasi**. Klaim itu **salah** dan dibuktikan dengan `IWAKS_MPV_LOG=v` pada device nyata: `Set property: audio-exclusive=yes -> 1` lalu mpv sendiri membuka ulang output (`Trying audio driver 'wasapi'` → `AO: [wasapi] … s16`, versus `float` di shared) — jadi device memang dilepas/diambil ulang di tengah sesi. Perbaikan: flag jadi properti sesi (`Engine::set_exclusive`), `Cmd::SetAudioExclusive` diterapkan di pump thread ke core aktif **dan** core prefetch, kegagalan di-log tanpa memalsukan state. Catatan desain §4.2 "bit-perfect" tetap: exclusive = opt-in, shared = default. **(b) #32 — mini player mengabaikan tema:** tema hanya diterapkan di `App.tsx`, sedangkan jendela mini adalah dokumen WebView2 kedua yang cuma menjalankan skrip pre-paint (preferensi OS, `index.html`). **(c) #33 — dropdown device hanya "System default":** daftar dibaca dari gesture `onFocus`/`onClick` milik kontrol itu sendiri dan `devicesLoading` men-disable kontrol yang sedang diklik → popup native dibatalkan, dan `onClick` mengulanginya tiap klik; kini dibaca saat mount. Pertanyaan yang **belum terukur**: apakah endpoint tetap terkunci saat playback di-**pause** (mpv menahan `ao` agar resume instan) — hanya bisa dipastikan oleh telinga manusia; yang berubah adalah biaya gejalanya: satu klik, bukan restart.
+
+- **Amendemen v1.3.0 (UI baru, extension, download — #34–#51):** detail dan keputusan D18–D26 di `docs/design-v1.3.0.md`.
+  - **Offline:** "offline murni" menjadi "**offline sampai user memasang extension**". Tanpa extension dan dengan cover online mati, Iwaks tidak membuat koneksi. Streaming tetap non-goal: yang diputar selalu file di disk.
+  - **Aturan crate jaringan:** kini ada **dua** crate yang boleh menyentuh jaringan, bukan satu seperti di Amendemen M6: `iwaks-cover` (lookup iTunes) dan `iwaks-extensions` (repo, paket, panggilan extension, cover hasil, unduhan). Di `iwaks-extensions` semua permintaan lewat `net.rs`, yang memeriksa domain di setiap redirect dan alamat IP hasil resolve. Crate lain dan halaman web tetap tanpa jaringan; CSP hanya mengizinkan IPC. `iwaks-presence` tetap tanpa library pihak ketiga.
+  - **Navigasi dan tampilan:** lima menu (Home, Library, Repo, Search, Settings) dan palet kertas-dan-tinta menggantikan §4.4 dan tabel palet §6. Queue, Sound, dan Lyrics menjadi panel dari player bar.
+  - **Database:** schema v7. 0.3.0 menolak database ini, jadi file lama disalin ke `iwaks.db.v4.bak` sebelum migrasi.
+  - **Tag FLAC:** ditulis oleh kode sendiri (`crates/tags/src/flac.rs`), karena `lofty` 0.22 merusak FLAC tanpa padding. Bug itu ada di 0.3.0.
 
 ### 4.6 Error Handling & Reliability
 
