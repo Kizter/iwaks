@@ -54,6 +54,7 @@ import {
   parentOf,
   type GroupKind,
 } from "./grouping";
+import { isActive, useDownloads } from "./useDownloads";
 import { useSearch } from "./useSearch";
 import { LIBRARY_TABS, menuOf, tabOf, viewKey, type MenuId, type View } from "./views";
 import {
@@ -729,6 +730,8 @@ function App() {
     [clearFilters],
   );
   const search = useSearch();
+  const downloads = useDownloads(useCallback(() => setRefreshKey((k) => k + 1), []));
+  const downloading = downloads.items.filter(isActive).length;
   const toggleNowPlaying = useCallback(() => setNowPlaying((on) => !on), []);
 
   // A page and the track list inside it scroll separately.
@@ -743,6 +746,7 @@ function App() {
       <Shell
         playerState={playerState}
         menu={menu}
+        downloading={downloading}
         onNavigate={navigate}
         nowPlaying={nowPlaying}
         onToggleNowPlaying={toggleNowPlaying}
@@ -809,6 +813,7 @@ function App() {
       <Shell
         playerState={playerState}
         menu={menu}
+        downloading={downloading}
         onNavigate={navigate}
         nowPlaying={nowPlaying}
         onToggleNowPlaying={toggleNowPlaying}
@@ -835,6 +840,7 @@ function App() {
         ) : (
           <SearchPage
             search={search}
+            downloads={downloads}
             refreshKey={refreshKey}
             onOpenRepo={() => setView({ kind: "repo" })}
             onOpenLibrary={(q) => {
@@ -862,6 +868,7 @@ function App() {
     <Shell
       playerState={playerState}
       menu={menu}
+      downloading={downloading}
       onNavigate={navigate}
       nowPlaying={nowPlaying}
       onToggleNowPlaying={toggleNowPlaying}

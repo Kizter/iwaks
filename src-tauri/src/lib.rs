@@ -1172,6 +1172,8 @@ pub fn run() {
             downloads::retry_download,
             downloads::dismiss_download,
             downloads::get_downloaded_songs,
+            downloads::get_download_folder,
+            downloads::set_download_folder,
             get_recently_played,
             get_recently_added,
             list_genres,

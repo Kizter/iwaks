@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
-import { MagnifyingGlass } from "@phosphor-icons/react";
-import { getExtensionCover, getExtensions, playTracks, searchTracks } from "./api";
-import { Cover, NoteIcon } from "./Cover";
-import { extensionError, formatBadge, formatDuration, friendlyError } from "./format";
+import { DownloadSimple, MagnifyingGlass } from "@phosphor-icons/react";
+import { getExtensions, playTracks, searchTracks } from "./api";
+import { Cover } from "./Cover";
+import { DownloadDialog } from "./DownloadDialog";
+import { DownloadList } from "./DownloadList";
+import { FoundCover } from "./FoundCover";
+import { byLine, extensionError, formatBadge, formatDuration, friendlyError } from "./format";
 import { ScrollArea } from "./scrollMemory";
-import type { ExtensionManifest, FoundSong, Track } from "./types";
+import type { DownloadPhase, ExtensionManifest, FoundSong, Track } from "./types";
+import type { Downloads } from "./useDownloads";
 import type { Search, SourceResults } from "./useSearch";
 
 /** Library songs shown here; the Library itself shows them all. */
@@ -13,11 +17,13 @@ const LOCAL = 5;
 /** One box for the library and every extension (issue #47). */
 export function SearchPage({
   search,
+  downloads,
   refreshKey,
   onOpenRepo,
   onOpenLibrary,
 }: {
   search: Search;
+  downloads: Downloads;
   /** Changes when the library does. */
   refreshKey: number;
   onOpenRepo: () => void;
@@ -27,6 +33,8 @@ export function SearchPage({
   const { text, submitted, ask } = search;
   const [sources, setSources] = useState<ExtensionManifest[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The song whose quality is being chosen.
+  const [wanted, setWanted] = useState<{ source: ExtensionManifest; song: FoundSong } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -83,6 +91,7 @@ export function SearchPage({
       </p>
 
       <ScrollArea memoryKey="search">
+        <DownloadList items={downloads.items} />
         <LocalResults query={query} refreshKey={refreshKey} onOpenLibrary={onOpenLibrary} />
         {error && (
           <p className="set-error" role="alert">
@@ -108,12 +117,21 @@ export function SearchPage({
                   source={source}
                   query={submitted.text}
                   found={found}
+                  stateOf={(song) => downloads.stateOf(source.id, song.id)}
+                  onDownload={(song) => setWanted({ source, song })}
                   onMore={() => search.more(source.id)}
                 />
               )
             );
           })}
       </ScrollArea>
+      {wanted && (
+        <DownloadDialog
+          source={wanted.source}
+          song={wanted.song}
+          onClose={() => setWanted(null)}
+        />
+      )}
     </>
   );
 }
@@ -205,11 +223,15 @@ function SourceSection({
   source,
   query,
   found,
+  stateOf,
+  onDownload,
   onMore,
 }: {
   source: ExtensionManifest;
   query: string;
   found: SourceResults;
+  stateOf: (song: FoundSong) => DownloadPhase | null;
+  onDownload: (song: FoundSong) => void;
   onMore: () => void;
 }) {
   const { songs, loading, error, nextPage } = found;
@@ -229,7 +251,7 @@ function SourceSection({
       {songs.length > 0 && (
         <ul className="result-list">
           {songs.map((s) => (
-            <li key={s.id} className="result-row">
+            <li key={s.id} className="result-row found-row">
               <FoundCover extension={source.id} url={s.coverUrl} />
               <span className="track-main">
                 <span className="track-title" title={s.title}>
@@ -248,6 +270,7 @@ function SourceSection({
                   {s.durationMs === null ? "" : formatDuration(s.durationMs)}
                 </span>
               </span>
+              <DownloadState song={s} state={stateOf(s)} onDownload={() => onDownload(s)} />
             </li>
           ))}
         </ul>
@@ -266,38 +289,49 @@ function SourceSection({
   );
 }
 
-function byLine(artist: FoundSong["artist"], album: FoundSong["album"]): string {
-  return [artist ?? "Unknown artist", album].filter(Boolean).join(" · ");
-}
-
-/** Songs of one album share a cover, so each is fetched once per session. */
-const covers = new Map<string, Promise<string | null>>();
-
-function FoundCover({ extension, url }: { extension: string; url: string | null }) {
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    setSrc(null);
-    if (!url) return;
-    let alive = true;
-    const key = `${extension} ${url}`;
-    let cover = covers.get(key);
-    if (!cover) {
-      cover = getExtensionCover(extension, url).catch(() => {
-        covers.delete(key); // It may work the next time it is shown.
-        return null;
-      });
-      covers.set(key, cover);
-    }
-    void cover.then((c) => {
-      if (alive) setSrc(c);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [extension, url]);
+/** The button, or where the song stands. A saved one can be had in another quality. */
+function DownloadState({
+  song,
+  state,
+  onDownload,
+}: {
+  song: FoundSong;
+  state: DownloadPhase | null;
+  onDownload: () => void;
+}) {
+  if (state === null) {
+    return (
+      <span className="found-action">
+        <button
+          type="button"
+          className="btn-ghost"
+          aria-label={`Download ${song.title}`}
+          onClick={onDownload}
+        >
+          Download
+        </button>
+      </span>
+    );
+  }
+  if (state === "saved") {
+    return (
+      <span className="found-action">
+        <span className="found-state">In library</span>
+        <button
+          type="button"
+          className="icon-btn"
+          title="Download again"
+          aria-label={`Download ${song.title} again`}
+          onClick={onDownload}
+        >
+          <DownloadSimple size={17} aria-hidden="true" />
+        </button>
+      </span>
+    );
+  }
   return (
-    <span className="cover" aria-hidden="true">
-      {src ? <img className="cover-art" src={src} alt="" /> : <NoteIcon />}
+    <span className="found-action">
+      <span className="found-state">{state === "queued" ? "Waiting" : "Downloading"}</span>
     </span>
   );
 }

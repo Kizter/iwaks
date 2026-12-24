@@ -33,24 +33,32 @@ function Menu({
   label,
   className,
   active,
+  downloading = 0,
   onNavigate,
 }: {
   items: MenuItem[];
   label: string;
   className: string;
   active: MenuId;
+  downloading?: number;
   onNavigate: (menu: MenuId) => void;
 }) {
   return (
     <nav className={className} aria-label={label}>
       {items.map((item) => {
         const on = active === item.id;
+        const count = item.id === "search" ? downloading : 0;
         return (
           <button
             key={item.id}
             type="button"
             className={`nav-item${on ? " active" : ""}`}
             aria-current={on ? "page" : undefined}
+            aria-label={
+              count > 0
+                ? `${item.label}, ${count} ${count === 1 ? "download" : "downloads"} in progress`
+                : undefined
+            }
             onClick={() => onNavigate(item.id)}
           >
             <item.icon
@@ -60,6 +68,7 @@ function Menu({
               aria-hidden="true"
             />
             <span>{item.label}</span>
+            {count > 0 && <span className="nav-count">{count}</span>}
           </button>
         );
       })}
@@ -72,6 +81,7 @@ export function Shell({
   children,
   playerState,
   menu,
+  downloading,
   onNavigate,
   nowPlaying,
   onToggleNowPlaying,
@@ -80,6 +90,8 @@ export function Shell({
   children: ReactNode;
   playerState: PlayerState | null;
   menu: MenuId;
+  /** Songs in the download queue. */
+  downloading: number;
   onNavigate: (menu: MenuId) => void;
   nowPlaying: boolean;
   onToggleNowPlaying: () => void;
@@ -97,6 +109,7 @@ export function Shell({
           label="Main"
           className="nav"
           active={menu}
+          downloading={downloading}
           onNavigate={onNavigate}
         />
         <Menu

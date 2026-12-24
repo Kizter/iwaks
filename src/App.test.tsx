@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as api from "./api";
 import App from "./App";
@@ -62,7 +62,14 @@ beforeEach(() => {
   );
   const m = vi.mocked(api);
   for (const list of [m.getTracks, m.searchTracks, m.getQueue, m.getRecentlyAdded]) list.mockResolvedValue(tracks);
-  for (const none of [m.listGenres, m.listDecades, m.getEqPresets, m.listAudioDevices]) {
+  for (const none of [
+    m.listGenres,
+    m.listDecades,
+    m.getEqPresets,
+    m.listAudioDevices,
+    m.getDownloads,
+    m.getDownloadedSongs,
+  ]) {
     none.mockResolvedValue([]);
   }
   m.listPlaylists.mockResolvedValue([{ id: 1, name: "Night", trackCount: 2 }]);
@@ -78,7 +85,15 @@ beforeEach(() => {
   m.getLogPath.mockResolvedValue(null);
   m.getTheme.mockResolvedValue("system");
   m.getExtensions.mockResolvedValue({ repos: [], installed: [] });
-  for (const listen of [m.listenPlayer, m.listenScan, m.listenTheme, m.listenHistory]) {
+  m.getDownloadFolder.mockResolvedValue({ path: "C:\\Music\\Iwaks", isDefault: true });
+  for (const listen of [
+    m.listenPlayer,
+    m.listenScan,
+    m.listenTheme,
+    m.listenHistory,
+    m.listenDownloads,
+    m.listenDownloadProgress,
+  ]) {
     listen.mockResolvedValue(() => {});
   }
 });
@@ -366,5 +381,42 @@ describe("home (issue #38)", () => {
     render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await section("Recently added");
+  });
+});
+
+describe("downloads outside the Search page (issue #50)", () => {
+  it("counts them in the sidebar, and brings a saved song into the library", async () => {
+    const m = vi.mocked(api);
+    let changed = () => {};
+    m.listenDownloads.mockImplementation(async (on) => {
+      changed = on;
+      return () => {};
+    });
+    const item = {
+      id: 1,
+      extensionId: "one",
+      songId: "a",
+      title: "New",
+      artist: null,
+      album: null,
+      coverUrl: null,
+      quality: "FLAC",
+      phase: "downloading",
+      error: null,
+      received: 0,
+      total: null,
+      trackId: null,
+    } as const;
+    m.getDownloads.mockResolvedValue([item]);
+    render(<App />);
+    expect(
+      await screen.findByRole("button", { name: "Search, 1 download in progress" }),
+    ).toBeInTheDocument();
+
+    m.getTracks.mockClear();
+    m.getDownloads.mockResolvedValue([{ ...item, phase: "saved", trackId: 41 }]);
+    act(() => changed());
+    expect(await screen.findByRole("button", { name: "Search" })).toBeInTheDocument();
+    await waitFor(() => expect(m.getTracks).toHaveBeenCalled());
   });
 });

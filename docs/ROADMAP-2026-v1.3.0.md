@@ -67,7 +67,7 @@ every sandbox limit has a failing-extension test.
       without overwriting existing tags.
 - [x] **49** Download queue: three at a time, `.part` files, resume, validation,
       safe file names, persisted across restarts, added to Library when saved.
-- [ ] **50** Download UI and the Downloads group in Settings.
+- [x] **50** Download UI and the Downloads group in Settings.
 
 **Done when:** add repo → install → download a 24-bit FLAC → play it offline
 works on the user's machine.

@@ -3,18 +3,21 @@ import {
   getAudioDevice,
   getAudioExclusive,
   getCrossfade,
+  getDownloadFolder,
   getLogPath,
   getOnlineCover,
   getTheme,
   listAudioDevices,
+  pickFolder,
   setAudioDevice,
   setAudioExclusive,
   setCrossfade,
+  setDownloadFolder,
   setOnlineCover,
   setTheme,
   type AudioDevice,
 } from "./api";
-import { friendlyError } from "./format";
+import { extensionError, friendlyError } from "./format";
 import { ScrollArea } from "./scrollMemory";
 import { Switch } from "./Switch";
 import {
@@ -23,7 +26,7 @@ import {
   THEME_MODES,
   type ThemeMode,
 } from "./theme";
-import type { CrossfadeSettings } from "./types";
+import type { CrossfadeSettings, DownloadFolder } from "./types";
 
 /** Bounds of the overlap control; the Rust side clamps to the same numbers. */
 const CROSSFADE_MIN = 1;
@@ -42,9 +45,9 @@ const SHORTCUTS: Array<{ keys: string; what: string }> = [
   { keys: "Alt + ↑ / ↓", what: "Move the queue item up / down" },
 ];
 
-type Group = "appearance" | "audio" | "library";
+type Group = "appearance" | "audio" | "library" | "downloads";
 
-/** Settings, grouped into Appearance, Audio, Library and Help (issue #40). */
+/** Settings, in groups (issue #40). */
 export default function Settings({
   scanning,
   messages,
@@ -76,6 +79,8 @@ export default function Settings({
   const [fadeSeconds, setFadeSeconds] = useState<number | null>(null);
   // Appearance (issue #25). `null` until the stored mode arrives.
   const [theme, setThemeMode] = useState<ThemeMode | null>(null);
+  // Where downloads go (issue #50). `null` until it is known.
+  const [folder, setFolder] = useState<DownloadFolder | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -167,6 +172,29 @@ export default function Settings({
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    getDownloadFolder()
+      .then((f) => {
+        if (alive) setFolder(f);
+      })
+      .catch((e: unknown) => {
+        if (alive) setError({ group: "downloads", text: extensionError(e) });
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const changeFolder = async (path: string | null) => {
+    setError(null);
+    try {
+      setFolder(await setDownloadFolder(path));
+    } catch (e) {
+      setError({ group: "downloads", text: extensionError(e) });
+    }
+  };
 
   const pickTheme = (mode: ThemeMode) => {
     const previous = theme;
@@ -387,6 +415,40 @@ export default function Settings({
               disabled={saving}
               onChange={toggle}
             />
+          </Row>
+        </section>
+
+        <section className="set-group" aria-labelledby="set-downloads">
+          <h2 id="set-downloads">Downloads</h2>
+          {errorIn("downloads")}
+          <Row
+            id="set-download-folder"
+            title="Download folder"
+            note="Songs are sorted into folders by artist and album. A change applies to what you download next; saved songs stay where they are."
+          >
+            <div className="set-folder">
+              <code className="set-log-path">{folder?.path ?? "…"}</code>
+              <div className="set-folder-actions">
+                {folder && !folder.isDefault && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => void changeFolder(null)}
+                  >
+                    Use the default
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() =>
+                    void pickFolder().then((path) => (path ? changeFolder(path) : undefined))
+                  }
+                >
+                  Change folder
+                </button>
+              </div>
+            </div>
           </Row>
         </section>
 

@@ -3,6 +3,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   CrossfadeSettings,
+  DownloadFolder,
+  DownloadItem,
+  DownloadOption,
+  DownloadProgress,
   EqPreset,
   ExtensionOverview,
   ExtensionSetting,
@@ -19,6 +23,7 @@ import type {
   Track,
   TrackFilter,
   TrackSort,
+  WantedSong,
 } from "./types";
 
 /** Tracks in the library, narrowed and ordered by the filter bar (issues #20/#21). */
@@ -462,4 +467,58 @@ export function searchExtension(id: string, query: string, page: number): Promis
 /** A result's cover as a `data:` URL, or `null` when there is none. */
 export function getExtensionCover(id: string, url: string): Promise<string | null> {
   return invoke<string | null>("get_extension_cover", { id, url });
+}
+
+// ---------- downloads (issue #50) ----------
+
+/** Asks the extension, so it can take a few seconds. */
+export function getDownloadOptions(extensionId: string, songId: string): Promise<DownloadOption[]> {
+  return invoke<DownloadOption[]>("get_download_options", { extensionId, songId });
+}
+
+export function addDownload(song: WantedSong): Promise<number> {
+  return invoke<number>("add_download", { song });
+}
+
+export function getDownloads(): Promise<DownloadItem[]> {
+  return invoke<DownloadItem[]>("get_downloads");
+}
+
+/** Extension and song id of what was downloaded and is still in the library. */
+export function getDownloadedSongs(): Promise<Array<[string, string]>> {
+  return invoke<Array<[string, string]>>("get_downloaded_songs");
+}
+
+export function cancelDownload(id: number): Promise<void> {
+  return invoke<void>("cancel_download", { id });
+}
+
+export function retryDownload(id: number): Promise<void> {
+  return invoke<void>("retry_download", { id });
+}
+
+/** Take a finished, failed or cancelled download off the list. */
+export function dismissDownload(id: number): Promise<void> {
+  return invoke<void>("dismiss_download", { id });
+}
+
+/** Called when a download is added, removed, or enters another phase. */
+export function listenDownloads(onChange: () => void): Promise<UnlistenFn> {
+  return listen("downloads-changed", onChange);
+}
+
+/** Fires about 4x/second for each running download. */
+export function listenDownloadProgress(
+  onProgress: (progress: DownloadProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<DownloadProgress>("download-progress", (e) => onProgress(e.payload));
+}
+
+export function getDownloadFolder(): Promise<DownloadFolder> {
+  return invoke<DownloadFolder>("get_download_folder");
+}
+
+/** `null` goes back to the default folder. */
+export function setDownloadFolder(path: string | null): Promise<DownloadFolder> {
+  return invoke<DownloadFolder>("set_download_folder", { path });
 }

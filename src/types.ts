@@ -220,3 +220,54 @@ export interface SearchAnswer {
   items: FoundSong[];
   nextPage: number | null;
 }
+
+// ---------- downloads (issue #50) ----------
+
+/** One quality a song can be had in, as its extension describes it. */
+export interface DownloadOption {
+  id: string;
+  label: string;
+  format: string | null;
+  bitDepth: number | null;
+  sampleRate: number | null;
+  sizeBytes: number | null;
+}
+
+/** What the queue has to know about a song. */
+export interface WantedSong {
+  extensionId: string;
+  songId: string;
+  optionId: string;
+  quality: string;
+  title: string;
+  artist: string | null;
+  album: string | null;
+  coverUrl: string | null;
+}
+
+export type DownloadPhase =
+  | "queued"
+  | "downloading"
+  | "checking"
+  | "saved"
+  | "failed"
+  | "cancelled";
+
+export interface DownloadProgress {
+  id: number;
+  received: number;
+  total: number | null;
+}
+
+export interface DownloadItem extends DownloadProgress, Omit<WantedSong, "optionId"> {
+  phase: DownloadPhase;
+  error: string | null;
+  /** `null` until it is saved, and after it left the library. */
+  trackId: number | null;
+}
+
+export interface DownloadFolder {
+  path: string;
+  /** The user has not chosen another one. */
+  isDefault: boolean;
+}

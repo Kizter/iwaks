@@ -8,7 +8,7 @@ use std::sync::Arc;
 use iwaks_extensions::downloads::{Event, Item, Queue};
 use iwaks_extensions::runner::{Choice, Runner};
 use iwaks_library::downloads::NewDownload;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{open_lib, read_setting, AppState};
@@ -37,6 +37,49 @@ fn folder(app: &AppHandle, db_path: &Path) -> Result<PathBuf, String> {
     music
         .map(|music| music.join("Iwaks"))
         .map_err(|_| "Windows has no Music folder for this user.".into())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Folder {
+    path: String,
+    is_default: bool,
+}
+
+#[tauri::command]
+pub fn get_download_folder(app: AppHandle, state: State<'_, AppState>) -> Result<Folder, String> {
+    let chosen = read_setting(&state.db_path, SETTING_FOLDER);
+    Ok(Folder {
+        path: folder(&app, &state.db_path)?.to_string_lossy().into_owned(),
+        is_default: !chosen.is_some_and(|f| Path::new(&f).is_absolute()),
+    })
+}
+
+/// `None` goes back to the default. What is in the queue keeps its folder.
+#[tauri::command(async)]
+pub fn set_download_folder(
+    path: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Folder, String> {
+    if let Some(path) = &path {
+        check_folder(Path::new(path))?;
+    }
+    open_lib(&state)?
+        .set_setting(SETTING_FOLDER, path.as_deref().unwrap_or_default())
+        .map_err(|e| e.to_string())?;
+    get_download_folder(app, state)
+}
+
+/// Better to say it now than when a large download has just finished.
+fn check_folder(folder: &Path) -> Result<(), String> {
+    if !folder.is_absolute() {
+        return Err("Choose a folder on a drive.".into());
+    }
+    let test = folder.join(format!("iwaks-{}.tmp", std::process::id()));
+    std::fs::write(&test, "")
+        .and_then(|()| std::fs::remove_file(&test))
+        .map_err(|_| "Iwaks cannot save files in that folder. Choose another one.".into())
 }
 
 #[derive(Deserialize)]
@@ -112,4 +155,17 @@ pub fn get_downloaded_songs(state: State<'_, AppState>) -> Result<Vec<(String, S
     open_lib(&state)?
         .downloaded_songs()
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_cannot_be_written_to_is_refused() {
+        let temp = std::env::temp_dir();
+        assert!(check_folder(&temp).is_ok());
+        assert!(check_folder(&temp.join("iwaks-no-such-folder")).is_err());
+        assert!(check_folder(Path::new("Music")).is_err());
+    }
 }

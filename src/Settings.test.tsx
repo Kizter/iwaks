@@ -27,6 +27,9 @@ const api = vi.hoisted(() => ({
   getTheme: vi.fn(),
   setTheme: vi.fn(),
   listenTheme: vi.fn(),
+  getDownloadFolder: vi.fn(),
+  setDownloadFolder: vi.fn(),
+  pickFolder: vi.fn(),
 }));
 
 vi.mock("./api", () => api);
@@ -51,6 +54,7 @@ beforeEach(() => {
   api.getLogPath.mockResolvedValue(null);
   api.getOnlineCover.mockResolvedValue(false);
   api.getTheme.mockResolvedValue("system");
+  api.getDownloadFolder.mockResolvedValue({ path: "C:\\Music\\Iwaks", isDefault: true });
 });
 
 describe("Settings — output device picker (issue #33)", () => {
@@ -128,6 +132,7 @@ describe("Settings - groups (issue #40)", () => {
       "Appearance",
       "Audio",
       "Library",
+      "Downloads",
       "Help",
     ]);
     expect((await group("Appearance")).getByRole("group", { name: "Theme" })).toBeInTheDocument();
@@ -171,6 +176,33 @@ describe("Settings - groups (issue #40)", () => {
     expect(control).not.toBeChecked();
     await userEvent.click(control);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("changes the download folder and goes back to the default (issue #50)", async () => {
+    show();
+    const downloads = await group("Downloads");
+    expect(await downloads.findByText("C:\\Music\\Iwaks")).toBeInTheDocument();
+    const change = downloads.getByRole("button", { name: "Change folder" });
+
+    api.pickFolder.mockResolvedValueOnce(null);
+    await userEvent.click(change);
+    expect(api.setDownloadFolder, "the picker was closed").not.toHaveBeenCalled();
+
+    api.pickFolder.mockResolvedValue("D:\\Hi-Res");
+    api.setDownloadFolder.mockRejectedValueOnce("Iwaks cannot save files in that folder.");
+    await userEvent.click(change);
+    expect(await downloads.findByRole("alert")).toHaveTextContent("cannot save files");
+    expect(downloads.getByText("C:\\Music\\Iwaks")).toBeInTheDocument();
+
+    api.setDownloadFolder.mockResolvedValueOnce({ path: "D:\\Hi-Res", isDefault: false });
+    await userEvent.click(change);
+    expect(await downloads.findByText("D:\\Hi-Res")).toBeInTheDocument();
+    expect(downloads.queryByRole("alert")).toBeNull();
+
+    api.setDownloadFolder.mockResolvedValueOnce({ path: "C:\\Music\\Iwaks", isDefault: true });
+    await userEvent.click(downloads.getByRole("button", { name: "Use the default" }));
+    expect(api.setDownloadFolder).toHaveBeenLastCalledWith(null);
+    expect(downloads.queryByRole("button", { name: "Use the default" })).toBeNull();
   });
 
   it("scans a folder from here, one scan at a time", async () => {

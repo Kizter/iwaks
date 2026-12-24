@@ -66,13 +66,31 @@ export function formatTech(track: {
 }): string {
   const parts: string[] = [formatBadge(track.format)];
   if (track.sampleRate != null && Number.isFinite(track.sampleRate)) {
-    const rate = track.sampleRate;
-    parts.push(rate >= 1_000_000 ? `${trimOne(rate / 1_000_000)} MHz` : `${trimOne(rate / 1_000)} kHz`);
+    parts.push(formatRate(track.sampleRate));
   }
   if (track.bitDepth != null && Number.isFinite(track.bitDepth)) {
     parts.push(`${track.bitDepth} bit`);
   }
   return parts.join(" · ");
+}
+
+/** A sample rate in hertz, e.g. "44.1 kHz". */
+export function formatRate(rate: number): string {
+  return rate >= 1_000_000
+    ? `${trimOne(rate / 1_000_000)} MHz`
+    : `${trimOne(rate / 1_000)} kHz`;
+}
+
+/** A file size the way Windows counts, e.g. "58.2 MB". */
+export function formatBytes(bytes: number): string {
+  const mb = bytes / 1024 ** 2;
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  return `${mb.toFixed(1)} MB`;
+}
+
+/** "Artist · Album", for a song that may miss either. */
+export function byLine(artist: string | null, album: string | null): string {
+  return [artist ?? "Unknown artist", album].filter(Boolean).join(" · ");
 }
 
 /** One decimal, no trailing `.0`: 44.1 stays, 48 does not become 48.0. */

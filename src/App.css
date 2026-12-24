@@ -276,6 +276,19 @@ body {
   background: var(--ink);
 }
 
+.nav-count {
+  min-width: 20px;
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--ink);
+  color: var(--on-ink);
+  font-size: var(--font-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 .nav-ico {
   flex: none;
   color: var(--text-dim);
@@ -2676,6 +2689,17 @@ input[type="range"]:disabled {
   line-height: 1.5;
   color: var(--text-dim);
 }
+.set-folder {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.set-folder-actions {
+  display: flex;
+  gap: 8px;
+}
 .set-action {
   flex: none;
 }
@@ -2905,6 +2929,36 @@ input[type="range"]:disabled {
 .result-row .track-dur {
   min-width: 44px;
 }
+/* The last column is as wide as its widest state, so nothing shifts when a
+   download starts. */
+.found-row {
+  grid-template-columns: 36px minmax(0, 1fr) auto 112px;
+}
+.found-action,
+.download-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.found-state {
+  font-size: var(--font-md);
+  color: var(--text-dim);
+}
+.download-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+}
+.download-progress .progress-fill {
+  display: block;
+}
+.download-error {
+  font-size: var(--font-md);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
 .search-more {
   margin-top: 8px;
 }
@@ -2973,6 +3027,46 @@ input[type="range"]:disabled {
   color: var(--on-ink);
   font-size: var(--font-xs);
   font-weight: 600;
+}
+.download-wait {
+  margin: 18px 0 0;
+}
+.quality-list {
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+}
+.quality-list legend {
+  padding: 0;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+.quality {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.quality:hover {
+  background: var(--mint);
+}
+.quality:has(input:checked) {
+  background: var(--ice);
+}
+.dialog .quality input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+.quality-size {
+  margin-left: auto;
+  font-size: var(--font-md);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
 }
 .dialog-field {
   margin-top: 14px;

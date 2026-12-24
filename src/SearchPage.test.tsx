@@ -22,6 +22,7 @@ function Host({ shown = true }: { shown?: boolean }) {
   return (
     <SearchPage
       search={search}
+      downloads={{ items: [], stateOf: () => null }}
       refreshKey={0}
       onOpenRepo={onOpenRepo}
       onOpenLibrary={onOpenLibrary}
@@ -78,6 +79,7 @@ beforeEach(() => {
   m.searchTracks.mockResolvedValue([]);
   m.readCover.mockResolvedValue(null);
   m.getExtensionCover.mockResolvedValue(null);
+  m.listenDownloadProgress.mockResolvedValue(() => {});
   m.getExtensions.mockResolvedValue(installed("One", "Two", "Off"));
 });
 
@@ -179,7 +181,7 @@ describe("search page (issue #47)", () => {
     await userEvent.click(one.getByRole("button", { name: "Retry" }));
     expect(await one.findByText("2 songs for “x”")).toBeInTheDocument();
     expect(m.searchExtension.mock.calls.map((c) => c[2])).toEqual([1, 2, 2]);
-    expect(one.queryByRole("button")).toBeNull();
+    expect(one.queryByRole("button", { name: /More|Retry/ })).toBeNull();
   });
 
   it("keeps the results while another menu is open", async () => {
