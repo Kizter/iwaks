@@ -86,26 +86,34 @@ function useTracks(
   sort: TrackSort,
   refreshKey: number,
 ) {
-  const [tracks, setTracks] = useState<Track[] | null>(null);
+  const [state, setState] = useState<{
+    tracks: Track[] | null;
+    error: string | null;
+    loading: boolean;
+  }>({ tracks: null, error: null, loading: true });
   useEffect(() => {
     let alive = true;
+    setState((s) => ({ ...s, error: null, loading: true }));
     const timer = setTimeout(() => {
       const run = query.trim() === "" ? getTracks(filter, sort) : searchTracks(query, filter, sort);
       run
         .then((t) => {
-          if (alive) setTracks(t);
+          if (alive) setState({ tracks: t, error: null, loading: false });
         })
         // Keep the rows already on screen rather than throwing away the list
         // because one refetch failed.
-        .catch(() => {});
+        .catch((e) => {
+          if (alive) setState((s) => ({ ...s, error: friendlyError(e), loading: false }));
+        });
     }, 180);
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-    // refreshKey: bump after scan/add so the list reflects new rows.
+    // refreshKey: bump after scan/add so the list reflects new rows, or to try
+    // again.
   }, [query, filter, sort, refreshKey]);
-  return tracks;
+  return state;
 }
 
 /** Back arrow for toolbar title when browsing inside a group. */
@@ -115,8 +123,6 @@ function BackIcon() {
 
 function App() {
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [adding, setAdding] = useState(false);
   const [scanProg, setScanProg] = useState<ScanProgress | null>(null);
@@ -144,7 +150,11 @@ function App() {
   const filter = useMemo<TrackFilter>(() => ({ genre, decade }), [genre, decade]);
   const [genres, setGenres] = useState<string[]>([]);
   const [decades, setDecades] = useState<number[]>([]);
-  const tracks = useTracks(query, filter, sort, refreshKey);
+  const {
+    tracks,
+    error: loadError,
+    loading,
+  } = useTracks(query, filter, sort, refreshKey);
 
   // ---- playlists (M4 slice 1) ----
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
@@ -319,21 +329,6 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Track-level load states: the search hook owns data; a failed load shows a banner.
-  useEffect(() => {
-    if (tracks === null && status === "loading") {
-      const t = setTimeout(
-        () =>
-          getTracks(filter, sort)
-            .catch((e) => setLoadError(friendlyError(e)))
-            .finally(() => setStatus("ready")),
-        1200,
-      );
-      return () => clearTimeout(t);
-    }
-    if (tracks !== null && status === "loading") setStatus("ready");
-  }, [tracks, status, filter, sort]);
-
   // ---- playlists: list load, detail load on entry, picker Esc handler ----
   useEffect(() => {
     let alive = true;
@@ -446,8 +441,16 @@ function App() {
     const path = await pickM3uFile();
     if (!path) return;
     try {
-      const id = await importM3u(path);
-      setNotice("Playlist imported");
+      const { id, matched, skipped } = await importM3u(path);
+      const songs = (n: number) => `${n.toLocaleString()} ${n === 1 ? "song" : "songs"}`;
+      if (skipped === 0) {
+        setNotice(`Playlist imported with ${songs(matched)}`);
+      } else {
+        // Stays until dismissed: the playlist is not what the file says.
+        setBanner(
+          `Imported ${songs(matched)}. Left out ${songs(skipped)} that ${skipped === 1 ? "is" : "are"} not in your library.`,
+        );
+      }
       await refreshPlaylists();
       setView({ kind: "playlist", id });
     } catch (e) {
@@ -601,11 +604,7 @@ function App() {
     }
   }, []);
 
-  const retryLoad = useCallback(() => {
-    setStatus("loading");
-    setLoadError(null);
-    setQuery("");
-  }, []);
+  const retryLoad = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   const showing = tracks ?? [];
   const progressPct =
@@ -658,7 +657,9 @@ function App() {
   const plName = currentPlaylist?.name ?? plDetail?.name ?? "Playlist";
   const filteredPlTracks =
     isPlaylistDetail && plDetail ? plDetail.tracks.filter((t) => matches(t, query)) : null;
-  const ready = status === "ready" && tracks !== null;
+  // Playlists do not come from the track list, so its state does not matter.
+  const needsTracks = !isPlaylists && !isPlaylistDetail;
+  const ready = !needsTracks || tracks !== null;
   const hasQuery = query.trim() !== "";
   // Onboarding ("Your music lives here") is only for a genuinely empty
   // library — never for a search that returned nothing.
@@ -1066,6 +1067,14 @@ function App() {
       </div>
 
       {messages}
+      {needsTracks && loadError && tracks !== null && (
+        <div className="banner error" role="alert">
+          <span>Couldn't refresh this list — {loadError}</span>
+          <button className="btn-ghost" onClick={retryLoad}>
+            Try again
+          </button>
+        </div>
+      )}
 
       {!isGrid && !isPlaylists && !(groupKind === "folder" && (folderChildren?.length ?? 0) > 0) &&
         (
@@ -1077,7 +1086,7 @@ function App() {
         )}
 
       <ScrollArea key={scrollKey} memoryKey={scrollKey}>
-        {status === "loading" && tracks === null ? (
+        {needsTracks && loading && tracks === null ? (
           <Skeleton count={16} />
         ) : (isPlaylists && playlists === null) || (isPlaylistDetail && plDetail === null) ? (
           <Skeleton count={12} />
@@ -1109,10 +1118,10 @@ function App() {
           />
         ) : isEmpty ? (
           <OnboardingState scanning={scanning} onScan={onScan} />
-        ) : loadError || status === "error" ? (
+        ) : needsTracks && tracks === null ? (
           <div className="error-state">
             <h2>Couldn't load your library</h2>
-            <p>{loadError ?? "Something went wrong while reading the database."}</p>
+            <p>{loadError}</p>
             <button className="btn-primary" onClick={retryLoad}>
               Try again
             </button>

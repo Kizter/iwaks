@@ -14,6 +14,7 @@ import type {
   PendingExtension,
   SearchAnswer,
   PlayerState,
+  ImportedPlaylist,
   Playlist,
   RepeatMode,
   ReplayGainMode,
@@ -366,9 +367,9 @@ export function reorderPlaylist(playlistId: number, trackIds: number[]): Promise
   return invoke<void>("reorder_playlist", { playlistId, trackIds });
 }
 
-/** Import an `.m3u` file as a new playlist; resolves to its id. */
-export function importM3u(path: string): Promise<number> {
-  return invoke<number>("import_m3u", { path });
+/** Import an `.m3u` file as a new playlist. */
+export function importM3u(path: string): Promise<ImportedPlaylist> {
+  return invoke<ImportedPlaylist>("import_m3u", { path });
 }
 
 export function exportM3u(playlistId: number, path: string): Promise<void> {

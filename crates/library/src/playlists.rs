@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use iwaks_core::track::Track;
+use rusqlite::OptionalExtension;
 
 use crate::db::{Library, LibraryError};
 
@@ -16,6 +17,16 @@ pub struct Playlist {
     pub id: i64,
     pub name: String,
     pub track_count: i64,
+}
+
+/// What came of an imported `.m3u` file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Imported {
+    pub id: i64,
+    /// Entries that are in the library, and those that are not.
+    pub matched: usize,
+    pub skipped: usize,
 }
 
 /// Trimmed non-empty playlist name.
@@ -263,9 +274,9 @@ impl Library {
 
     /// Import an `.m3u` file as a new playlist named after the file stem.
     /// Lines that don't resolve to a library track (missing file, relative
-    /// path outside the file's folder, unsupported entry) are skipped.
-    /// Returns the new playlist id.
-    pub fn import_m3u(&mut self, path: &Path) -> Result<i64, LibraryError> {
+    /// path outside the file's folder, unsupported entry) are skipped and
+    /// counted. On an error nothing is imported.
+    pub fn import_m3u(&mut self, path: &Path) -> Result<Imported, LibraryError> {
         let content = read_text_lossy(path)?;
         let base = path.parent().unwrap_or(Path::new("."));
         let name = path
@@ -273,9 +284,7 @@ impl Library {
             .and_then(|s| s.to_str())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("Imported");
-        let playlist_id = self.create_playlist(name)?;
-
-        let mut found = Vec::new();
+        let (mut found, mut skipped) = (Vec::new(), 0);
         {
             let mut stmt = self
                 .conn()
@@ -292,22 +301,32 @@ impl Library {
                     base.join(entry)
                 };
                 let key = crate::scan::norm(&resolved.to_string_lossy());
-                if let Ok(track_id) = stmt.query_row([&key], |r| r.get::<_, i64>(0)) {
-                    found.push(track_id);
+                match stmt.query_row([&key], |r| r.get(0)).optional()? {
+                    Some(track_id) => found.push(track_id),
+                    None => skipped += 1,
                 }
             }
         }
-        for track_id in found {
-            self.add_track_to_playlist(playlist_id, track_id)?;
+        let id = self.create_playlist(name)?;
+        let filled = self.add_tracks_to_playlist(id, &found).and_then(|_| {
+            // Keep the source path for provenance (informational).
+            self.conn().execute(
+                "UPDATE playlists SET m3u_path = ?1 WHERE id = ?2",
+                rusqlite::params![path.to_string_lossy().as_ref(), id],
+            )?;
+            Ok(())
+        });
+        if let Err(e) = filled {
+            // A half-filled playlist would look like a finished import, and
+            // its name would stand in the way of the next attempt.
+            self.delete_playlist(id)?;
+            return Err(e);
         }
-        // Keep the source path for provenance (informational).
-        self.conn()
-            .prepare("UPDATE playlists SET m3u_path = ?1 WHERE id = ?2")?
-            .execute(rusqlite::params![
-                path.to_string_lossy().as_ref(),
-                playlist_id
-            ])?;
-        Ok(playlist_id)
+        Ok(Imported {
+            id,
+            matched: found.len(),
+            skipped,
+        })
     }
 }
 

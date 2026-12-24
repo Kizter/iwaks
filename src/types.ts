@@ -42,6 +42,14 @@ export interface Playlist {
   trackCount: number;
 }
 
+/** Matches iwaks_library::playlists::Imported (serde camelCase). */
+export interface ImportedPlaylist {
+  id: number;
+  /** Entries that are in the library, and those that are not. */
+  matched: number;
+  skipped: number;
+}
+
 /** Matches iwaks_player::queue::RepeatMode (serde lowercase). */
 export type RepeatMode = "off" | "all" | "one";
 
@@ -76,6 +84,18 @@ export interface PlayerState {
   /** True while a second core holds the next track — loaded, and either paused
    * (crossfade armed but the window not open yet) or fading in. */
   prefetched: boolean;
+  /** What could not be played since the user last chose something. */
+  failure: PlayFailure | null;
+}
+
+/** Mirrors iwaks_player::PlayFailure (serde camelCase). */
+export interface PlayFailure {
+  /** The last song that failed. */
+  title: string;
+  /** How many failed in a row. */
+  count: number;
+  /** The audio output is the problem, not the song. */
+  output: boolean;
 }
 
 /** Mirrors iwaks_player::ReplayGainMode (serde lowercase; mpv: no|track|album). */

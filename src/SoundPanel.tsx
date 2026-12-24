@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Trash } from "@phosphor-icons/react";
 import {
   getEqPresets,
@@ -9,7 +9,7 @@ import {
   setEqPresets,
 } from "./api";
 import { BUILTIN_PRESETS, EQ_LABELS, EQ_ZERO, matchPreset } from "./eq";
-import { formatDuration } from "./format";
+import { formatDuration, friendlyError } from "./format";
 import type { EqPreset, PlayerState, ReplayGainMode } from "./types";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -35,7 +35,12 @@ export function soundSummary(state: PlayerState): string[] {
 export function SoundPanel({ state }: { state: PlayerState }) {
   const { speed, sleepRemaining, eqPreamp, eq: eqGains } = state;
   const [eqDraft, setEqDraft] = useState<{ preamp: number; gains: number[] } | null>(null);
-  const [customPresets, setCustomPresets] = useState<EqPreset[]>([]);
+  // Null until they were read. Saving replaces the whole list, so before that
+  // it would erase what is stored.
+  const [stored, setStored] = useState<EqPreset[] | null>(null);
+  const customPresets = stored ?? [];
+  const [presetError, setPresetError] = useState<string | null>(null);
+  const [writing, setWriting] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
   const shownPreamp = eqDraft ? eqDraft.preamp : eqPreamp;
@@ -49,19 +54,31 @@ export function SoundPanel({ state }: { state: PlayerState }) {
     ? `${customPresets.some(presetsMatch) ? "custom" : "builtin"}:${activePreset.name}`
     : "";
 
-  // Load the user's saved EQ presets once; failures just leave the menu with
-  // the built-in templates (the dropdown degrades gracefully offline).
-  useEffect(() => {
-    let alive = true;
-    getEqPresets()
-      .then((presets) => {
-        if (alive) setCustomPresets(presets);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
+  const loadPresets = useCallback(async () => {
+    setPresetError(null);
+    try {
+      setStored(await getEqPresets());
+    } catch (e) {
+      setPresetError(`Couldn't read your saved presets — ${friendlyError(e)}`);
+    }
   }, []);
+  useEffect(() => void loadPresets(), [loadPresets]);
+
+  /** Whether it worked; the list only changes once it is stored. */
+  const writePresets = async (next: EqPreset[]) => {
+    setPresetError(null);
+    setWriting(true);
+    try {
+      await setEqPresets(next);
+      setStored(next);
+      return true;
+    } catch (e) {
+      setPresetError(`Couldn't save your presets — ${friendlyError(e)}`);
+      return false;
+    } finally {
+      setWriting(false);
+    }
+  };
 
   // ---- EQ draft: sliders edit locally, one commit on release ----
   const eqBase = () => (eqDraft ?? { preamp: eqPreamp, gains: [...eqGains] });
@@ -102,10 +119,10 @@ export function SoundPanel({ state }: { state: PlayerState }) {
   };
 
   /** Persist the current curve (draft included) under a new or reused name. */
-  const savePreset = (e: React.FormEvent) => {
+  const savePreset = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = saveName.trim();
-    if (!name) return;
+    if (!name || stored === null || writing) return;
     const base = eqBase();
     const preset: EqPreset = { name, preamp: base.preamp, gains: [...base.gains] };
     const i = customPresets.findIndex((p) => p.name.toLowerCase() === name.toLowerCase());
@@ -113,18 +130,15 @@ export function SoundPanel({ state }: { state: PlayerState }) {
       i >= 0
         ? customPresets.map((p, idx) => (idx === i ? preset : p))
         : [...customPresets, preset];
-    setCustomPresets(next);
-    setSaveOpen(false);
-    setSaveName("");
-    void setEqPresets(next);
+    if (await writePresets(next)) {
+      setSaveOpen(false);
+      setSaveName("");
+    }
   };
 
   /** Remove one saved preset and persist the remaining list. */
-  const deleteCustomPreset = (name: string) => {
-    const next = customPresets.filter((p) => p.name !== name);
-    setCustomPresets(next);
-    void setEqPresets(next);
-  };
+  const deleteCustomPreset = (name: string) =>
+    writePresets(customPresets.filter((p) => p.name !== name));
 
   return (
     <div className="panel-body sound">
@@ -211,7 +225,7 @@ export function SoundPanel({ state }: { state: PlayerState }) {
             </select>
           </label>
           {saveOpen ? (
-            <form className="eq-save" onSubmit={savePreset}>
+            <form className="eq-save" onSubmit={(e) => void savePreset(e)}>
               <input
                 autoFocus
                 className="eq-save-input"
@@ -226,7 +240,7 @@ export function SoundPanel({ state }: { state: PlayerState }) {
                   }
                 }}
               />
-              <button type="submit" className="eq-save-btn" disabled={!saveName.trim()}>
+              <button type="submit" className="eq-save-btn" disabled={!saveName.trim() || writing}>
                 Save
               </button>
               <button
@@ -245,6 +259,7 @@ export function SoundPanel({ state }: { state: PlayerState }) {
               <button
                 type="button"
                 className="eq-save-btn"
+                disabled={stored === null}
                 onClick={() => {
                   setSaveName(activeCustom ?? "");
                   setSaveOpen(true);
@@ -256,7 +271,8 @@ export function SoundPanel({ state }: { state: PlayerState }) {
                 <button
                   type="button"
                   className="eq-delete"
-                  onClick={() => deleteCustomPreset(activeCustom)}
+                  disabled={writing}
+                  onClick={() => void deleteCustomPreset(activeCustom)}
                   aria-label={`Delete preset ${activeCustom}`}
                   title="Delete preset"
                 >
@@ -266,6 +282,16 @@ export function SoundPanel({ state }: { state: PlayerState }) {
             </div>
           )}
         </div>
+        {presetError && (
+          <p className="eq-error" role="alert">
+            {presetError}
+            {stored === null && (
+              <button type="button" className="eq-save-btn" onClick={() => void loadPresets()}>
+                Try again
+              </button>
+            )}
+          </p>
+        )}
         <div className="eq-bands">
           {EQ_LABELS.map((label, i) => (
             <label key={label} className="eq-band">

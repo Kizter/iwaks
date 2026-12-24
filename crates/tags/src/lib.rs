@@ -75,4 +75,7 @@ pub enum TagError {
     NoTagSlot,
     #[error("unsupported operation: {0}")]
     Unsupported(String),
+    /// Shown to the user as it is.
+    #[error("The song could not be written completely. The original is safe in {}", .0.display())]
+    Damaged(std::path::PathBuf),
 }

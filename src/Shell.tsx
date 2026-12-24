@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   GearSix,
   House,
@@ -8,6 +8,7 @@ import {
   type Icon,
 } from "@phosphor-icons/react";
 import iwaksMark from "./assets/iwaks-mark.png";
+import { playFailure } from "./format";
 import PlayerBar from "./PlayerBar";
 import type { PlayerState } from "./types";
 import type { MenuId } from "./views";
@@ -97,6 +98,10 @@ export function Shell({
   onToggleNowPlaying: () => void;
   onQueueSaved: () => void;
 }) {
+  // Playback can fail on any page, so it is reported around all of them.
+  const failure = playerState?.failure ? playFailure(playerState.failure) : null;
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  if (failure === null && dismissed !== null) setDismissed(null);
   return (
     <main className="app">
       <aside className="sidebar">
@@ -121,6 +126,14 @@ export function Shell({
         />
       </aside>
       <section className="main" aria-label="Content">
+        {failure && failure !== dismissed && (
+          <div className="banner error" role="alert">
+            <span>{failure}</span>
+            <button className="btn-ghost" onClick={() => setDismissed(failure)}>
+              Dismiss
+            </button>
+          </div>
+        )}
         {children}
       </section>
       <PlayerBar

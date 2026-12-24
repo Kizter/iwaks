@@ -12,7 +12,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use iwaks_core::track::Track;
-use iwaks_library::db::Library;
+use iwaks_library::db::{Library, LibraryError};
 use iwaks_library::persist::{PlayerSettings, SessionSnapshot};
 use iwaks_player::{Player, PlayerState, RepeatMode, ReplayGainMode};
 
@@ -23,42 +23,163 @@ const DEBOUNCE: Duration = Duration::from_millis(700);
 /// non-blocking; the write happens later and is skipped when nothing plays.
 pub struct Persist {
     tx: mpsc::Sender<()>,
+    writer: Arc<Writer>,
+}
+
+struct Writer {
+    db_path: PathBuf,
+    player: Arc<Mutex<Option<Arc<Player>>>>,
+    /// Set when the stored settings could not be read at startup: what the
+    /// player had at the last write. Only what differs from it was changed by
+    /// the user; the rest must not replace what is stored.
+    unread: Mutex<Option<PlayerSettings>>,
 }
 
 impl Persist {
     /// Spawn the debounce writer over a shared player handle. The thread ends
-    /// when this handle (the only sender) is dropped.
-    pub fn spawn(db_path: PathBuf, player: Arc<Mutex<Option<Arc<Player>>>>) -> Self {
+    /// when this handle (the only sender) is dropped. `unread` is what
+    /// [`restore`] returned.
+    pub fn spawn(
+        db_path: PathBuf,
+        player: Arc<Mutex<Option<Arc<Player>>>>,
+        unread: Option<PlayerSettings>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<()>();
+        let writer = Arc::new(Writer {
+            db_path,
+            player,
+            unread: Mutex::new(unread),
+        });
+        let this = Arc::clone(&writer);
         std::thread::spawn(move || {
             // Each `recv` opens a burst; drain until it goes quiet, then write.
             while rx.recv().is_ok() {
                 while rx.recv_timeout(DEBOUNCE).is_ok() {}
-                write_now(&db_path, &player);
+                this.write();
             }
         });
-        Self { tx }
+        Self { tx, writer }
     }
 
     /// Mark the player state dirty (coalesced into the next write).
     pub fn touch(&self) {
         let _ = self.tx.send(());
     }
+
+    /// Write right now, for the final flush on exit.
+    pub fn flush(&self) {
+        self.writer.write();
+    }
 }
 
-/// Write the current settings + session synchronously. Called by the debounce
-/// worker and by the final flush on exit.
-pub fn write_now(db_path: &Path, player: &Arc<Mutex<Option<Arc<Player>>>>) {
-    let handle = player.lock().unwrap().clone();
-    let Some(p) = handle else { return };
-    let Ok(lib) = Library::open(&db_path.to_string_lossy()) else {
-        return;
-    };
-    let state = p.snapshot();
-    let _ = lib.save_player_settings(&settings_from(&state));
-    if let Some(session) = session_from(&state, p.queue_tracks()) {
-        let _ = lib.save_session(&session);
+impl Writer {
+    fn write(&self) {
+        let handle = self.player.lock().unwrap().clone();
+        let Some(p) = handle else { return };
+        let state = p.snapshot();
+        let session = session_from(&state, p.queue_tracks());
+        let saved = Library::open(&self.db_path.to_string_lossy()).and_then(|lib| {
+            save_settings(
+                &lib,
+                settings_from(&state),
+                &mut self.unread.lock().unwrap(),
+            )?;
+            session.map_or(Ok(()), |s| lib.save_session(&s))
+        });
+        if let Err(e) = saved {
+            warn("player settings not saved", &e);
+        }
     }
+}
+
+fn warn(what: &str, e: &LibraryError) {
+    iwaks_log::line(iwaks_log::Level::Warn, &format!("{what}: {e}"));
+}
+
+fn save_settings(
+    lib: &Library,
+    now: PlayerSettings,
+    unread: &mut Option<PlayerSettings>,
+) -> Result<(), LibraryError> {
+    let Some(before) = unread else {
+        return lib.save_player_settings(&now);
+    };
+    if now == *before {
+        return Ok(());
+    }
+    let merged = match lib.load_player_settings() {
+        Ok(Some(stored)) => changed_only(stored, before, now.clone()),
+        // What is stored can never be read, so there is nothing to keep.
+        Ok(None) | Err(LibraryError::Serde(_)) => now.clone(),
+        Err(e) => return Err(e),
+    };
+    lib.save_player_settings(&merged)?;
+    *before = now;
+    Ok(())
+}
+
+/// `stored`, with what changed between `before` and `now`.
+fn changed_only(
+    stored: PlayerSettings,
+    before: &PlayerSettings,
+    now: PlayerSettings,
+) -> PlayerSettings {
+    fn pick<T: PartialEq>(stored: T, before: &T, now: T) -> T {
+        if now == *before {
+            stored
+        } else {
+            now
+        }
+    }
+    PlayerSettings {
+        volume: pick(stored.volume, &before.volume, now.volume),
+        mute: pick(stored.mute, &before.mute, now.mute),
+        repeat: pick(stored.repeat, &before.repeat, now.repeat),
+        shuffle: pick(stored.shuffle, &before.shuffle, now.shuffle),
+        speed: pick(stored.speed, &before.speed, now.speed),
+        replaygain: pick(stored.replaygain, &before.replaygain, now.replaygain),
+        eq_preamp: pick(stored.eq_preamp, &before.eq_preamp, now.eq_preamp),
+        eq: pick(stored.eq, &before.eq, now.eq),
+        sleep_seconds: pick(
+            stored.sleep_seconds,
+            &before.sleep_seconds,
+            now.sleep_seconds,
+        ),
+    }
+}
+
+/// Bring back what the last run left behind: the settings first, then the queue
+/// and position. Returns the player's own settings when the stored ones could
+/// not be read, for [`Persist::spawn`].
+pub fn restore(player: &Player, db_path: &Path) -> Option<PlayerSettings> {
+    let defaults = settings_from(&player.snapshot());
+    let lib = match Library::open(&db_path.to_string_lossy()) {
+        Ok(lib) => lib,
+        Err(e) => {
+            warn("player settings not restored", &e);
+            return Some(defaults);
+        }
+    };
+    let unread = match lib.load_player_settings() {
+        Ok(settings) => {
+            if let Some(settings) = settings {
+                apply_settings(player, &settings);
+            }
+            None
+        }
+        Err(e) => {
+            warn("player settings not restored", &e);
+            Some(defaults)
+        }
+    };
+    let session = lib.load_session().and_then(|session| match session {
+        Some(session) => restore_session(player, &lib, &session),
+        None => Ok(()),
+    });
+    if let Err(e) = session {
+        warn("last queue not restored", &e);
+    }
+    unread
 }
 
 /// Map a live player snapshot to the persisted settings struct.
@@ -110,8 +231,12 @@ pub fn apply_settings(player: &Player, settings: &PlayerSettings) {
 
 /// Rebuild the queue from `lib` and resume the stored position. Tracks whose
 /// files are gone are skipped; the current track follows to its new slot.
-pub fn restore_session(player: &Player, lib: &Library, session: &SessionSnapshot) {
-    let Ok(all) = lib.all_tracks() else { return };
+fn restore_session(
+    player: &Player,
+    lib: &Library,
+    session: &SessionSnapshot,
+) -> Result<(), LibraryError> {
+    let all = lib.all_tracks()?;
     let by_path: HashMap<&str, &Track> = all.iter().map(|t| (t.path.as_str(), t)).collect();
     let mut tracks = Vec::new();
     let mut index = 0;
@@ -124,12 +249,13 @@ pub fn restore_session(player: &Player, lib: &Library, session: &SessionSnapshot
         }
     }
     if tracks.is_empty() {
-        return;
+        return Ok(());
     }
     player.play_tracks(tracks, index);
     if session.position > 0.0 {
         player.seek(session.position);
     }
+    Ok(())
 }
 
 fn repeat_name(mode: RepeatMode) -> &'static str {
@@ -196,6 +322,7 @@ mod tests {
             replaygain: ReplayGainMode::Album,
             audio_device: String::new(),
             prefetched: false,
+            failure: None,
         }
     }
 
@@ -211,6 +338,50 @@ mod tests {
         assert_eq!(s.eq_preamp, -2.0);
         assert_eq!(s.eq, vec![1.0; 10]);
         assert_eq!(s.sleep_seconds, Some(300.0));
+    }
+
+    #[test]
+    fn settings_that_could_not_be_read_are_not_replaced_by_defaults() {
+        let lib = Library::open(":memory:").unwrap();
+        let stored = settings_from(&state());
+        lib.save_player_settings(&stored).unwrap();
+        let read = || lib.load_player_settings().unwrap().unwrap();
+
+        let mut live = PlayerSettings {
+            volume: 80,
+            eq: vec![0.0; 10],
+            speed: 1.0,
+            ..stored.clone()
+        };
+        let mut unread = Some(live.clone());
+        save_settings(&lib, live.clone(), &mut unread).unwrap();
+        assert_eq!(read(), stored, "nothing was changed");
+
+        // Also when it is changed back to what the player started with.
+        for volume in [30, 80] {
+            live.volume = volume;
+            save_settings(&lib, live.clone(), &mut unread).unwrap();
+            let expected = PlayerSettings {
+                volume,
+                ..stored.clone()
+            };
+            assert_eq!(read(), expected, "only the volume");
+        }
+    }
+
+    #[test]
+    fn damaged_settings_are_replaced_once_the_user_changes_something() {
+        let lib = Library::open(":memory:").unwrap();
+        let key = iwaks_library::persist::SETTING_PLAYER;
+        lib.set_setting(key, "{").unwrap();
+        let mut live = settings_from(&state());
+        let mut unread = Some(live.clone());
+        save_settings(&lib, live.clone(), &mut unread).unwrap();
+        assert_eq!(lib.setting(key).unwrap().as_deref(), Some("{"));
+
+        live.volume = 5;
+        save_settings(&lib, live.clone(), &mut unread).unwrap();
+        assert_eq!(lib.load_player_settings().unwrap(), Some(live));
     }
 
     #[test]

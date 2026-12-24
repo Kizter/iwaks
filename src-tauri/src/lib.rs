@@ -7,7 +7,7 @@ use iwaks_extensions::downloads::Queue;
 use iwaks_extensions::runner::Runner;
 use iwaks_library::db::{Library, TrackFilter, TrackSort};
 use iwaks_library::persist::EqPreset;
-use iwaks_library::playlists::Playlist;
+use iwaks_library::playlists::{Imported, Playlist};
 use iwaks_library::scan::{scan, scan_files, ScanOptions, ScanProgress};
 use iwaks_player::{
     AudioDevice, Crossfade, Options as PlayerOptions, Player, PlayerState, RepeatMode,
@@ -359,6 +359,13 @@ mod tests {
     /// The stored row is the one untrusted input left in the crossfade path: it
     /// is plain text a user can edit, and it reaches libmpv as a fade window.
     #[test]
+    fn a_panic_in_a_scan_becomes_an_error() {
+        assert_eq!(no_panic(|| Ok(1)), Ok(1));
+        assert_eq!(no_panic::<()>(|| Err("full".into())), Err("full".into()));
+        assert!(no_panic::<()>(|| panic!("on purpose")).is_err());
+    }
+
+    #[test]
     fn a_stored_overlap_is_clamped_to_what_the_ui_offers() {
         assert_eq!(clamp_crossfade_seconds(5.0), 5.0, "a normal value passes");
         assert_eq!(clamp_crossfade_seconds(1.0), 1.0, "the ends are reachable");
@@ -577,25 +584,22 @@ fn scan_folder(app: AppHandle, path: String, state: State<'_, AppState>) -> Resu
 
     std::thread::spawn(move || {
         let _guard = ScanGuard(flag);
-        let mut lib = match Library::open(&db.to_string_lossy()) {
-            Ok(l) => l,
-            Err(e) => {
-                let _ = app.emit("scan-error", e.to_string());
-                return;
-            }
-        };
-        let opts = ScanOptions {
-            root: PathBuf::from(path),
-            clean_missing: true,
-        };
-        let result = scan(&mut lib, &opts, &mut |p| {
-            let _ = app.emit(
-                "scan-progress",
-                ScanEvent {
-                    progress: p.clone(),
-                    finished: false,
-                },
-            );
+        let result = no_panic(|| {
+            let mut lib = Library::open(&db.to_string_lossy()).map_err(|e| e.to_string())?;
+            let opts = ScanOptions {
+                root: PathBuf::from(path),
+                clean_missing: true,
+            };
+            scan(&mut lib, &opts, &mut |p| {
+                let _ = app.emit(
+                    "scan-progress",
+                    ScanEvent {
+                        progress: p.clone(),
+                        finished: false,
+                    },
+                );
+            })
+            .map_err(|e| e.to_string())
         });
         match result {
             Ok(progress) => {
@@ -608,11 +612,19 @@ fn scan_folder(app: AppHandle, path: String, state: State<'_, AppState>) -> Resu
                 );
             }
             Err(e) => {
-                let _ = app.emit("scan-error", e.to_string());
+                iwaks_log::line(iwaks_log::Level::Warn, &format!("scan failed: {e}"));
+                let _ = app.emit("scan-error", e);
             }
         }
     });
     Ok(())
+}
+
+/// A panic as an ordinary error, so that whoever waits for the result hears of
+/// it. The panic itself is already in the log.
+fn no_panic<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err("stopped by an internal error".into()))
 }
 
 /// Add individually-picked music files (multi-select dialog) to the library.
@@ -929,9 +941,9 @@ fn reorder_playlist(
         .map_err(|e| e.to_string())
 }
 
-/// Import an `.m3u` file as a new playlist; returns its id.
+/// Import an `.m3u` file as a new playlist.
 #[tauri::command]
-fn import_m3u(path: String, state: State<'_, AppState>) -> Result<i64, String> {
+fn import_m3u(path: String, state: State<'_, AppState>) -> Result<Imported, String> {
     open_lib(&state)?
         .import_m3u(std::path::Path::new(&path))
         .map_err(|e| e.to_string())
@@ -1098,21 +1110,15 @@ pub fn run() {
 
             let player_cell = Arc::new(Mutex::new(player));
 
-            // Restore what the last run left behind: player preferences first,
-            // then the queue + position so playback resumes where it stopped.
-            if let Some(p) = player_cell.lock().unwrap().clone() {
-                if let Ok(lib) = Library::open(&db_path.to_string_lossy()) {
-                    if let Ok(Some(settings)) = lib.load_player_settings() {
-                        persist::apply_settings(&p, &settings);
-                    }
-                    if let Ok(Some(session)) = lib.load_session() {
-                        persist::restore_session(&p, &lib, &session);
-                    }
-                }
+            let restored = player_cell.lock().unwrap().clone();
+            let unread = restored.and_then(|p| {
+                let unread = persist::restore(&p, &db_path);
                 p.set_crossfade(stored_crossfade(&db_path));
-            }
+                unread
+            });
 
-            let persist = persist::Persist::spawn(db_path.clone(), Arc::clone(&player_cell));
+            let persist =
+                persist::Persist::spawn(db_path.clone(), Arc::clone(&player_cell), unread);
 
             let extension_runner = Arc::default();
             let downloads = downloads::start(app.handle(), &db_path, &extension_runner);
@@ -1240,7 +1246,7 @@ pub fn run() {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 // Flush the latest position/settings before libmpv goes away,
                 // so a clean close never loses where playback was.
-                persist::write_now(&state.db_path, &state.player);
+                state.persist.flush();
                 if let Some(p) = state.player.lock().unwrap().take() {
                     p.shutdown();
                 }

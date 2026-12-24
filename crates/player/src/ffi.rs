@@ -68,23 +68,28 @@ pub enum EndFileReason {
     Eof,
     Stop,
     Quit,
-    Error,
+    /// Could not be played; the value is one of mpv's error codes.
+    Error(c_int),
+    /// A playlist that mpv replaced by what is in it.
     Redirect,
     Other(c_int),
 }
 
 impl EndFileReason {
-    fn from_raw(v: c_int) -> Self {
+    fn from_raw(v: c_int, error: c_int) -> Self {
         match v {
             0 => Self::Eof,
-            1 => Self::Stop,
-            2 => Self::Quit,
-            3 => Self::Error,
-            4 => Self::Redirect,
+            2 => Self::Stop,
+            3 => Self::Quit,
+            4 => Self::Error(error),
+            5 => Self::Redirect,
             other => Self::Other(other),
         }
     }
 }
+
+/// `MPV_ERROR_AO_INIT_FAILED`: the audio output could not be opened.
+pub const ERROR_AUDIO_OUTPUT: c_int = -14;
 
 /// Owned copy of an mpv event (no pointers retained).
 ///
@@ -111,6 +116,13 @@ struct RawEvent {
     error: c_int,
     reply_userdata: u64,
     data: *mut c_void,
+}
+
+/// C layout of `mpv_event_end_file` (only the head of the struct is needed).
+#[repr(C)]
+struct RawEndFile {
+    reason: c_int,
+    error: c_int,
 }
 
 /// C layout of `mpv_event_log_message` (for `IWAKS_MPV_LOG` debugging).
@@ -576,8 +588,9 @@ impl Mpv {
                 let reason = if ev.data.is_null() {
                     EndFileReason::Other(-1)
                 } else {
-                    // SAFETY: mpv_event_end_file's first field is `int reason`.
-                    unsafe { EndFileReason::from_raw(*(ev.data as *const c_int)) }
+                    // SAFETY: mpv_event_end_file starts like `RawEndFile`.
+                    let end = unsafe { &*(ev.data as *const RawEndFile) };
+                    EndFileReason::from_raw(end.reason, end.error)
                 };
                 Some(MpvEvent::EndFile(reason))
             }
@@ -639,12 +652,17 @@ mod tests {
 
     #[test]
     fn end_file_reason_mapping() {
-        assert_eq!(EndFileReason::from_raw(0), EndFileReason::Eof);
-        assert_eq!(EndFileReason::from_raw(1), EndFileReason::Stop);
-        assert_eq!(EndFileReason::from_raw(2), EndFileReason::Quit);
-        assert_eq!(EndFileReason::from_raw(3), EndFileReason::Error);
-        assert_eq!(EndFileReason::from_raw(4), EndFileReason::Redirect);
-        assert_eq!(EndFileReason::from_raw(99), EndFileReason::Other(99));
+        // `enum mpv_end_file_reason` in client.h; there is no 1.
+        for (raw, reason) in [
+            (0, EndFileReason::Eof),
+            (2, EndFileReason::Stop),
+            (3, EndFileReason::Quit),
+            (4, EndFileReason::Error(-17)),
+            (5, EndFileReason::Redirect),
+            (99, EndFileReason::Other(99)),
+        ] {
+            assert_eq!(EndFileReason::from_raw(raw, -17), reason);
+        }
     }
 
     #[test]

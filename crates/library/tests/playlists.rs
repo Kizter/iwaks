@@ -226,7 +226,7 @@ fn export_m3u_shape_and_roundtrip() {
 
     let file = tmp.path("export.m3u");
     std::fs::write(&file, &content).unwrap();
-    let roundtrip = lib.import_m3u(&file).unwrap();
+    let roundtrip = lib.import_m3u(&file).unwrap().id;
     assert_ne!(roundtrip, pid);
     let rt_tracks = lib.get_playlist_tracks(roundtrip).unwrap().unwrap();
     let titles: Vec<_> = rt_tracks.iter().map(|t| t.title.as_str()).collect();
@@ -246,11 +246,34 @@ fn import_m3u_skips_missing_entries() {
     )
     .unwrap();
 
-    let pid = lib.import_m3u(&file).unwrap();
+    let imported = lib.import_m3u(&file).unwrap();
+    assert_eq!((imported.matched, imported.skipped), (1, 2));
+    let pid = imported.id;
     let tracks = lib.get_playlist_tracks(pid).unwrap().unwrap();
     assert_eq!(tracks.len(), 1, "only the resolvable entry is added");
     assert_eq!(tracks[0].id, a);
     assert_eq!(lib.get_playlist(pid).unwrap().unwrap().track_count, 1);
+}
+
+#[test]
+fn a_failed_import_leaves_nothing_behind() {
+    let tmp = TempDir::new("m3u-fails");
+    let db = tmp.path("iwaks.db");
+    let mut lib = Library::open(&db.to_string_lossy()).expect("open");
+    insert_track(&mut lib, "C:/music/a.flac", "A");
+    let file = tmp.path("mix.m3u");
+    std::fs::write(&file, "C:/music/a.flac\n").unwrap();
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER broken BEFORE INSERT ON playlist_tracks
+         BEGIN SELECT RAISE(ABORT, 'no'); END",
+    )
+    .unwrap();
+    assert!(lib.import_m3u(&file).is_err());
+    assert!(lib.list_playlists().unwrap().is_empty());
+
+    raw.execute_batch("DROP TRIGGER broken").unwrap();
+    assert_eq!(lib.import_m3u(&file).unwrap().matched, 1);
 }
 
 #[test]
@@ -267,7 +290,7 @@ fn import_m3u_decodes_utf8_bom_and_latin1() {
         format!("\u{feff}#EXTM3U\n{}\n", track_path.to_string_lossy()),
     )
     .unwrap();
-    let pid = lib.import_m3u(&utf8).unwrap();
+    let pid = lib.import_m3u(&utf8).unwrap().id;
     assert_eq!(lib.get_playlist_tracks(pid).unwrap().unwrap().len(), 1);
 
     // latin-1 file: 'é' is the single byte 0xE9 (invalid UTF-8), which the
@@ -278,7 +301,7 @@ fn import_m3u_decodes_utf8_bom_and_latin1() {
         .map(|c| c as u8)
         .collect();
     std::fs::write(&latin1, bytes).unwrap();
-    let pid2 = lib.import_m3u(&latin1).unwrap();
+    let pid2 = lib.import_m3u(&latin1).unwrap().id;
     assert_eq!(
         lib.get_playlist_tracks(pid2).unwrap().unwrap().len(),
         1,
@@ -296,7 +319,7 @@ fn import_m3u_resolves_relative_entries() {
     let file = tmp.path("rel/play.m3u");
     std::fs::write(&file, "a.flac\nb.flac\n").unwrap();
 
-    let pid = lib.import_m3u(&file).unwrap();
+    let pid = lib.import_m3u(&file).unwrap().id;
     let tracks = lib.get_playlist_tracks(pid).unwrap().unwrap();
     assert_eq!(
         tracks.len(),

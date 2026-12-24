@@ -3,11 +3,14 @@
 //! `write_test_tags` is kept for the read-side round-trip test; the editor
 //! path is `write_metadata`.
 
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Seek};
+use std::path::{Path, PathBuf};
+
 use lofty::config::WriteOptions;
 use lofty::file::FileType;
 use lofty::prelude::*;
 use lofty::tag::{Accessor, ItemKey, Tag, TagType};
-use std::path::{Path, PathBuf};
 
 use iwaks_core::track::{AudioMetadata, TagEdits};
 
@@ -58,9 +61,10 @@ pub(crate) fn primary_tag_type(file_type: FileType) -> TagType {
 ///
 /// Order matters: the container is opened and a writable primary tag is
 /// ensured *before* anything touches disk, so unreadable/untaggable files
-/// never leave a stray `.bak`. Then the current file is copied to
-/// `path.bak` (an older backup is overwritten) and the 8 core fields are
-/// applied. `None` fields remove that tag from the file.
+/// never leave a stray `.bak`. The 8 core fields are applied to a copy, the
+/// current file is copied to `path.bak` (an older backup is overwritten), and
+/// only then does the finished copy take its place. `None` fields remove that
+/// tag from the file.
 pub fn write_metadata(path: &Path, meta: &AudioMetadata) -> Result<(), TagError> {
     let mut tagged = lofty::read_from_path(path)?;
     if tagged.file_type() == FileType::Flac {
@@ -80,9 +84,57 @@ pub fn write_metadata(path: &Path, meta: &AudioMetadata) -> Result<(), TagError>
     write_number_field(tag, ItemKey::TrackNumber, meta.track_no)?;
     write_number_field(tag, ItemKey::DiscNumber, meta.disc_no)?;
 
-    std::fs::copy(path, backup_path(path))?;
-    tagged.save_to_path(path, WriteOptions::default())?;
-    Ok(())
+    let new = Temporary::beside(path);
+    fs::copy(path, &new.0)?;
+    let mut out = OpenOptions::new().read(true).write(true).open(&new.0)?;
+    tagged.save_to(&mut out, WriteOptions::default())?;
+    out.sync_all()?;
+    drop(out);
+    replace(path, &new.0)
+}
+
+/// Put the finished `new` in the place of `path`, whose old content goes to
+/// `path.bak`.
+fn replace(path: &Path, new: &Path) -> Result<(), TagError> {
+    let backup = backup_path(path);
+    fs::copy(path, &backup)?;
+    if fs::rename(new, path).is_ok() {
+        return Ok(());
+    }
+    // A file that is being played cannot always be replaced, but it can be
+    // written to.
+    overwrite(path, new, &backup)
+}
+
+/// Write `new` over `path`; when that fails half-way, put `backup` back.
+fn overwrite(path: &Path, new: &Path, backup: &Path) -> Result<(), TagError> {
+    // Nothing has changed yet if this fails.
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    let Err(e) = copy_into(&mut file, new) else {
+        return Ok(());
+    };
+    if copy_into(&mut file, backup).is_ok() {
+        return Err(e.into());
+    }
+    // The next edit would replace the only good copy with the damaged file.
+    let kept = (1..)
+        .map(|n| {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(format!(".original-{n}"));
+            PathBuf::from(name)
+        })
+        .find(|p| !p.exists())
+        .filter(|p| fs::rename(backup, p).is_ok())
+        .unwrap_or_else(|| backup.to_path_buf());
+    Err(TagError::Damaged(kept))
+}
+
+fn copy_into(file: &mut File, from: &Path) -> io::Result<()> {
+    let mut from = File::open(from)?;
+    file.rewind()?;
+    let length = io::copy(&mut from, file)?;
+    file.set_len(length)?;
+    file.sync_all()
 }
 
 /// The same for FLAC, which `lofty` can damage (see `flac.rs`). A field that
@@ -120,11 +172,7 @@ fn write_flac(path: &Path, meta: &AudioMetadata) -> Result<(), TagError> {
 
     let new = Temporary::beside(path);
     file.write_to(&new.0)?;
-    std::fs::copy(path, backup_path(path))?;
-    // A file that is being played cannot always be replaced, but it can be
-    // written to; the backup covers that case.
-    std::fs::rename(&new.0, path).or_else(|_| std::fs::copy(&new.0, path).map(|_| ()))?;
-    Ok(())
+    replace(path, &new.0)
 }
 
 /// Edit a file's core tags — the tag-editor entry point. Merges `edits` onto
@@ -274,6 +322,46 @@ mod tests {
             original,
             "the file itself must change"
         );
+    }
+
+    #[test]
+    fn a_failed_write_puts_the_original_back() {
+        let tmp = TempDir::new("w-restore");
+        let (p, bak) = (tmp.path("a.wav"), tmp.path("a.wav.bak"));
+        fs::write(&p, "original").unwrap();
+        fs::write(&bak, "original").unwrap();
+        assert!(overwrite(&p, &tmp.path("missing"), &bak).is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"original");
+        assert!(bak.exists());
+    }
+
+    /// Windows does not let another handle write to a locked file.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_is_written_in_place_or_its_original_is_kept() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const READ_AND_WRITE: u32 = 3;
+        let tmp = TempDir::new("w-in-use");
+        let p = tmp.path("a.wav");
+        write_silent_wav(&p, 44_100, 1, 0.2);
+        let original = fs::read(&p).unwrap();
+        // The way a player holds it: no renaming.
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(READ_AND_WRITE)
+            .open(&p)
+            .unwrap();
+        write_metadata(&p, &full_meta()).unwrap();
+        assert_eq!(read_metadata(&p).unwrap().title.as_deref(), Some("Judul"));
+        assert!(!tmp.path("a.wav.tagging").exists());
+
+        fs::write(tmp.path("new"), "new").unwrap();
+        fs::write(tmp.path("a.wav.original-1"), "an older one").unwrap();
+        held.lock().unwrap();
+        let e = overwrite(&p, &tmp.path("new"), &backup_path(&p)).unwrap_err();
+        let kept = tmp.path("a.wav.original-2");
+        assert!(e.to_string().contains(&*kept.to_string_lossy()), "{e}");
+        assert_eq!(fs::read(&kept).unwrap(), original);
     }
 
     #[test]

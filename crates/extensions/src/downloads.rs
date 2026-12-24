@@ -147,6 +147,23 @@ impl From<LibraryError> for Stop {
     }
 }
 
+/// How a download ended.
+#[derive(Debug, Clone)]
+enum Outcome {
+    /// The id of the new track.
+    Saved(i64),
+    Failed(String),
+}
+
+impl Outcome {
+    fn write(&self, library: &Library, id: i64) -> Result<(), LibraryError> {
+        match self {
+            Self::Saved(track_id) => library.download_saved(id, *track_id),
+            Self::Failed(why) => library.download_failed(id, why),
+        }
+    }
+}
+
 type Notify = Box<dyn Fn(Event) + Send + Sync>;
 
 pub struct Queue(Arc<Inner>);
@@ -157,6 +174,12 @@ struct Inner {
     notify: Notify,
     pause: Duration,
     running: Mutex<HashMap<i64, Arc<Job>>>,
+    /// Ended, but the database would not take it and still says "queued".
+    /// Locked after `running`, never before it.
+    unwritten: Mutex<HashMap<i64, Outcome>>,
+    /// Files that are in their place but not in the library yet, so that
+    /// trying again does not download them a second time.
+    landed: Mutex<HashMap<i64, PathBuf>>,
 }
 
 impl Queue {
@@ -172,6 +195,8 @@ impl Queue {
             notify,
             pause,
             running: Mutex::default(),
+            unwritten: Mutex::default(),
+            landed: Mutex::default(),
         }));
         queue.0.fill();
         queue
@@ -184,10 +209,22 @@ impl Queue {
 
     pub fn list(&self) -> Result<Vec<Item>, LibraryError> {
         let running = self.0.running();
+        let unwritten = lock(&self.0.unwritten);
         let rows = self.0.open()?.downloads()?;
         Ok(rows
             .into_iter()
-            .map(|row| {
+            .map(|mut row| {
+                match unwritten.get(&row.id) {
+                    Some(Outcome::Saved(track_id)) => {
+                        row.state = DownloadState::Saved;
+                        row.track_id = Some(*track_id);
+                    }
+                    Some(Outcome::Failed(why)) => {
+                        row.state = DownloadState::Failed;
+                        row.error = Some(why.clone());
+                    }
+                    None => {}
+                }
                 let job = running.get(&row.id).filter(|job| !job.is_cancelled());
                 item(row, job.map(|job| &**job))
             })
@@ -195,12 +232,14 @@ impl Queue {
     }
 
     pub fn add(&self, song: &NewDownload) -> Result<i64, LibraryError> {
+        self.0.write_outcomes();
         let id = self.0.open()?.add_download(song)?;
         self.0.changed();
         Ok(id)
     }
 
     pub fn cancel(&self, id: i64) -> Result<(), LibraryError> {
+        self.0.write_outcomes();
         let running = self.0.running();
         let library = self.0.open()?;
         if library.cancel_download(id)? {
@@ -217,6 +256,7 @@ impl Queue {
 
     /// Goes on where it failed, if the server allows it.
     pub fn retry(&self, id: i64) -> Result<(), LibraryError> {
+        self.0.write_outcomes();
         self.0.open()?.retry_download(id)?;
         self.0.changed();
         Ok(())
@@ -224,10 +264,12 @@ impl Queue {
 
     /// Take a finished, failed or cancelled song off the list.
     pub fn dismiss(&self, id: i64) -> Result<(), LibraryError> {
+        self.0.write_outcomes();
         let library = self.0.open()?;
         let row = library.download(id)?;
         library.dismiss_download(id)?;
         remove_part(row.filter(|r| r.state == DownloadState::Failed));
+        lock(&self.0.landed).remove(&id);
         self.0.changed();
         Ok(())
     }
@@ -267,6 +309,10 @@ fn item(row: DownloadRow, job: Option<&Job>) -> Item {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn part_path(row: &DownloadRow) -> PathBuf {
     Path::new(&row.song.folder).join(format!("download-{}.part", row.id))
 }
@@ -279,7 +325,7 @@ fn remove_part(row: Option<DownloadRow>) {
 
 impl Inner {
     fn running(&self) -> MutexGuard<'_, HashMap<i64, Arc<Job>>> {
-        self.running.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.running)
     }
 
     fn open(&self) -> Result<Library, LibraryError> {
@@ -291,14 +337,36 @@ impl Inner {
         (self.notify)(Event::Changed);
     }
 
+    /// Another try for what the database refused before.
+    fn write_outcomes(&self) {
+        let mut unwritten = lock(&self.unwritten);
+        if unwritten.is_empty() {
+            return;
+        }
+        let library = match self.open() {
+            Ok(library) => library,
+            Err(e) => return iwaks_log::line(Level::Warn, &format!("download queue: {e}")),
+        };
+        unwritten.retain(|id, outcome| match outcome.write(&library, *id) {
+            Ok(()) => false,
+            Err(e) => {
+                iwaks_log::line(Level::Warn, &format!("download queue: {e}"));
+                true
+            }
+        });
+    }
+
     /// Start waiting songs while there is room.
     fn fill(self: &Arc<Self>) {
+        self.write_outcomes();
         loop {
             let mut running = self.running();
             if running.len() >= AT_ONCE {
                 return;
             }
-            let busy: Vec<i64> = running.keys().copied().collect();
+            // An unwritten one would be started again and again.
+            let mut busy: Vec<i64> = running.keys().copied().collect();
+            busy.extend(lock(&self.unwritten).keys());
             let row = match self.open().and_then(|l| l.next_download(&busy)) {
                 Ok(Some(row)) => row,
                 Ok(None) => return,
@@ -320,27 +388,27 @@ impl Inner {
         // A bug must not keep the place in the queue, or try forever.
         let result = catch_unwind(AssertUnwindSafe(|| self.run(row, job)))
             .unwrap_or_else(|_| Err(Stop::Failed("Something went wrong inside Iwaks.".into())));
-        let written = match result {
-            Ok(track_id) => self.save(|l| l.download_saved(row.id, track_id)),
+        let outcome = match result {
+            Ok(track_id) => Some(Outcome::Saved(track_id)),
             Err(_) if job.is_cancelled() => {
                 let _ = fs::remove_file(part_path(row));
-                Ok(())
+                None
             }
-            Err(Stop::Cancelled) => Ok(()),
+            Err(Stop::Cancelled) => None,
             Err(Stop::Lost(why) | Stop::Failed(why)) => {
                 let song = &row.song;
                 iwaks_log::line(
                     Level::Warn,
                     &format!("download of {} failed: {why}", song.song_id),
                 );
-                self.save(|l| l.download_failed(row.id, &why))
+                Some(Outcome::Failed(why))
             }
         };
-        if let Err(e) = written {
-            // It still says "queued", so giving its place away would start it
-            // again and again. The next start of Iwaks tries it once more.
-            iwaks_log::line(Level::Warn, &format!("download queue: {e}"));
-            return;
+        if let Some(outcome) = outcome {
+            if let Err(e) = self.save(|l| outcome.write(l, row.id)) {
+                iwaks_log::line(Level::Warn, &format!("download queue: {e}"));
+                lock(&self.unwritten).insert(row.id, outcome);
+            }
         }
         self.running().remove(&row.id);
         self.changed();
@@ -348,6 +416,10 @@ impl Inner {
 
     /// Returns the id of the new track.
     fn run(&self, row: &DownloadRow, job: &Job) -> Result<i64, Stop> {
+        let landed = lock(&self.landed).get(&row.id).cloned();
+        if let Some(target) = landed.filter(|t| t.is_file()) {
+            return self.add_to_library(row.id, target);
+        }
         let song = &row.song;
         let manifest = store::load(&self.open()?, &song.extension_id)
             .map_err(|e| Stop::Failed(e.to_string()))?
@@ -399,7 +471,25 @@ impl Inner {
             let _ = fs::remove_file(&target);
             return Err(e.into());
         }
-        Ok(self.save(|l| add_file(l, &target))?)
+        self.add_to_library(row.id, target)
+    }
+
+    fn add_to_library(&self, id: i64, file: PathBuf) -> Result<i64, Stop> {
+        match self.save(|l| add_file(l, &file)) {
+            Ok(track_id) => {
+                lock(&self.landed).remove(&id);
+                Ok(track_id)
+            }
+            Err(e) => {
+                iwaks_log::line(Level::Warn, &format!("downloaded song not added: {e}"));
+                let why = format!(
+                    "The song is saved as {}, but it could not be added to the library.",
+                    file.display()
+                );
+                lock(&self.landed).insert(id, file);
+                Err(Stop::Failed(why))
+            }
+        }
     }
 
     fn resolve(&self, extension_id: &str, song_id: &str) -> Result<Resolved, String> {
@@ -1023,6 +1113,60 @@ mod tests {
         assert_eq!(w.wait(id, Phase::Saved).error, None);
         w.queue.dismiss(id).unwrap();
         assert_eq!(w.queue.list().unwrap().len(), 4);
+    }
+
+    /// A world without covers, and its database for making writes fail.
+    fn with_broken(name: &str, trigger: &str) -> (World, rusqlite::Connection, Arc<AtomicU64>) {
+        let hits = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&hits);
+        let w = World::new(name, move |path, request, stream| match path {
+            "/cover" | "/missing" | "/missing2" | "/missing3" => {
+                send(stream, "404 Not Found", b"");
+            }
+            _ => {
+                counter.fetch_add(1, Ordering::SeqCst);
+                send_file(stream, request, "v1", &silent_wav(1000));
+            }
+        });
+        let raw = rusqlite::Connection::open(db(&w.folder)).unwrap();
+        raw.execute_batch(&format!(
+            "CREATE TRIGGER broken BEFORE {trigger} BEGIN SELECT RAISE(ABORT, 'no'); END"
+        ))
+        .unwrap();
+        (w, raw, hits)
+    }
+
+    #[test]
+    fn a_status_that_cannot_be_written_does_not_block_the_queue() {
+        let (w, raw, _) = with_broken("status", "UPDATE ON downloads WHEN NEW.state = 'failed'");
+        let failed = ["missing", "missing2", "missing3"].map(|id| w.add(id));
+        let good = w.add("good");
+        w.wait(good, Phase::Saved);
+        for id in failed {
+            let error = w.wait(id, Phase::Failed).error.unwrap();
+            assert!(error.contains("not there any more"), "{error}");
+        }
+        w.wait_idle();
+
+        raw.execute_batch("DROP TRIGGER broken").unwrap();
+        w.queue.dismiss(failed[0]).unwrap();
+        assert_eq!(w.queue.list().unwrap().len(), 3);
+        let row = w.library().download(failed[1]).unwrap().unwrap();
+        assert_eq!(row.state, DownloadState::Failed, "written after all");
+    }
+
+    #[test]
+    fn a_song_the_library_refused_is_not_downloaded_twice() {
+        let (w, raw, hits) = with_broken("refused", "INSERT ON tracks");
+        let id = w.add("a");
+        let error = w.wait(id, Phase::Failed).error.unwrap();
+        assert!(error.contains("01 - Song a.wav"), "{error}");
+
+        raw.execute_batch("DROP TRIGGER broken").unwrap();
+        w.queue.retry(id).unwrap();
+        w.wait(id, Phase::Saved);
+        assert_eq!(w.files(), ["AC-DC/Album/01 - Song a.wav"]);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     #[test]

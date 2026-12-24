@@ -121,6 +121,7 @@ mod tests {
             replaygain: ReplayGainMode::Off,
             audio_device: String::new(),
             prefetched: false,
+            failure: None,
         }
     }
 

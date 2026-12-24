@@ -1,3 +1,5 @@
+import type { PlayFailure } from "./types";
+
 /** Format milliseconds as `m:ss` (0 → "0:00"). */
 export function formatDuration(ms: number): string {
   // `Number.isFinite` first: `Math.max(0, NaN)` is NaN, which used to reach the
@@ -106,7 +108,10 @@ function trimOne(value: number): string {
 export function friendlyError(e: unknown): string {
   const raw = e instanceof Error ? e.message : String(e);
   console.error(e);
+  // Says where the user's file is, and is written for them already.
+  if (raw.includes("The original is safe in")) return raw;
   const s = raw.toLowerCase();
+  if (s.includes("already exists")) return "That name is already taken.";
   if (s.includes("libmpv") || s.includes("playback is unavailable")) {
     return "Playback is unavailable right now. Try restarting Iwaks.";
   }
@@ -134,6 +139,16 @@ export function friendlyError(e: unknown): string {
  */
 export function extensionError(e: unknown): string {
   return typeof e === "string" ? e : friendlyError(e);
+}
+
+/** Why playback skipped or stopped. */
+export function playFailure({ title, count, output }: PlayFailure): string {
+  if (output) {
+    return "Iwaks couldn't open the audio output. It may be unplugged, or in use by another app.";
+  }
+  return count === 1
+    ? `Couldn't play “${title}”. The file may be missing or damaged.`
+    : `Couldn't play ${count} songs, the last one “${title}”. The files may be missing or damaged.`;
 }
 
 /** A repo's address the way people know it: `github.com/me/music`. */

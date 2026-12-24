@@ -69,6 +69,7 @@ every sandbox limit has a failing-extension test.
       safe file names, persisted across restarts, added to Library when saved.
 - [x] **50** Download UI and the Downloads group in Settings.
 - [x] **51** Guide and template, so that anyone can make a repo.
+- [x] **52** Eight silent failures found in the review before the release.
 
 **Done when:** add repo → install → download a 24-bit FLAC → play it offline
 works on the user's machine.
