@@ -31,11 +31,7 @@ impl Package {
             return Err(bad("it is too large"));
         }
         // Before anything in it is read.
-        let hash: String = Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if hash != entry.sha256 {
+        if sha256(bytes) != entry.sha256 {
             return Err(ExtensionError::WrongChecksum);
         }
 
@@ -87,6 +83,11 @@ impl Package {
     }
 }
 
+pub(crate) fn sha256(bytes: &[u8]) -> String {
+    let hash = Sha256::digest(bytes);
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Reads the size from the header: a tiny file can unpack to a huge picture.
 fn is_small_png(bytes: &[u8]) -> bool {
     let side = |at: usize| {
@@ -107,11 +108,9 @@ fn bad(reason: impl Into<String>) -> ExtensionError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::zip;
     use crate::Registry;
     use serde_json::json;
-    use std::io::Write;
-    use zip::write::SimpleFileOptions;
-    use zip::ZipWriter;
 
     const SCRIPT: &[u8] = b"function search() {}";
 
@@ -131,26 +130,13 @@ mod tests {
         png
     }
 
-    fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, data) in files {
-            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
-            zip.write_all(data).unwrap();
-        }
-        zip.finish().unwrap().into_inner()
-    }
-
     /// The registry entry that offers exactly these bytes as `demo 1.2.0`.
     fn offer(bytes: &[u8]) -> RegistryEntry {
-        let sha256: String = Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect();
         let registry = json!({
             "format": "iwaks-registry", "version": 1, "name": "Test",
             "extensions": [{
                 "id": "demo", "name": "Demo", "version": "1.2.0",
-                "url": "https://example.org/demo.iwx", "sha256": sha256
+                "url": "https://example.org/demo.iwx", "sha256": sha256(bytes).to_uppercase()
             }]
         });
         Registry::parse(registry.to_string().as_bytes())

@@ -49,7 +49,7 @@ and the user has approved the dev build.
       client: domain check on every redirect, private addresses blocked.
       **Start with a spike** proving the engine builds with MSVC in CI and that
       an endless script can be interrupted.
-- [ ] **44** Install, update, disable and remove; schema for repos and
+- [x] **44** Install, update, disable and remove; schema for repos and
       extensions; DPAPI for secret settings. A failed update keeps the old
       version.
 - [ ] **45** Repo page and permission dialog, with every state in the design.

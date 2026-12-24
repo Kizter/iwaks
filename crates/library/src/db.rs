@@ -122,9 +122,40 @@ CREATE TABLE play_history (
 CREATE INDEX idx_play_history_track ON play_history(track_id);
 ";
 
+/// Schema v6: repos and installed extensions (issue #44).
+///
+/// `extensions.repo_url` is not a foreign key: removing a repo leaves what was
+/// installed from it in place.
+const SCHEMA_V6: &str = "
+CREATE TABLE repos (
+    url      TEXT PRIMARY KEY,
+    name     TEXT NOT NULL,
+    registry TEXT NOT NULL
+);
+
+CREATE TABLE extensions (
+    id       TEXT PRIMARY KEY,
+    repo_url TEXT    NOT NULL,
+    manifest TEXT    NOT NULL,
+    icon     BLOB,
+    enabled  INTEGER NOT NULL,
+    script   TEXT    NOT NULL,
+    storage  TEXT    NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE extension_settings (
+    extension_id TEXT NOT NULL REFERENCES extensions(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,
+    value        BLOB NOT NULL,
+    PRIMARY KEY (extension_id, key)
+);
+";
+
 /// Every step in order: `SCHEMAS[n]` takes a database from v`n` to v`n + 1`.
 /// Released steps are frozen; a change to the schema is a new step.
-const SCHEMAS: [&str; 5] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
+const SCHEMAS: [&str; 6] = [
+    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6,
+];
 const LATEST_SCHEMA: i32 = SCHEMAS.len() as i32;
 
 #[derive(Debug, thiserror::Error)]
@@ -139,7 +170,7 @@ pub enum LibraryError {
     NotFound(String),
     #[error("serialization error: {0}")]
     Serde(#[from] serde_json::Error),
-    #[error("unsupported schema version {0} (this build supports v5)")]
+    #[error("unsupported schema version {0} (this build supports v{LATEST_SCHEMA})")]
     UnsupportedSchema(i32),
     #[error("could not back up the library before updating it: {0}")]
     Backup(String),
@@ -266,6 +297,10 @@ impl Library {
         // is deleted from the library (scan pruning, playlist removal).
         conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Library { conn })
+    }
+
+    pub(crate) fn transaction(&mut self) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+        self.conn.transaction()
     }
 
     /// Insert or update a track by its unique `path`. Returns the row id.
@@ -640,7 +675,7 @@ mod tests {
 
     #[test]
     fn every_older_database_opens_with_its_data() {
-        for version in 1..=4 {
+        for version in 1..=5 {
             let tmp = TempDb::new(&format!("v{version}"));
             drop(old_database(&tmp.path(), version));
 

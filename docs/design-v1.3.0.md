@@ -165,7 +165,7 @@ SHA-256 membuktikan file cocok dengan registry, **bukan** bahwa pembuatnya bisa 
 
 1. Unduh, cek SHA-256, baca manifest.
 2. Tampilkan izin; pengguna menyetujui atau membatalkan.
-3. Pasang ke folder baru, lalu ganti versi aktif. Kalau gagal, versi lama tetap dipakai.
+3. Simpan ke database dalam satu transaksi. Kalau gagal, versi lama tetap dipakai.
 
 Status: *Install, Installing, Installed, Update available, Disabled, Error*.
 

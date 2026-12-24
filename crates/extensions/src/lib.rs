@@ -5,6 +5,7 @@
 //! address, [`Registry::parse`] reads the list found there, and [`Package::open`]
 //! checks a downloaded `.iwx` before any of it is stored or run. [`sandbox`] runs
 //! the script, and [`net`] is the only way out for both.
+//! [`store`] keeps repos and installed extensions in the library database.
 //!
 //! A matching SHA-256 proves the file is the one the registry names. It says
 //! nothing about whether its author can be trusted.
@@ -16,6 +17,8 @@ pub mod net;
 mod package;
 mod registry;
 pub mod sandbox;
+mod secret;
+pub mod store;
 #[cfg(test)]
 mod testing;
 
@@ -44,4 +47,16 @@ pub enum ExtensionError {
     WrongChecksum,
     #[error("The extension package has a problem: {0}.")]
     BadPackage(String),
+    #[error("Could not download it: {0}.")]
+    Download(String),
+    #[error("This extension is not available any more.")]
+    NotFound,
+    #[error(
+        "An extension with the same id is installed from another repo. Remove that one first."
+    )]
+    FromAnotherRepo,
+    #[error("That value does not fit this setting.")]
+    BadSetting,
+    #[error("Iwaks could not save the change: {0}.")]
+    Storage(String),
 }

@@ -172,7 +172,7 @@ fn a_v2_database_gains_the_new_tables_on_open() {
         lib.conn()
             .execute_batch(
                 "DROP TABLE settings; DROP TABLE cover_cache;
-                 DROP TABLE play_history; ALTER TABLE tracks DROP COLUMN added_at;",
+                 DROP TABLE extension_settings; DROP TABLE extensions; DROP TABLE repos; DROP TABLE play_history; ALTER TABLE tracks DROP COLUMN added_at;",
             )
             .expect("rewind tables");
         lib.conn()

@@ -1,6 +1,7 @@
-//! A tiny HTTP server on this computer, so no test touches the internet.
+//! Test helpers: packages, manifests, and a tiny HTTP server on this computer,
+//! so no test touches the internet.
 
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -8,6 +9,8 @@ use std::time::Duration;
 
 use serde_json::json;
 use url::Url;
+use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
 
 use crate::Manifest;
 
@@ -84,4 +87,13 @@ pub(crate) fn manifest(domains: &[&str], local_network: bool) -> Manifest {
         "domains": domains, "localNetwork": local_network
     });
     Manifest::parse(json.to_string().as_bytes()).unwrap()
+}
+
+pub(crate) fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in files {
+        zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
 }
