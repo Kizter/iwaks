@@ -74,7 +74,8 @@ fn fixture() -> Library {
         track("/m/xray.flac", "Xray", None, None, 600, 500),
     ];
     for t in rows {
-        lib.upsert_track(&t).expect("insert");
+        // One added date for all, as a scan would give them.
+        lib.upsert_track_at(&t, 1_000).expect("insert");
     }
     lib
 }
@@ -405,7 +406,8 @@ fn a_v3_database_gains_the_filter_indexes_and_keeps_its_rows() {
         let lib = Library::open(&path).expect("reopen");
         lib.conn()
             .execute_batch(
-                "DROP INDEX IF EXISTS idx_tracks_genre; DROP INDEX IF EXISTS idx_tracks_year;",
+                "DROP INDEX IF EXISTS idx_tracks_genre; DROP INDEX IF EXISTS idx_tracks_year;
+                 DROP TABLE play_history; ALTER TABLE tracks DROP COLUMN added_at;",
             )
             .expect("downgrade");
         lib.conn()
@@ -418,7 +420,7 @@ fn a_v3_database_gains_the_filter_indexes_and_keeps_its_rows() {
         .conn()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("user_version");
-    assert_eq!(version, 4, "migrated forward");
+    assert_eq!(version, 5, "migrated forward");
     for index in ["idx_tracks_genre", "idx_tracks_year"] {
         let found: String = lib
             .conn()

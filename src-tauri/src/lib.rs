@@ -16,6 +16,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub mod cover;
+pub mod history;
 pub mod persist;
 
 /// Shared application state. `Library` connections are opened per call,
@@ -1033,10 +1034,20 @@ pub fn run() {
                 let _ = iwaks_presence::register::register_protocol(&app_id, &exe);
             }
 
+            let plays = history::spawn_writer(db_path.clone());
+            let play_tracker = Mutex::new(history::PlayTracker::default());
+
             let player = match Player::start(
                 &startup_options(&db_path),
                 Box::new(move |s: &PlayerState| {
                     let _ = handle.emit("player-state", s.clone());
+                    let played = play_tracker
+                        .lock()
+                        .expect("play tracker")
+                        .on_state(s, std::time::Instant::now());
+                    if let Some(id) = played {
+                        let _ = plays.send(id);
+                    }
                     let url = cover_for_tick(
                         s,
                         sink_flag.load(Ordering::Relaxed),

@@ -8,7 +8,7 @@ use iwaks_core::scan::{classify_file, is_supported_audio, FileState};
 use iwaks_core::track::Track;
 use iwaks_tags::read::read_metadata;
 
-use crate::db::{Library, LibraryError};
+use crate::db::{now_secs, Library, LibraryError};
 
 /// Run `f` inside one write transaction committed at the end.
 ///
@@ -74,6 +74,7 @@ pub fn scan(
 
     // One transaction for the whole pass (see `with_scan_transaction`): a
     // commit per file is what took a 10k scan past the NFR A2 budget.
+    let added_at = now_secs();
     let mut report = with_scan_transaction(lib, |lib| {
         for path in &files {
             let stat = match std::fs::metadata(path) {
@@ -100,7 +101,7 @@ pub fn scan(
                     Ok(meta) => {
                         let track =
                             Track::from_metadata(&path.to_string_lossy(), &meta, size, modified);
-                        lib.upsert_track(&track)?;
+                        lib.upsert_track_at(&track, added_at)?;
                         match state {
                             FileState::New => report.added += 1,
                             _ => report.updated += 1,
@@ -155,6 +156,7 @@ pub fn scan_files(
     };
     on_progress(&report);
 
+    let added_at = now_secs();
     let report = with_scan_transaction(lib, |lib| {
         for path in paths {
             let stat = match std::fs::metadata(path) {
@@ -171,7 +173,7 @@ pub fn scan_files(
                 Ok(meta) => {
                     let track =
                         Track::from_metadata(&path.to_string_lossy(), &meta, size, modified);
-                    lib.upsert_track(&track)?;
+                    lib.upsert_track_at(&track, added_at)?;
                     report.added += 1;
                 }
                 Err(_) => report.errors += 1,

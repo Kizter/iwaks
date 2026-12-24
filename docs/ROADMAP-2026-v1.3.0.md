@@ -23,7 +23,7 @@ Everything ships together as v1.3.0.
       in `src/App.css`, keep the token names; extend `App.css.test.ts` with
       contrast checks. Update the window `backgroundColor` and the pre-paint
       script if they hold old colours.
-- [ ] **35** Schema v5, library part: `tracks.added_at` (backfilled from
+- [x] **35** Schema v5, library part: `tracks.added_at` (backfilled from
       `modified_at`) and play history. Copy the v4 file before migrating. Tests
       open v1–v4 databases and assert no rows are lost.
 - [ ] **36** Five-item navigation. Library becomes one page with five tabs that

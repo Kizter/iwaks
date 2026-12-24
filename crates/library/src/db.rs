@@ -1,9 +1,10 @@
 //! SQLite storage for the track library.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use iwaks_core::track::Track;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 /// Schema v1: denormalized tracks table + FTS5 external-content index.
@@ -104,6 +105,28 @@ CREATE INDEX IF NOT EXISTS idx_tracks_genre ON tracks(genre);
 CREATE INDEX IF NOT EXISTS idx_tracks_year  ON tracks(year);
 ";
 
+/// Schema v5: when a track joined the library, and the play history (issue #35).
+///
+/// Rows from before v5 have no such date, so they take the file's own, capped at
+/// now: a file dated in the future would sit on top of the list forever.
+const SCHEMA_V5: &str = "
+ALTER TABLE tracks ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0;
+UPDATE tracks SET added_at = min(modified_at, CAST(strftime('%s', 'now') AS INTEGER));
+
+CREATE TABLE play_history (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    track_id  INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    played_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_play_history_track ON play_history(track_id);
+";
+
+/// Every step in order: `SCHEMAS[n]` takes a database from v`n` to v`n + 1`.
+/// Released steps are frozen; a change to the schema is a new step.
+const SCHEMAS: [&str; 5] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5];
+const LATEST_SCHEMA: i32 = SCHEMAS.len() as i32;
+
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
     #[error("database error: {0}")]
@@ -116,8 +139,10 @@ pub enum LibraryError {
     NotFound(String),
     #[error("serialization error: {0}")]
     Serde(#[from] serde_json::Error),
-    #[error("unsupported schema version {0} (this build supports v4)")]
+    #[error("unsupported schema version {0} (this build supports v5)")]
     UnsupportedSchema(i32),
+    #[error("could not back up the library before updating it: {0}")]
+    Backup(String),
 }
 
 /// Optional narrowing applied to every track query (issue #20).
@@ -141,7 +166,8 @@ pub enum TrackSort {
     #[default]
     ArtistAlbum,
     Title,
-    /// Most recently modified file first.
+    /// Most recently added to the library first; files added together are
+    /// ordered by their own date.
     Added,
     Longest,
 }
@@ -151,7 +177,8 @@ const TRACK_COLUMNS: &str = "id, path, title, artist, album, album_artist, genre
      track_no, disc_no, duration_ms, sample_rate, bit_depth, bitrate, format, \
      file_size, modified_at";
 /// Same list for the FTS join, where the bare names would be ambiguous.
-const TRACK_COLUMNS_T: &str = "t.id, t.path, t.title, t.artist, t.album, t.album_artist, \
+pub(crate) const TRACK_COLUMNS_T: &str =
+    "t.id, t.path, t.title, t.artist, t.album, t.album_artist, \
      t.genre, t.year, t.track_no, t.disc_no, t.duration_ms, t.sample_rate, t.bit_depth, \
      t.bitrate, t.format, t.file_size, t.modified_at";
 /// The browse order, kept identical to the pre-v4 `all_tracks` query.
@@ -186,7 +213,12 @@ impl TrackSort {
                 }
             }
             Self::Title => format!("lower({})", col("title")),
-            Self::Added => format!("{} DESC, lower({})", col("modified_at"), col("title")),
+            Self::Added => format!(
+                "{} DESC, {} DESC, lower({})",
+                col("added_at"),
+                col("modified_at"),
+                col("title")
+            ),
             Self::Longest => format!("{} DESC, lower({})", col("duration_ms"), col("title")),
         }
     }
@@ -224,37 +256,11 @@ impl Library {
             let dir = Path::new(path).parent().unwrap_or(Path::new("."));
             std::fs::create_dir_all(dir)?;
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
 
-        let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        match version {
-            0 => {
-                conn.execute_batch(SCHEMA_V1)?;
-                conn.execute_batch(SCHEMA_V2)?;
-                conn.execute_batch(SCHEMA_V3)?;
-                conn.execute_batch(SCHEMA_V4)?;
-                conn.pragma_update(None, "user_version", 4)?;
-            }
-            1 => {
-                conn.execute_batch(SCHEMA_V2)?;
-                conn.execute_batch(SCHEMA_V3)?;
-                conn.execute_batch(SCHEMA_V4)?;
-                conn.pragma_update(None, "user_version", 4)?;
-            }
-            2 => {
-                conn.execute_batch(SCHEMA_V3)?;
-                conn.execute_batch(SCHEMA_V4)?;
-                conn.pragma_update(None, "user_version", 4)?;
-            }
-            3 => {
-                conn.execute_batch(SCHEMA_V4)?;
-                conn.pragma_update(None, "user_version", 4)?;
-            }
-            4 => {}
-            other => return Err(LibraryError::UnsupportedSchema(other)),
-        }
+        migrate(&mut conn, path)?;
         // Cascade playlist entries / playlist rows when a track or playlist
         // is deleted from the library (scan pruning, playlist removal).
         conn.pragma_update(None, "foreign_keys", true)?;
@@ -267,14 +273,22 @@ impl Library {
     /// a path that differs from the stored one only by case or separator
     /// updates the same row instead of inserting a duplicate.
     pub fn upsert_track(&mut self, t: &Track) -> Result<i64, LibraryError> {
+        self.upsert_track_at(t, now_secs())
+    }
+
+    /// [`Self::upsert_track`] with an explicit "added" time (unix seconds). A
+    /// scan passes one time for the whole pass, so its files count as added
+    /// together. A track that is already stored keeps its original time.
+    pub fn upsert_track_at(&mut self, t: &Track, added_at: i64) -> Result<i64, LibraryError> {
         self.rekey_normalized_path(&t.path)?;
         self.conn
             .prepare(
                 "INSERT INTO tracks
                     (path, title, artist, album, album_artist, genre, year, track_no,
                      disc_no, duration_ms, sample_rate, bit_depth, bitrate, format,
-                     file_size, modified_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                     file_size, modified_at, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                         ?17)
                  ON CONFLICT(path) DO UPDATE SET
                      title = excluded.title, artist = excluded.artist,
                      album = excluded.album, album_artist = excluded.album_artist,
@@ -303,7 +317,8 @@ impl Library {
                     t.bitrate,
                     t.format,
                     t.file_size,
-                    t.modified_at
+                    t.modified_at,
+                    added_at
                 ],
                 |r| r.get(0),
             )
@@ -468,6 +483,75 @@ impl Library {
     }
 }
 
+pub(crate) fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn schema_version(conn: &Connection) -> rusqlite::Result<i32> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+/// Bring the database up to [`LATEST_SCHEMA`], all steps or none.
+///
+/// An existing file is backed up first, because an older Iwaks refuses a newer
+/// schema and the backup is then the only way back.
+fn migrate(conn: &mut Connection, path: &str) -> Result<(), LibraryError> {
+    let version = schema_version(conn)?;
+    if version == LATEST_SCHEMA {
+        return Ok(());
+    }
+    if !(0..LATEST_SCHEMA).contains(&version) {
+        return Err(LibraryError::UnsupportedSchema(version));
+    }
+    if version > 0 && path != ":memory:" {
+        back_up(conn, path, version)?;
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Read again under the write lock: another connection may have got here first.
+    let version = schema_version(&tx)?;
+    for step in SCHEMAS.iter().skip(version as usize) {
+        tx.execute_batch(step)?;
+    }
+    tx.pragma_update(None, "user_version", LATEST_SCHEMA.max(version))?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Copy the library to `<path>.v<version>.bak` next to it.
+///
+/// `VACUUM INTO` rather than a file copy: recent writes may still be in the
+/// `-wal` file. The copy is finished under a temporary name, so an interrupted
+/// one never replaces a good backup.
+fn back_up(conn: &Connection, path: &str, version: i32) -> Result<(), LibraryError> {
+    let failed = |e: &dyn std::fmt::Display| LibraryError::Backup(e.to_string());
+    let target = format!("{path}.v{version}.bak");
+    // Unique per attempt: several threads can open the library at once.
+    static ATTEMPT: AtomicU32 = AtomicU32::new(0);
+    let partial = format!(
+        "{target}.{}-{}.tmp",
+        std::process::id(),
+        ATTEMPT.fetch_add(1, Ordering::Relaxed)
+    );
+    let _ = std::fs::remove_file(&partial);
+    let copied = conn
+        .execute("VACUUM INTO ?1", [&partial])
+        .and_then(|_| schema_version(&Connection::open(&partial)?));
+    match copied {
+        Ok(v) if v == version => std::fs::rename(&partial, &target).map_err(|e| failed(&e)),
+        // Another connection migrated in the meantime and made its own backup.
+        Ok(_) => {
+            let _ = std::fs::remove_file(&partial);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&partial);
+            Err(failed(&e))
+        }
+    }
+}
+
 pub(crate) fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     Ok(Track {
         id: row.get(0)?,
@@ -488,4 +572,187 @@ pub(crate) fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         file_size: row.get(15)?,
         modified_at: row.get(16)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct TempDb(PathBuf);
+    impl TempDb {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("iwaks-migrate-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDb(dir)
+        }
+        fn path(&self) -> String {
+            self.0.join("iwaks.db").to_string_lossy().to_string()
+        }
+        fn files(&self) -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&self.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A database exactly as the build that shipped `version` left it, with two
+    /// tracks. The connection is returned open, so its writes are still in the
+    /// `-wal` file.
+    fn old_database(path: &str, version: usize) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        for step in &SCHEMAS[..version] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO tracks (path, title, artist, format, modified_at) VALUES
+                ('/m/a.flac', 'Alpha', 'Ann', 'flac', 100),
+                ('/m/b.flac', 'Bravo', 'Bob', 'flac', 99999999999);",
+        )
+        .unwrap();
+        if version >= 2 {
+            conn.execute_batch(
+                "INSERT INTO playlists (name) VALUES ('Mix');
+                 INSERT INTO playlist_tracks VALUES (1, 2, 0);",
+            )
+            .unwrap();
+        }
+        if version >= 3 {
+            conn.execute_batch("INSERT INTO settings VALUES ('ui.theme', 'dark');")
+                .unwrap();
+        }
+        conn.pragma_update(None, "user_version", version as i32)
+            .unwrap();
+        conn
+    }
+
+    #[test]
+    fn every_older_database_opens_with_its_data() {
+        for version in 1..=4 {
+            let tmp = TempDb::new(&format!("v{version}"));
+            drop(old_database(&tmp.path(), version));
+
+            let lib = Library::open(&tmp.path()).unwrap();
+            assert_eq!(schema_version(lib.conn()).unwrap(), LATEST_SCHEMA);
+            assert_eq!(lib.track_count().unwrap(), 2, "v{version} tracks");
+            assert_eq!(lib.search("bravo").unwrap().len(), 1, "v{version} search");
+            if version >= 2 {
+                let mix = lib.get_playlist_tracks(1).unwrap().unwrap();
+                assert_eq!(mix[0].title, "Bravo", "v{version} playlist");
+            }
+            if version >= 3 {
+                assert_eq!(lib.setting("ui.theme").unwrap().as_deref(), Some("dark"));
+            }
+            assert!(lib.recently_played(10).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn older_tracks_take_the_file_date_but_never_a_future_one() {
+        let tmp = TempDb::new("backfill");
+        drop(old_database(&tmp.path(), 4));
+        let lib = Library::open(&tmp.path()).unwrap();
+        let added = |title: &str| -> i64 {
+            lib.conn()
+                .query_row(
+                    "SELECT added_at FROM tracks WHERE title = ?1",
+                    [title],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(added("Alpha"), 100);
+        assert!((1..=now_secs()).contains(&added("Bravo")));
+    }
+
+    #[test]
+    fn the_backup_is_a_complete_v4_database() {
+        let tmp = TempDb::new("backup");
+        let still_open = old_database(&tmp.path(), 4);
+        Library::open(&tmp.path()).unwrap();
+        drop(still_open);
+
+        assert_eq!(tmp.files(), ["iwaks.db", "iwaks.db.v4.bak"]);
+        let backup = Connection::open(format!("{}.v4.bak", tmp.path())).unwrap();
+        assert_eq!(schema_version(&backup).unwrap(), 4, "0.3.0 accepts it");
+        let tracks: i64 = backup
+            .query_row("SELECT count(*) FROM tracks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tracks, 2, "including writes that were still in the WAL");
+        let found: i64 = backup
+            .query_row(
+                "SELECT count(*) FROM tracks_fts WHERE tracks_fts MATCH 'alpha'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, 1, "search index intact");
+    }
+
+    #[test]
+    fn a_new_library_needs_no_backup() {
+        let tmp = TempDb::new("fresh");
+        drop(Library::open(&tmp.path()).unwrap());
+        drop(Library::open(&tmp.path()).unwrap());
+        assert_eq!(tmp.files(), ["iwaks.db"]);
+    }
+
+    #[test]
+    fn without_a_backup_the_library_is_left_alone() {
+        let tmp = TempDb::new("no-backup");
+        drop(old_database(&tmp.path(), 4));
+        // A folder in the way makes the final rename fail.
+        std::fs::create_dir(format!("{}.v4.bak", tmp.path())).unwrap();
+
+        let err = Library::open(&tmp.path()).unwrap_err();
+        assert!(matches!(err, LibraryError::Backup(_)), "{err}");
+        let conn = Connection::open(tmp.path()).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 4, "not migrated");
+    }
+
+    #[test]
+    fn a_failed_step_leaves_the_old_version_untouched() {
+        let tmp = TempDb::new("rollback");
+        let conn = old_database(&tmp.path(), 4);
+        // Makes v5 fail after it has already added its column.
+        conn.execute_batch("CREATE TABLE play_history (x);")
+            .unwrap();
+        drop(conn);
+
+        assert!(Library::open(&tmp.path()).is_err());
+        let conn = Connection::open(tmp.path()).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 4);
+        assert!(
+            conn.prepare("SELECT added_at FROM tracks").is_err(),
+            "the half-applied column is gone"
+        );
+    }
+
+    #[test]
+    fn connections_racing_to_migrate_all_succeed() {
+        let tmp = TempDb::new("race");
+        drop(old_database(&tmp.path(), 4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let path = tmp.path();
+                std::thread::spawn(move || Library::open(&path).unwrap().track_count().unwrap())
+            })
+            .collect();
+        for t in threads {
+            assert_eq!(t.join().unwrap(), 2);
+        }
+        let backup = Connection::open(format!("{}.v4.bak", tmp.path())).unwrap();
+        assert_eq!(schema_version(&backup).unwrap(), 4);
+    }
 }
