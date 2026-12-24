@@ -40,7 +40,7 @@ and the user has approved the dev build.
 
 ## M2 — Repos and extensions
 
-- [ ] **41** Enable a Content Security Policy. Check covers, fonts, IPC and the
+- [x] **41** Enable a Content Security Policy. Check covers, fonts, IPC and the
       mini window in a release build, not only in dev.
 - [ ] **42** `crates/extensions`: registry parsing, URL normalisation, `.iwx`
       validation and SHA-256. Rejects foreign registry formats and unsafe ZIP

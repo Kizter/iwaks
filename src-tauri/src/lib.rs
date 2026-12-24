@@ -837,7 +837,9 @@ fn sync_mini(app: &AppHandle) {
 }
 
 /// Manual toggle from the player bar (independent of the minimized state).
-#[tauri::command]
+/// `async` keeps it off the main thread: creating a window from a synchronous
+/// command deadlocks on Windows and freezes the whole app.
+#[tauri::command(async)]
 fn toggle_mini_player(app: AppHandle) -> Result<(), String> {
     if let Some(mini) = app.get_webview_window(MINI_LABEL) {
         let _ = mini.close();

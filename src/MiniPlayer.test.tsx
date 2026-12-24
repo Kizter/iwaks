@@ -56,6 +56,7 @@ describe("mini player (issue #39)", () => {
     render(<MiniPlayer />);
     expect(await screen.findByText("Nothing playing")).toBeInTheDocument();
     expect(screen.getByText("Iwaks")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Play" })).toBeInTheDocument();
     expect(screen.getByRole("slider", { name: "Seek" })).toBeDisabled();
   });
 

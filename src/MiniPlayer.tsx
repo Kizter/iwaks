@@ -62,7 +62,7 @@ export function MiniPlayer() {
   }, []);
 
   const cur = state?.current ?? null;
-  const playing = state ? !state.paused && !state.stopped : false;
+  const playing = state?.current ? !state.paused && !state.stopped : false;
   const shuffle = state?.shuffle ?? false;
 
   const openPicker = async () => {
