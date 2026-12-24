@@ -2,6 +2,7 @@
 
 > Music player desktop Windows untuk audio hi-res & lossless offline, ala Poweramp Android.
 > Stack: **Tauri v2 + Rust + libmpv → WASAPI + SQLite + React/TS/Tailwind**.
+> Berikutnya: **v1.3.0** (UI baru, repo + extension, search + download) — lihat `docs/design-v1.3.0.md`. Dokumen ini tetap menjelaskan versi yang sudah dirilis.
 
 ---
 
