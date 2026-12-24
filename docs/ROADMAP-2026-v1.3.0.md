@@ -19,7 +19,7 @@ Everything ships together as v1.3.0.
 
 ## M1 — New UI
 
-- [ ] **34** Palette, type and radius tokens for both themes. Replace the values
+- [x] **34** Palette, type and radius tokens for both themes. Replace the values
       in `src/App.css`, keep the token names; extend `App.css.test.ts` with
       contrast checks. Update the window `backgroundColor` and the pre-paint
       script if they hold old colours.

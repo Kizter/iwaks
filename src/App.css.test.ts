@@ -144,3 +144,81 @@ describe("dark mode palette (issue #25)", () => {
     );
   });
 });
+
+/** The custom properties one theme's palette block declares. */
+function palette(theme: "light" | "dark"): Record<string, string> {
+  const block = rules().find((r) => r.selectors.includes(`:root[data-theme="${theme}"]`));
+  if (!block) throw new Error(`no palette block for ${theme}`);
+  return Object.fromEntries(
+    [...block.body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]),
+  );
+}
+
+/** WCAG relative luminance of a `#rrggbb` colour. */
+function luminance(hex: string): number {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) throw new Error(`not a #rrggbb colour: ${hex}`);
+  const [r, g, b] = [1, 3, 5].map((at) => {
+    const channel = parseInt(hex.slice(at, at + 2), 16) / 255;
+    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a: string, b: string): number {
+  const [dark, light] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+describe("v1.3.0 palette (issue #34)", () => {
+  const TEXT = ["--text", "--text-dim", "--ink", "--ink-soft", "--ink-strong", "--danger"];
+  const BACKGROUNDS = ["--bg", "--surface", "--sidebar", "--mint", "--ice"];
+
+  for (const theme of ["light", "dark"] as const) {
+    it(`keeps every text colour readable on every background (${theme})`, () => {
+      const colours = palette(theme);
+      const failures = TEXT.flatMap((text) =>
+        BACKGROUNDS.map((bg) => ({ text, bg, ratio: contrast(colours[text], colours[bg]) })),
+      ).filter(({ ratio }) => ratio < 4.5);
+      expect(failures).toEqual([]);
+    });
+
+    it(`keeps button labels readable on the accent (${theme})`, () => {
+      const colours = palette(theme);
+      expect(contrast(colours["--on-ink"], colours["--ink"])).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(colours["--on-ink"], colours["--ink-hover"])).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+
+  it("uses the kami paper and ink", () => {
+    expect(palette("light")["--bg"]).toBe("#f5f4ed");
+    expect(palette("light")["--ink"]).toBe("#1b365d");
+  });
+
+  it("opens the window on the same paper the page paints", () => {
+    const config = JSON.parse(
+      readFileSync(join(process.cwd(), "src-tauri", "tauri.conf.json"), "utf8"),
+    );
+    expect(config.app.windows[0].backgroundColor).toBe(palette("light")["--bg"]);
+  });
+
+  it("sets titles in the display family and dense lists in the UI family", () => {
+    for (const title of [".toolbar-title h1", ".now-title", ".group-name", ".pb-title"]) {
+      expect(declares(title, "font-family"), title).toBe("var(--family-display)");
+    }
+    expect(() => declares(".track-title", "font-family")).toThrow();
+  });
+
+  it("lets form controls inherit the page font, which browsers do not do", () => {
+    for (const control of ["button", "input", "select"]) {
+      expect(declares(control, "font-family"), control).toBe("inherit");
+    }
+  });
+
+  it("casts shadows from the shadow colour, not the accent, which glows on dark", () => {
+    expect(css.match(/box-shadow:\s*0 \d+px \d+px var\(--ink[^)]*\)/g) ?? []).toEqual([]);
+  });
+
+  it("gives Japanese titles a serif of their own, since Georgia has no kana", () => {
+    expect(token("--family-display")).toContain("Yu Mincho");
+  });
+});

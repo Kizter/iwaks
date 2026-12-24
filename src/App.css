@@ -11,12 +11,12 @@
   --font-3xl: 1.6rem;
 
   /* Radius scale (issue #11). */
-  --radius-xs: 6px;
+  --radius-xs: 4px;
   --radius-sm: 8px;
-  --radius-md: 10px;
+  --radius-md: 8px;
   --radius-lg: 12px;
-  --radius-xl: 14px;
-  --radius-2xl: 26px;
+  --radius-xl: 16px;
+  --radius-2xl: 16px;
   --radius-pill: 999px;
   --radius-circle: 50%;
 
@@ -27,7 +27,13 @@
   --track-cols: 44px 1fr 128px;
   --queue-cols: 28px 44px 1fr 240px;
 
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
+  /* Families (issue #34). Titles are serif; anything scanned in bulk is not.
+     Charter is not on Windows, so Georgia is what most people see. Neither has
+     kana or kanji, hence Yu Mincho. */
+  --family-display: Charter, Georgia, "Yu Mincho", serif;
+  --family-ui: "Inter Variable", "Segoe UI", "Yu Gothic UI", sans-serif;
+
+  font-family: var(--family-ui);
   font-size: 16px;
   line-height: 1.5;
 
@@ -43,36 +49,37 @@
 /* ---- Palette ----
    One block per theme; `data-theme` on <html> selects it (see src/theme.ts and
    the pre-paint script in index.html). No literal colours outside these blocks:
-   the rules use only var(). */
+   the rules use only var().
+
+   Warm paper and ink blue, from the kami component kit (issue #34). The kit is
+   light-only; the dark block is Iwaks' own. `App.css.test.ts` holds every text
+   colour to 4.5:1 on every background, in both themes. */
 
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* Iwaks — Warm Pastel-Muted (Desaturated) palette plus a monochrome touch:
-     warm parchment + dusty rosewood (nostalgic & bittersweet). */
-  --bg: #f3ede4; /* warm greige parchment */
-  --surface: #faf5ed; /* warm paper (cards, popovers, inputs) */
-  --sidebar: #ece5d9; /* deeper warm panel */
-  --ink: #8f5a66; /* dusty rosewood — primary accent (5.48:1 on white, 4.71:1 on bg) */
-  --ink-hover: #7a4955; /* button hover (7.12:1) */
-  --ink-soft: #7f5865; /* secondary icon (5.18:1 on bg, 4.81:1 on panel, 4.95:1 on mint) */
-  --ink-strong: #6e3f4b; /* active pill text/icon */
-  --mint: #f1e7e0; /* soft hover / cover fallback */
-  --ice: #e6d9d3; /* active pill / is-playing / field */
-  --text: #3d352e; /* warm charcoal (most headings) */
-  /* >= 4.5:1 on --bg (5.01:1) and on hover --mint (4.57:1) */
-  --text-dim: #6f6355;
-  --line: #ddd4c6;
-  --danger: #9a3e35;
+  --bg: #f5f4ed; /* paper */
+  --surface: #faf9f5; /* cards, popovers, inputs */
+  --sidebar: #eeece2; /* one step deeper than the page */
+  --ink: #1b365d; /* the only accent: primary action, active item, progress */
+  --ink-hover: #142a48;
+  --ink-soft: #2d5a8a; /* secondary icon */
+  --ink-strong: #142a48; /* active pill text/icon */
+  --mint: #e8e6dc; /* hover / cover fallback */
+  --ice: #e4ecf5; /* active pill / field */
+  --text: #141413;
+  --text-dim: #504e49;
+  --line: #dcd9cc; /* a step darker than the kit's, so slider tracks show */
+  --danger: #8a3a30;
   --danger-a09: color-mix(in srgb, var(--danger) 9%, transparent);
-  /* text on the accent background (primary button, DSD format badge, play) */
-  --on-ink: #ffffff;
+  /* text on the accent background (primary button, format badge, play) */
+  --on-ink: #faf9f5;
   /* playlist artwork placeholder */
-  --art-grad-from: rgba(138, 85, 98, 0.2);
-  --art-grad-to: rgba(196, 148, 108, 0.2);
+  --art-grad-from: rgba(27, 54, 93, 0.18);
+  --art-grad-to: rgba(45, 90, 138, 0.08);
 
-  /* accent alpha ramp — replaces every hardcoded blue rgba */
+  /* accent alpha ramp: resolves against whichever --ink is active */
   --ink-a07: color-mix(in srgb, var(--ink) 7%, transparent);
   --ink-a09: color-mix(in srgb, var(--ink) 9%, transparent);
   --ink-a10: color-mix(in srgb, var(--ink) 10%, transparent);
@@ -84,54 +91,57 @@
   --ink-a35: color-mix(in srgb, var(--ink) 35%, transparent);
   --ink-a45: color-mix(in srgb, var(--ink) 45%, transparent);
 
-  /* warm elevation — replaces the navy blue rgba */
-  --shadow-top: rgba(66, 55, 48, 0.05);
-  --shadow-float: rgba(58, 46, 40, 0.22);
-  --scrim: rgba(58, 46, 40, 0.35);
+  --shadow-top: rgba(20, 20, 19, 0.05);
+  --shadow-float: rgba(20, 20, 19, 0.2);
+  --scrim: rgba(20, 20, 19, 0.35);
   --text-a40: color-mix(in srgb, var(--text) 40%, transparent);
 
-  /* skeleton shimmer — warm greige */
-  --skeleton: #e9dfd3;
+  --skeleton: #e8e6dc;
   --sk-base: var(--skeleton);
-  --sk-shine: #f5eee5;
+  --sk-shine: #f5f4ed;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* The same rosewood, inverted: warm dark earth, the accent becomes a
-     lighter rosewood. Every ratio below is measured against the dark
-     background (see docs/issues/25-dark-mode.md). */
-  --bg: #1c1815; /* warm near-black (--text 14.02:1) */
-  --surface: #241f1b; /* card/popover/input */
-  --sidebar: #14110f; /* panel darker than --bg */
-  --ink: #e3aeb9; /* primary accent (9.25:1 on bg) */
-  --ink-hover: #f0cad2; /* button hover */
-  --ink-soft: #cfa3ac; /* secondary icon */
-  --ink-strong: #f0d3d8; /* active pill text/icon (10.14:1 on --ice) */
-  --mint: #2a2320; /* soft hover / cover fallback */
-  --ice: #322926; /* active pill / is-playing / field */
-  --text: #ece4dc; /* primary text (14.02:1 on bg) */
-  --text-dim: #b0a294; /* secondary text (7.09:1 on bg) */
-  --line: #3a322d;
-  --danger: #ef8b80; /* (5.98:1 on the --danger wash) */
+  --bg: #141413;
+  --surface: #1e1e1c;
+  --sidebar: #0f0f0e; /* darker than --bg */
+  --ink: #9fbbe0; /* the same ink, light enough to read on black */
+  --ink-hover: #b9cfea;
+  --ink-soft: #8fadd4;
+  --ink-strong: #c3d6ef;
+  --mint: #282826;
+  --ice: #24303f;
+  --text: #f0eee6;
+  --text-dim: #b0aea5;
+  --line: #3a3934;
+  --danger: #e59a8f;
   --danger-a09: color-mix(in srgb, var(--danger) 12%, transparent);
-  /* the dark accent becomes light → text on it must be dark */
-  --on-ink: #1c1815;
-  --art-grad-from: rgba(196, 120, 138, 0.22);
-  --art-grad-to: rgba(214, 160, 110, 0.22);
+  /* the dark accent is light, so text on it must be dark */
+  --on-ink: #141413;
+  --art-grad-from: rgba(159, 187, 224, 0.22);
+  --art-grad-to: rgba(159, 187, 224, 0.08);
 
   --shadow-top: rgba(0, 0, 0, 0.35);
   --shadow-float: rgba(0, 0, 0, 0.55);
   --scrim: rgba(0, 0, 0, 0.62);
 
-  --skeleton: #262019;
+  --skeleton: #232321;
   --sk-base: var(--skeleton);
-  --sk-shine: #342b24;
+  --sk-shine: #32312d;
 }
 
 * {
   box-sizing: border-box;
+}
+
+/* Form controls do not inherit the page font on their own. */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
 }
 
 body {
@@ -202,12 +212,13 @@ body {
   width: 38px;
   height: 38px;
   border-radius: var(--radius-md);
-  box-shadow: 0 6px 16px var(--ink-a20);
+  box-shadow: 0 6px 16px var(--shadow-float);
 }
 
 .brand-name {
+  font-family: var(--family-display);
+  font-weight: 500;
   font-size: var(--font-xl);
-  font-weight: 700;
   letter-spacing: 0.01em;
   color: var(--ink-strong);
 }
@@ -332,6 +343,8 @@ body {
 }
 
 .toolbar-title h1 {
+  font-family: var(--family-display);
+  font-weight: 500;
   margin: 0;
   font-size: var(--font-3xl);
   letter-spacing: -0.02em;
@@ -715,7 +728,7 @@ kbd {
 }
 .group-card:hover {
   border-color: var(--ink-a45);
-  box-shadow: 0 8px 20px var(--ink-a12);
+  box-shadow: 0 8px 20px var(--shadow-float);
 }
 .group-card:hover,
 .group-card:focus-visible {
@@ -728,8 +741,9 @@ kbd {
 }
 
 .group-name {
+  font-family: var(--family-display);
+  font-weight: 500;
   font-size: var(--font-lg);
-  font-weight: 600;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -780,7 +794,7 @@ kbd {
 }
 
 .track-row.is-playing {
-  background: var(--ink-a10);
+  background: var(--ice);
 }
 
 .track-row.is-playing .track-title {
@@ -920,7 +934,7 @@ kbd {
   width: 120px;
   height: 120px;
   border-radius: var(--radius-2xl);
-  box-shadow: 0 12px 28px var(--ink-a16);
+  box-shadow: 0 12px 28px var(--shadow-float);
 }
 .empty-mark-icon {
   color: var(--ink-soft);
@@ -931,6 +945,8 @@ kbd {
 }
 
 .empty h2 {
+  font-family: var(--family-display);
+  font-weight: 500;
   margin: 22px 0 6px;
   font-size: var(--font-2xl);
   letter-spacing: -0.01em;
@@ -956,6 +972,8 @@ kbd {
 }
 
 .error-state h2 {
+  font-family: var(--family-display);
+  font-weight: 500;
   margin: 0;
   font-size: var(--font-2xl);
   color: var(--danger);
@@ -1007,8 +1025,9 @@ kbd {
 }
 
 .pb-title {
+  font-family: var(--family-display);
+  font-weight: 500;
   font-size: var(--font-lg);
-  font-weight: 600;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -1113,7 +1132,7 @@ kbd {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: 0 8px 24px var(--ink-a18);
+  box-shadow: 0 8px 24px var(--shadow-float);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1198,7 +1217,7 @@ kbd {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: 0 8px 24px var(--ink-a18);
+  box-shadow: 0 8px 24px var(--shadow-float);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1363,7 +1382,7 @@ input[type="range"].eq-slider::-webkit-slider-thumb {
   border-radius: var(--radius-circle);
   background: var(--ink);
   border: 2px solid var(--surface);
-  box-shadow: 0 1px 3px var(--ink-a35);
+  box-shadow: 0 1px 3px var(--shadow-float);
 }
 
 input[type="range"].eq-slider::-moz-range-thumb {
@@ -1417,7 +1436,7 @@ input[type="range"].eq-slider::-moz-range-thumb {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: 0 8px 24px var(--ink-a18);
+  box-shadow: 0 8px 24px var(--shadow-float);
   display: flex;
   flex-direction: column;
   animation: pop-in 140ms cubic-bezier(0.23, 1, 0.32, 1);
@@ -1500,6 +1519,14 @@ input[type="range"].eq-slider::-moz-range-thumb {
   flex: none;
 }
 
+.now-head .back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  padding: 0 12px 0 8px;
+}
+
 .now-grid {
   flex: 1 1 auto;
   min-height: 0;
@@ -1525,7 +1552,7 @@ input[type="range"].eq-slider::-moz-range-thumb {
   border-radius: var(--radius-2xl);
   overflow: hidden;
   background: var(--mint);
-  box-shadow: 0 14px 34px var(--ink-a18);
+  box-shadow: 0 14px 34px var(--shadow-float);
   display: grid;
   place-items: center;
 }
@@ -1547,9 +1574,10 @@ input[type="range"].eq-slider::-moz-range-thumb {
 }
 
 .now-title {
+  font-family: var(--family-display);
+  font-weight: 500;
   margin: 0;
   font-size: var(--font-2xl);
-  font-weight: 700;
   line-height: 1.2;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -1863,7 +1891,7 @@ input[type="range"].eq-slider::-moz-range-thumb {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: 0 8px 24px var(--ink-a18);
+  box-shadow: 0 8px 24px var(--shadow-float);
   color: var(--text);
   transform-origin: center;
   animation: panel-in 160ms cubic-bezier(0.23, 1, 0.32, 1);
@@ -2011,7 +2039,7 @@ input[type="range"]::-webkit-slider-thumb {
   border-radius: var(--radius-circle);
   background: var(--ink);
   border: 2px solid var(--surface);
-  box-shadow: 0 1px 3px var(--ink-a35);
+  box-shadow: 0 1px 3px var(--shadow-float);
 }
 
 input[type="range"]::-moz-range-thumb {
@@ -2615,35 +2643,20 @@ input[type="range"]:disabled {
   transform: translateX(20px);
 }
 
-/* ---------- thin warm scrollbars ---------- */
+/* ---------- thin scrollbars, everywhere ---------- */
 
-.list-wrap::-webkit-scrollbar,
-.track-scroll::-webkit-scrollbar,
-.mp-panel-list::-webkit-scrollbar,
-.lyr-list::-webkit-scrollbar,
-.picker-list::-webkit-scrollbar {
+::-webkit-scrollbar {
   width: 8px;
+  height: 8px;
 }
-.list-wrap::-webkit-scrollbar-track,
-.track-scroll::-webkit-scrollbar-track,
-.mp-panel-list::-webkit-scrollbar-track,
-.lyr-list::-webkit-scrollbar-track,
-.picker-list::-webkit-scrollbar-track {
+::-webkit-scrollbar-track {
   background: transparent;
 }
-.list-wrap::-webkit-scrollbar-thumb,
-.track-scroll::-webkit-scrollbar-thumb,
-.mp-panel-list::-webkit-scrollbar-thumb,
-.lyr-list::-webkit-scrollbar-thumb,
-.picker-list::-webkit-scrollbar-thumb {
+::-webkit-scrollbar-thumb {
   background: var(--line);
   border-radius: var(--radius-pill);
 }
-.list-wrap::-webkit-scrollbar-thumb:hover,
-.track-scroll::-webkit-scrollbar-thumb:hover,
-.mp-panel-list::-webkit-scrollbar-thumb:hover,
-.lyr-list::-webkit-scrollbar-thumb:hover,
-.picker-list::-webkit-scrollbar-thumb:hover {
+::-webkit-scrollbar-thumb:hover {
   background: var(--ink-a35);
 }
 
