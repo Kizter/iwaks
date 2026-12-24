@@ -1880,7 +1880,9 @@ input[type="range"].eq-preamp-slider {
   inset: 0;
   display: flex;
   flex-direction: column;
-  padding: 12px 12px 10px;
+  justify-content: space-between;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--line); /* the window has no frame of its own */
   background: var(--surface);
   color: var(--text);
   overflow: hidden;
@@ -1925,15 +1927,14 @@ input[type="range"].eq-preamp-slider {
   gap: 1px;
 }
 .mp-title {
-  font-size: var(--font-md);
-  font-weight: 600;
+  font-family: var(--family-display);
+  font-weight: 400;
+  font-size: var(--font-lg);
+  line-height: 1.45;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text);
-}
-.mini-player[data-playing="true"] .mp-title {
-  color: var(--ink-strong);
 }
 .mp-sub {
   font-size: var(--font-xs);
@@ -1967,12 +1968,21 @@ input[type="range"].eq-preamp-slider {
   transform: scale(0.95);
 }
 
-.mp-controls {
-  margin-top: 10px;
+.mp-time {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
+  gap: 8px;
+  font-size: var(--font-xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+/* Shuffle and the picker at the edges, transport in the middle. */
+.mp-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .mp-btn {
@@ -2014,47 +2024,6 @@ input[type="range"].eq-preamp-slider {
 }
 .mp-play:hover:not(:disabled) {
   background: var(--ink-hover);
-}
-
-.mp-picker {
-  margin-left: 2px;
-}
-.mp-source {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: auto;
-  height: 30px;
-  max-width: 128px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: var(--surface);
-  color: var(--text);
-  transition:
-    background-color 120ms ease-out,
-    border-color 120ms ease-out,
-    color 120ms ease-out,
-    transform 80ms ease-out;
-}
-.mp-source:hover:not(:disabled) {
-  background: var(--mint);
-  border-color: var(--ink-soft);
-  color: var(--ink);
-}
-.mp-source:active:not(:disabled) {
-  transform: scale(0.95);
-}
-.mp-source:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-.mp-source-name {
-  font-size: var(--font-xs);
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Playlist/queue picker — an OVERLAY card that covers the mini window while
@@ -2241,7 +2210,6 @@ input[type="range"]:disabled {
   .icon-btn.play-main:active:not(:disabled),
   .mp-btn:active:not(:disabled),
   .mp-close:active,
-  .mp-source:active:not(:disabled),
   .mp-panel-close:active {
     transform: none;
   }
@@ -2798,7 +2766,6 @@ input[type="range"]:disabled {
   .icon-btn.play-main:active:not(:disabled),
   .mp-btn:active:not(:disabled),
   .mp-close:active,
-  .mp-source:active:not(:disabled),
   .mp-panel-close:active,
   .row-btn:active,
   .btn-primary:active:not(:disabled) {

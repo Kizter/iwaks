@@ -1,7 +1,7 @@
 // Layout for the always-on-top mini player window (`#mini` in the URL).
 // Player state arrives through the same app-wide `player-state` events, so
-// the mini window mirrors the main player: play/pause, prev/next, shuffle,
-// plus a playlist/queue picker. The whole surface is a drag region — grab
+// the mini window mirrors the main player: seek, play/pause, prev/next,
+// shuffle, plus a playlist/queue picker. The whole surface is a drag region — grab
 // anywhere to move the frameless window. The picker is an OVERLAY inside the
 // fixed-size window (the window never resizes; the list scrolls within it).
 
@@ -31,13 +31,14 @@ import {
 } from "./api";
 import type { Playlist, PlayerState, Track } from "./types";
 import { Cover, NoteIcon } from "./Cover";
+import { SeekBar } from "./SeekBar";
 
 export function MiniPlayer() {
   const [state, setState] = useState<PlayerState | null>(null);
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  // Label of the last source chosen here (playlist name or "Queue").
-  const [source, setSource] = useState("Playlist");
+  // The last source chosen here (playlist name or "Queue"), marked in the list.
+  const [source, setSource] = useState<string | null>(null);
   const unlistenRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -116,7 +117,7 @@ export function MiniPlayer() {
       <div className="mp-head">
         <span className="mp-art">{cur ? <Cover track={cur} /> : <NoteIcon />}</span>
         <span className="mp-meta">
-          <span className="mp-title">{playing && cur ? cur.title : "Iwaks"}</span>
+          <span className="mp-title">{cur ? cur.title : "Iwaks"}</span>
           <span className="mp-sub">
             {cur ? (cur.artist ?? "Unknown artist") : "Nothing playing"}
           </span>
@@ -131,6 +132,8 @@ export function MiniPlayer() {
           <X size={14} aria-hidden="true" />
         </button>
       </div>
+
+      <SeekBar state={state} className="mp-time" />
 
       <div className="mp-controls">
         <button
@@ -179,24 +182,18 @@ export function MiniPlayer() {
           <SkipForward size={16} aria-hidden="true" />
         </button>
 
-        <div className="mp-picker">
-          <button
-            type="button"
-            className="mp-btn mp-source"
-            onClick={() => void openPicker()}
-            disabled={!state}
-            aria-haspopup="listbox"
-            aria-expanded={pickerOpen}
-            title="Change what's playing"
-          >
-            {source === "Queue" ? (
-              <QueueIcon size={15} aria-hidden="true" />
-            ) : (
-              <ListBullets size={15} aria-hidden="true" />
-            )}
-            <span className="mp-source-name">{source}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          className="mp-btn"
+          onClick={() => void openPicker()}
+          disabled={!state}
+          aria-haspopup="listbox"
+          aria-expanded={pickerOpen}
+          aria-label="Choose what to play"
+          title="Choose what to play"
+        >
+          <ListBullets size={16} aria-hidden="true" />
+        </button>
       </div>
 
       {pickerOpen && (

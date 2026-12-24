@@ -3,12 +3,11 @@ import { Cover } from "./Cover";
 import { LyricsPanel } from "./LyricsPanel";
 import { Panel } from "./Panel";
 import { QueuePanel } from "./QueuePanel";
+import { SeekBar } from "./SeekBar";
 import { SoundPanel, soundSummary } from "./SoundPanel";
-import { formatDuration } from "./format";
 import {
   playerNext,
   playerPrev,
-  playerSeek,
   playerSetRepeat,
   playerSetShuffle,
   playerSetVolume,
@@ -63,16 +62,13 @@ export default function PlayerBar({
   /** A playlist was created from the queue panel. */
   onQueueSaved: () => void;
 }) {
-  const [drag, setDrag] = useState<number | null>(null);
   const [volDraft, setVolDraft] = useState<number | null>(null);
   const [panel, setPanel] = useState<PanelId | null>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   const cur = state?.current ?? null;
   const hasTrack = cur !== null;
   const playing = hasTrack && !state!.paused && !state!.stopped;
-  const duration = state?.duration ?? 0;
   const position = state?.position ?? 0;
-  const shownPos = drag !== null ? drag : Math.min(position, duration || 0);
   const volume = state?.volume ?? 0;
   const shownVolume = volDraft ?? volume;
   const repeat = state?.repeat ?? "off";
@@ -98,13 +94,6 @@ export default function PlayerBar({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [panel, closePanel]);
-
-  const commitSeek = () => {
-    if (drag !== null) {
-      void playerSeek(drag);
-      setDrag(null);
-    }
-  };
 
   const cycleRepeat = () => {
     if (!state) return;
@@ -192,27 +181,7 @@ export default function PlayerBar({
               <SkipForward size={18} aria-hidden="true" />
             </button>
           </div>
-          <div className="pb-time">
-            <span>{formatDuration(shownPos * 1000)}</span>
-            <input
-              type="range"
-              className="seek"
-              min={0}
-              max={Math.max(1, Math.floor(duration))}
-              step={1}
-              value={shownPos}
-              disabled={!hasTrack}
-              aria-label="Seek"
-              onChange={(e) => setDrag(Number(e.target.value))}
-              onPointerUp={commitSeek}
-              onKeyUp={commitSeek}
-              // Commit a pending seek when focus leaves or the pointer is
-              // cancelled, instead of silently discarding the dragged value.
-              onBlur={commitSeek}
-              onPointerCancel={commitSeek}
-            />
-            <span>{formatDuration(duration * 1000)}</span>
-          </div>
+          <SeekBar state={state} className="pb-time" />
         </div>
 
         <div className="pb-right">
