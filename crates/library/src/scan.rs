@@ -1,7 +1,7 @@
 //! Incremental background scanner: walk a folder, read metadata for new or
 //! changed files, and prune tracks whose files disappeared.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use iwaks_core::scan::{classify_file, is_supported_audio, FileState};
@@ -75,6 +75,7 @@ pub fn scan(
     // One transaction for the whole pass (see `with_scan_transaction`): a
     // commit per file is what took a 10k scan past the NFR A2 budget.
     let added_at = now_secs();
+    let mut added = HashSet::new();
     let mut report = with_scan_transaction(lib, |lib| {
         for path in &files {
             let stat = match std::fs::metadata(path) {
@@ -101,7 +102,15 @@ pub fn scan(
                     Ok(meta) => {
                         let track =
                             Track::from_metadata(&path.to_string_lossy(), &meta, size, modified);
-                        lib.upsert_track_at(&track, added_at)?;
+                        let same_path = match existing.get(&norm_path) {
+                            Some((stored, _, _)) => *stored == track.path,
+                            None => added.insert(norm_path),
+                        };
+                        if same_path {
+                            lib.upsert_exact(&track, added_at)?;
+                        } else {
+                            lib.upsert_track_at(&track, added_at)?;
+                        }
                         match state {
                             FileState::New => report.added += 1,
                             _ => report.updated += 1,

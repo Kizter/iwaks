@@ -332,6 +332,25 @@ fn upsert_dedupes_case_and_separator_path_variants() {
     );
 }
 
+/// The scan only looks for another spelling when it knows of one.
+#[cfg(windows)]
+#[test]
+fn a_scan_through_another_spelling_updates_the_same_rows() {
+    let tmp = TempDir::new("scan-spelling");
+    let root = build_fixture(&tmp);
+    let mut lib = Library::open(":memory:").expect("open");
+    scan_once(&mut lib, &root, true);
+    let before = lib.all_tracks().unwrap();
+    make_wav(&root.join("Album A/Radiohead - Creep.wav"), 44_100, 2, 3.0);
+
+    let shouted = PathBuf::from(root.to_string_lossy().to_uppercase());
+    let report = scan_once(&mut lib, &shouted, true);
+    assert_eq!((report.added, report.updated, report.removed), (0, 1, 0));
+    let after = lib.all_tracks().unwrap();
+    let ids = |tracks: &[Track]| tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+    assert_eq!(ids(&before), ids(&after));
+}
+
 #[test]
 fn upsert_rekey_keeps_playlist_membership() {
     let mut lib = Library::open(":memory:").expect("open");

@@ -1733,25 +1733,27 @@ impl Player {
             .get_string("replaygain")
             .map(|value| ReplayGainMode::from_mpv(&value))
             .unwrap_or(stored_rg);
-        let (queue, tracks) = {
+        // Runs ten times a second, so nothing here may copy the whole queue.
+        let (current, index, list_len, repeat, shuffle) = {
             // Same order as `play_index` (queue → tracks) to avoid ABBA.
-            let q = self.queue.lock().unwrap();
-            let t = self.tracks.lock().unwrap();
-            (q.clone(), t.clone())
+            let queue = self.queue.lock().unwrap();
+            let tracks = self.tracks.lock().unwrap();
+            let index = queue.current();
+            let current = index.and_then(|i| tracks.get(i).cloned());
+            (current, index, tracks.len(), queue.repeat, queue.shuffle)
         };
-        let current = queue.current().and_then(|i| tracks.get(i).cloned());
         PlayerState {
             current,
-            index: queue.current(),
-            list_len: tracks.len(),
+            index,
+            list_len,
             position,
             duration,
             paused,
             stopped: self.stopped.load(Ordering::SeqCst),
             volume,
             mute,
-            repeat: queue.repeat,
-            shuffle: queue.shuffle,
+            repeat,
+            shuffle,
             queue_version: self.queue_version.load(Ordering::Relaxed),
             speed,
             sleep_remaining,

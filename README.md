@@ -45,7 +45,7 @@ npm run tauri build
 Each release ships a `*.sha256` file next to the installer to verify the download:
 
 ```powershell
-Get-FileHash .\Iwaks_1.3.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Iwaks_1.3.1_x64-setup.exe -Algorithm SHA256
 ```
 
 > [!NOTE]
