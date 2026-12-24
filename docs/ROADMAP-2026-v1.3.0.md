@@ -42,7 +42,7 @@ and the user has approved the dev build.
 
 - [x] **41** Enable a Content Security Policy. Check covers, fonts, IPC and the
       mini window in a release build, not only in dev.
-- [ ] **42** `crates/extensions`: registry parsing, URL normalisation, `.iwx`
+- [x] **42** `crates/extensions`: registry parsing, URL normalisation, `.iwx`
       validation and SHA-256. Rejects foreign registry formats and unsafe ZIP
       entries.
 - [ ] **43** QuickJS sandbox with time and memory limits, plus the guarded HTTP

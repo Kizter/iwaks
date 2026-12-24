@@ -1,0 +1,15 @@
+[package]
+name = "iwaks-extensions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Extension repos and packages: reading and checking what a repo offers"
+
+[dependencies]
+semver = { version = "1", features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+url = { version = "2", features = ["serde"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
