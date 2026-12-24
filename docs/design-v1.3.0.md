@@ -141,6 +141,13 @@ resolve({ id })
 
 Fungsi yang disediakan Iwaks: `http`, `settings`, `storage` (1 MB), dan `log`. Tidak ada akses file, proses, atau dekripsi.
 
+```js
+http(url, { method: "GET" | "POST", headers, body })  // { status, url, headers, body }, body berupa teks
+settings.server                                     // hanya baca
+storage.get(key) / storage.set(key, value) / storage.remove(key)
+log(...)
+```
+
 ### 5.4 Batas sandbox
 
 | Hal | Batas awal |

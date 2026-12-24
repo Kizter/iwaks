@@ -45,7 +45,7 @@ and the user has approved the dev build.
 - [x] **42** `crates/extensions`: registry parsing, URL normalisation, `.iwx`
       validation and SHA-256. Rejects foreign registry formats and unsafe ZIP
       entries.
-- [ ] **43** QuickJS sandbox with time and memory limits, plus the guarded HTTP
+- [x] **43** QuickJS sandbox with time and memory limits, plus the guarded HTTP
       client: domain check on every redirect, private addresses blocked.
       **Start with a spike** proving the engine builds with MSVC in CI and that
       an endless script can be interrupted.

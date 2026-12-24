@@ -3,7 +3,7 @@ name = "iwaks-cover"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Online album-art lookup for Rich Presence (the only crate that talks to the network)"
+description = "Online album-art lookup for Rich Presence"
 
 [dependencies]
 iwaks-log.workspace = true

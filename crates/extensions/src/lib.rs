@@ -3,7 +3,8 @@
 //! Everything read here was written by a stranger, so each step refuses what it
 //! does not recognise: [`registry_url`] turns what the user typed into one HTTPS
 //! address, [`Registry::parse`] reads the list found there, and [`Package::open`]
-//! checks a downloaded `.iwx` before any of it is stored or run.
+//! checks a downloaded `.iwx` before any of it is stored or run. [`sandbox`] runs
+//! the script, and [`net`] is the only way out for both.
 //!
 //! A matching SHA-256 proves the file is the one the registry names. It says
 //! nothing about whether its author can be trusted.
@@ -11,8 +12,12 @@
 mod address;
 mod manifest;
 mod names;
+pub mod net;
 mod package;
 mod registry;
+pub mod sandbox;
+#[cfg(test)]
+mod testing;
 
 pub use address::registry_url;
 pub use manifest::{DomainPattern, Manifest, Setting, SettingKind, API_VERSION};

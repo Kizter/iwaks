@@ -137,7 +137,7 @@ impl fmt::Display for DomainPattern {
 }
 
 impl DomainPattern {
-    fn matches(&self, host: &str) -> bool {
+    pub(crate) fn matches(&self, host: &str) -> bool {
         if !self.subdomains {
             return host == self.host;
         }
