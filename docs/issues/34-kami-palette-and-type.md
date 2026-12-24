@@ -8,8 +8,8 @@ status: "done"
 ## Summary
 
 First step of the v1.3.0 UI (`docs/design-v1.3.0.md` §4.2): replace the
-parchment and rosewood look with kami's paper and ink blue, set titles in a
-serif, and keep dense lists in Inter. Layout is unchanged; that starts with #36.
+parchment and rosewood look with kami's paper and ink blue, give titles
+their own typeface, and keep dense lists in Inter. Layout is unchanged; that starts with #36.
 
 ## Outcome
 
@@ -19,8 +19,10 @@ serif, and keep dense lists in Inter. Layout is unchanged; that starts with #36.
 - **Inter is now bundled** (`@fontsource-variable/inter`). The old stack named
   Inter but nothing loaded it, so the app was rendering Arial. It ships in the
   installer and needs no network.
-- **Titles use Charter, then Georgia, then Yu Mincho.** Georgia has no kana or
-  kanji, and Japanese titles are common in real libraries.
+- **Titles use Mochiy Pop One**, bundled. The first version used kami's serif
+  (Georgia on Windows); the user replaced it on 2026-12-25. The font has a single,
+  already heavy weight and covers kana and kanji. `vite.config.ts` drops the
+  unused `.woff` copies.
 - **`--line` is darker than the kit's border** (`#dcd9cc`, not `#e8e6dc`): it
   also draws slider tracks, which nearly vanished on paper.
 
@@ -35,7 +37,7 @@ Found by rendering the build, and fixed here:
 
 - `src/App.css.test.ts`: every text colour reaches 4.5:1 on every background in
   both themes; button labels on the accent; window background matches the page;
-  serif titles; inherited control fonts; no accent-coloured shadows.
+  title typeface; inherited control fonts; no accent-coloured shadows.
 - `npm test`: 46 passed. `npm run build`: clean.
 - Rendered with a fake IPC layer at 849x708: Songs in both themes, Albums and
   Settings in light, Now Playing in dark, mini player at 320x160 in both themes.

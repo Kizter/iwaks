@@ -32,7 +32,7 @@ Nomor melanjutkan `design.md` §3.
 | D18 | Repo terbuka untuk URL apa pun berformat Iwaks, tanpa daftar putih | Repo bawaan / daftar kurasi | Pilihan user |
 | D19 | Format extension milik Iwaks, tidak kompatibel dengan `.sflx` | Kompatibel dengan registry Mornye | Registry itu mengambil lagu dari layanan berbayar dan membuka DRM; tidak layak untuk rilis publik |
 | D20 | Repo uji = Internet Archive | Jellyfin/Subsonic, Jamendo | Tanpa akun, menyediakan FLAC 24-bit |
-| D21 | Tampilan kami diganti penuh; serif untuk judul, Inter untuk daftar dan kontrol | Serif di semua tempat; struktur saja | Daftar padat tetap mudah dipindai |
+| D21 | Tampilan kami diganti penuh; Mochiy Pop One untuk judul, Inter untuk daftar dan kontrol | Serif kami (Georgia) untuk judul, diganti user 2026-12-25; struktur saja | Pilihan user; daftar padat tetap mudah dipindai |
 | D22 | JavaScript di QuickJS | WebAssembly; deklaratif JSON | Mudah ditulis siapa pun, cukup fleksibel, tetap terisolasi |
 | D23 | Queue menjadi panel dari player bar | Menu tersendiri | Lima menu utama saja; halaman tidak berganti |
 | D24 | Speed, sleep timer, EQ, ReplayGain digabung ke panel Sound | Tombol terpisah | Player bar terlalu padat |
@@ -71,7 +71,7 @@ Settings tetap di bagian bawah sidebar. Queue dan Sound dibuka dari player bar.
 
 Semua pasangan teks/latar di atas terukur minimal 5.96:1. Aksen hanya untuk aksi utama, menu aktif, dan progress.
 
-- **Font judul:** Charter, lalu Georgia (Charter tidak bawaan Windows). Dipakai untuk judul halaman, album, dan lagu yang sedang diputar.
+- **Font judul:** Mochiy Pop One, dibundel (satu bobot yang sudah tebal, mencakup kana dan kanji). Dipakai untuk judul halaman, album, dan lagu yang sedang diputar.
 - **Font lainnya:** Inter seperti sekarang.
 - **Radius:** 4 / 8 / 12 / 16 px dan pill.
 

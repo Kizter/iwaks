@@ -8,7 +8,7 @@
   --font-lg: 0.95rem;
   --font-xl: 1.05rem;
   --font-2xl: 1.25rem;
-  --font-3xl: 1.6rem;
+  --font-3xl: 1.45rem;
 
   /* Radius scale (issue #11). */
   --radius-xs: 4px;
@@ -27,10 +27,9 @@
   --track-cols: 44px 1fr 128px;
   --queue-cols: 28px 44px 1fr 240px;
 
-  /* Families (issue #34). Titles are serif; anything scanned in bulk is not.
-     Charter is not on Windows, so Georgia is what most people see. Neither has
-     kana or kanji, hence Yu Mincho. */
-  --family-display: Charter, Georgia, "Yu Mincho", serif;
+  /* Families (issue #34). Titles are Mochiy Pop; anything scanned in bulk is
+     not. It has one weight, already heavy, and covers kana and kanji. */
+  --family-display: "Mochiy Pop One", "Yu Gothic UI", sans-serif;
   --family-ui: "Inter Variable", "Segoe UI", "Yu Gothic UI", sans-serif;
 
   font-family: var(--family-ui);
@@ -217,7 +216,7 @@ body {
 
 .brand-name {
   font-family: var(--family-display);
-  font-weight: 500;
+  font-weight: 400;
   font-size: var(--font-xl);
   letter-spacing: 0.01em;
   color: var(--ink-strong);
@@ -314,7 +313,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  flex-wrap: wrap; /* a page with many actions puts them under its title */
+  gap: 10px 20px;
   margin-bottom: 18px;
 }
 
@@ -323,6 +323,7 @@ body {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .back-btn {
@@ -344,11 +345,10 @@ body {
 
 .toolbar-title h1 {
   font-family: var(--family-display);
-  font-weight: 500;
+  font-weight: 400;
   margin: 0;
   font-size: var(--font-3xl);
-  letter-spacing: -0.02em;
-  line-height: 1.15;
+  line-height: 1.5; /* Mochiy Pop is tall; tighter cuts the tail off a "g" */
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -365,11 +365,21 @@ body {
 .toolbar-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+/* When space runs out the search box gives way, not the labels. */
+.toolbar-actions button {
+  flex: none;
+  white-space: nowrap;
 }
 
 .search {
   position: relative;
+  flex: 0 1 auto;
+  min-width: 130px;
 }
 
 .search-ico {
@@ -382,8 +392,8 @@ body {
 }
 
 .search input {
-  width: min(300px, 18vw);
-  min-width: 190px;
+  width: clamp(190px, 18vw, 300px);
+  max-width: 100%;
   padding: 8px 12px 8px 34px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
@@ -742,7 +752,7 @@ kbd {
 
 .group-name {
   font-family: var(--family-display);
-  font-weight: 500;
+  font-weight: 400;
   font-size: var(--font-lg);
   color: var(--text);
   white-space: nowrap;
@@ -946,7 +956,7 @@ kbd {
 
 .empty h2 {
   font-family: var(--family-display);
-  font-weight: 500;
+  font-weight: 400;
   margin: 22px 0 6px;
   font-size: var(--font-2xl);
   letter-spacing: -0.01em;
@@ -973,7 +983,7 @@ kbd {
 
 .error-state h2 {
   font-family: var(--family-display);
-  font-weight: 500;
+  font-weight: 400;
   margin: 0;
   font-size: var(--font-2xl);
   color: var(--danger);
@@ -1026,7 +1036,7 @@ kbd {
 
 .pb-title {
   font-family: var(--family-display);
-  font-weight: 500;
+  font-weight: 400;
   font-size: var(--font-lg);
   color: var(--text);
   white-space: nowrap;
@@ -1575,10 +1585,10 @@ input[type="range"].eq-slider::-moz-range-thumb {
 
 .now-title {
   font-family: var(--family-display);
-  font-weight: 500;
+  font-weight: 400;
   margin: 0;
   font-size: var(--font-2xl);
-  line-height: 1.2;
+  line-height: 1.45;
   color: var(--text);
   overflow-wrap: anywhere;
 }

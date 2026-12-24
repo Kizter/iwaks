@@ -218,7 +218,11 @@ describe("v1.3.0 palette (issue #34)", () => {
     expect(css.match(/box-shadow:\s*0 \d+px \d+px var\(--ink[^)]*\)/g) ?? []).toEqual([]);
   });
 
-  it("gives Japanese titles a serif of their own, since Georgia has no kana", () => {
-    expect(token("--family-display")).toContain("Yu Mincho");
+  it("sets titles in Mochiy Pop at the only weight it has", () => {
+    // 700 would do nothing: `font-synthesis: none` forbids a faked bold.
+    expect(token("--family-display")).toMatch(/^"Mochiy Pop One"/);
+    for (const title of [".brand-name", ".toolbar-title h1", ".now-title", ".pb-title"]) {
+      expect(declares(title, "font-weight"), title).toBe("400");
+    }
   });
 });
