@@ -16,6 +16,7 @@ import {
 } from "./api";
 import { friendlyError } from "./format";
 import { ScrollArea } from "./scrollMemory";
+import { Switch } from "./Switch";
 import {
   applyThemeMode,
   isThemeMode,
@@ -442,32 +443,5 @@ function Row({
       </div>
       {children}
     </div>
-  );
-}
-
-function Switch({
-  labelledBy,
-  on,
-  disabled = false,
-  onChange,
-}: {
-  labelledBy: string;
-  /** `null` until the stored value is known. */
-  on: boolean | null;
-  disabled?: boolean;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on ?? false}
-      aria-labelledby={labelledBy}
-      className={`switch${on ? " on" : ""}`}
-      disabled={on === null || disabled}
-      onClick={() => onChange(!on)}
-    >
-      <span className="switch-knob" aria-hidden="true" />
-    </button>
   );
 }

@@ -16,6 +16,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub mod cover;
+mod extensions;
 pub mod history;
 pub mod persist;
 
@@ -33,6 +34,8 @@ pub struct AppState {
     cover_memo: cover::SharedMemo,
     /// Debounced writer for player settings + last session (issue #01).
     persist: persist::Persist,
+    /// The extension waiting for the user's approval (issue #45).
+    pending_extension: extensions::PendingSlot,
 }
 
 /// Payload pushed to the frontend during / after a scan.
@@ -1111,6 +1114,7 @@ pub fn run() {
                 online_cover,
                 cover_memo,
                 persist,
+                pending_extension: Default::default(),
             });
 
             // Auto-open the mini player while the main window is minimized,
@@ -1137,6 +1141,16 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_tracks,
             search_tracks,
+            extensions::get_extensions,
+            extensions::add_repo,
+            extensions::refresh_repo,
+            extensions::remove_repo,
+            extensions::prepare_extension,
+            extensions::install_extension,
+            extensions::set_extension_enabled,
+            extensions::remove_extension,
+            extensions::get_extension_settings,
+            extensions::set_extension_setting,
             get_recently_played,
             get_recently_added,
             list_genres,

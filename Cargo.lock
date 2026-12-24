@@ -1594,6 +1594,7 @@ dependencies = [
  "base64 0.22.1",
  "iwaks-core",
  "iwaks-cover",
+ "iwaks-extensions",
  "iwaks-library",
  "iwaks-log",
  "iwaks-player",

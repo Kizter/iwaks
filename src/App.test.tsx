@@ -77,6 +77,7 @@ beforeEach(() => {
   m.getOnlineCover.mockResolvedValue(false);
   m.getLogPath.mockResolvedValue(null);
   m.getTheme.mockResolvedValue("system");
+  m.getExtensions.mockResolvedValue({ repos: [], installed: [] });
   for (const listen of [m.listenPlayer, m.listenScan, m.listenTheme, m.listenHistory]) {
     listen.mockResolvedValue(() => {});
   }

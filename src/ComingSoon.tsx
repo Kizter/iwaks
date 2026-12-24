@@ -1,6 +1,5 @@
-/** Stands in for a menu whose page is a later v1.3.0 item (#45, #47). */
+/** Stands in for a menu whose page is a later v1.3.0 item (#47). */
 const PAGES = {
-  repo: { title: "Repo", text: "This is where you will add extension repos." },
   search: { title: "Search", text: "This is where you will search your library and extensions." },
 };
 

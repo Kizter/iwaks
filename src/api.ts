@@ -4,11 +4,14 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   CrossfadeSettings,
   EqPreset,
+  ExtensionOverview,
+  ExtensionSetting,
   Lyrics,
-  Playlist,
+  PendingExtension,
   PlayerState,
-  ReplayGainMode,
+  Playlist,
   RepeatMode,
+  ReplayGainMode,
   ScanEvent,
   ScanProgress,
   TagEdits,
@@ -398,4 +401,54 @@ export async function listenPlayer(
     unState();
     unErr();
   };
+}
+
+// ---------- extensions (issue #45) ----------
+
+export function getExtensions(): Promise<ExtensionOverview> {
+  return invoke<ExtensionOverview>("get_extensions");
+}
+
+export function addRepo(address: string): Promise<void> {
+  return invoke<void>("add_repo", { address });
+}
+
+/** Download a repo's list again, to see new versions. */
+export function refreshRepo(url: string): Promise<void> {
+  return invoke<void>("refresh_repo", { url });
+}
+
+export function removeRepo(url: string): Promise<void> {
+  return invoke<void>("remove_repo", { url });
+}
+
+/** Download and check an extension; nothing is installed yet. */
+export function prepareExtension(repoUrl: string, id: string): Promise<PendingExtension> {
+  return invoke<PendingExtension>("prepare_extension", { repoUrl, id });
+}
+
+/** Install what `prepareExtension` returned last. */
+export function installExtension(id: string, version: string): Promise<void> {
+  return invoke<void>("install_extension", { id, version });
+}
+
+export function setExtensionEnabled(id: string, enabled: boolean): Promise<void> {
+  return invoke<void>("set_extension_enabled", { id, enabled });
+}
+
+export function removeExtension(id: string): Promise<void> {
+  return invoke<void>("remove_extension", { id });
+}
+
+export function getExtensionSettings(id: string): Promise<ExtensionSetting[]> {
+  return invoke<ExtensionSetting[]>("get_extension_settings", { id });
+}
+
+/** An empty text clears the setting. */
+export function setExtensionSetting(
+  id: string,
+  key: string,
+  value: string | boolean,
+): Promise<void> {
+  return invoke<void>("set_extension_setting", { id, key, value });
 }

@@ -22,6 +22,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 iwaks-core = { path = "../crates/core" }
 iwaks-cover = { path = "../crates/cover" }
+iwaks-extensions.workspace = true
 iwaks-library = { path = "../crates/library" }
 iwaks-log = { path = "../crates/log" }
 iwaks-player = { path = "../crates/player" }

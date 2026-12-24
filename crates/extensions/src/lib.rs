@@ -28,6 +28,9 @@ pub use names::{DisplayName, ExtensionId};
 pub use package::{Package, MAX_PACKAGE_BYTES};
 pub use registry::{Registry, RegistryEntry, MAX_REGISTRY_BYTES};
 
+pub use semver::Version;
+pub use url::Url;
+
 /// Why a repo or package was refused. The messages are shown to the user.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ExtensionError {

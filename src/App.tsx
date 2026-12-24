@@ -38,6 +38,7 @@ import { FolderCrumb, FolderDetail } from "./FolderViews";
 import { Home } from "./Home";
 import { InlineName } from "./InlineName";
 import { NowPlaying } from "./NowPlaying";
+import { RepoPage } from "./RepoPage";
 import { ScrollArea } from "./scrollMemory";
 import Settings from "./Settings";
 import { Shell } from "./Shell";
@@ -827,6 +828,8 @@ function App() {
             messages={messages}
             onScan={() => void onScan()}
           />
+        ) : view.kind === "repo" ? (
+          <RepoPage />
         ) : (
           <ComingSoon page={view.kind} />
         )}

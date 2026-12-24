@@ -1,0 +1,10 @@
+{
+  "id": "from-the-future",
+  "name": "From the future",
+  "version": "1.0.0",
+  "minAppVersion": "99.0.0",
+  "apiVersion": 1,
+  "domains": [
+    "example.org"
+  ]
+}

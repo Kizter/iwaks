@@ -109,3 +109,19 @@ export function friendlyError(e: unknown): string {
   }
   return "Something went wrong. Please try again.";
 }
+
+/**
+ * The reason a repo or extension command failed. The backend writes these for
+ * the user already, so they are shown as they are.
+ */
+export function extensionError(e: unknown): string {
+  return typeof e === "string" ? e : friendlyError(e);
+}
+
+/** A repo's address the way people know it: `github.com/me/music`. */
+export function repoLabel(url: string): string {
+  const { host, pathname } = new URL(url);
+  if (host !== "raw.githubusercontent.com") return host + pathname;
+  const [owner, repo] = pathname.split("/").filter(Boolean);
+  return `github.com/${owner}/${repo}`;
+}

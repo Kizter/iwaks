@@ -134,3 +134,69 @@ export interface TagEdits {
   trackNo: number | null;
   discNo: number | null;
 }
+
+// ---------- extensions (issue #45) ----------
+
+export interface ExtensionField {
+  key: string;
+  label: string;
+  type: "text" | "secret" | "toggle";
+}
+
+export interface ExtensionManifest {
+  id: string;
+  name: string;
+  version: string;
+  /** Hosts it may reach, such as `archive.org` or `*.archive.org`. */
+  domains: string[];
+  localNetwork: boolean;
+  settings: ExtensionField[];
+}
+
+export interface ExtensionSetting extends ExtensionField {
+  isSet: boolean;
+  /** Always `null` for a secret. */
+  value: string | boolean | null;
+}
+
+export type OfferStatus =
+  | "available"
+  | "installed"
+  | "updateAvailable"
+  | "needsNewerIwaks"
+  | "fromAnotherRepo";
+
+export interface ExtensionOffer {
+  id: string;
+  name: string;
+  version: string;
+  status: OfferStatus;
+}
+
+export interface ExtensionRepo {
+  url: string;
+  name: string;
+  offers: ExtensionOffer[];
+}
+
+export interface InstalledExtension {
+  manifest: ExtensionManifest;
+  repoUrl: string;
+  /** `data:` URL. */
+  icon: string | null;
+  enabled: boolean;
+}
+
+export interface ExtensionOverview {
+  repos: ExtensionRepo[];
+  installed: InstalledExtension[];
+}
+
+/** Downloaded and checked, but not installed. */
+export interface PendingExtension {
+  manifest: ExtensionManifest;
+  repoUrl: string;
+  icon: string | null;
+  /** The installed version it would replace. */
+  replaces: ExtensionManifest | null;
+}

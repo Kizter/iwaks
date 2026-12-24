@@ -9,6 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",
+    "test-repo": "cargo run -q -p iwaks-extensions --example pack -- dev/test-repo target/test-repo https://iwaks-test.invalid \"Test repo\"",
+    "test-repo:update": "cargo run -q -p iwaks-extensions --example pack -- dev/test-repo-update target/test-repo https://iwaks-test.invalid \"Test repo\"",
     "test:watch": "vitest"
   },
   "dependencies": {

@@ -2726,6 +2726,217 @@ input[type="range"]:disabled {
   transform: translateX(20px);
 }
 
+/* ---------- repo page (issue #45) ---------- */
+
+.repo-add {
+  max-width: 760px;
+  padding-right: 14px;
+}
+.repo-add label {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.repo-add-row {
+  display: flex;
+  gap: 10px;
+}
+.repo-add input,
+.dialog input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.repo-add input::placeholder,
+.dialog input::placeholder {
+  color: var(--text-dim);
+}
+.repo-add input:focus-visible,
+.dialog input:focus-visible {
+  outline: none;
+  border-color: var(--ink);
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink);
+}
+/* Keeps its height while empty, so a message does not move the page. */
+.repo-notice {
+  min-height: 1.5em;
+  margin: 10px 0 14px;
+  font-size: var(--font-md);
+  color: var(--ink-strong);
+}
+.repo-empty {
+  max-width: 52ch;
+}
+.repo-empty h2 {
+  margin: 0 0 4px;
+  font-family: var(--family-display);
+  font-weight: 400;
+  font-size: var(--font-2xl);
+}
+.repo-empty p {
+  margin: 0;
+  color: var(--text-dim);
+}
+.repo-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.repo-head .set-note,
+.ext-detail {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-md);
+  color: var(--text-dim);
+}
+.ext-list {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ext-list li {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.ext-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+}
+.ext-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  background: var(--mint);
+  color: var(--ink-soft);
+}
+.ext-row > button,
+.repo-head > button {
+  flex: none;
+}
+.ext-status {
+  flex: none;
+  font-size: var(--font-md);
+  color: var(--text-dim);
+}
+/* On a line of its own: beside the other buttons it would crush the name. */
+.ext-confirm {
+  display: flex;
+  flex: 0 0 100%;
+  order: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  font-size: var(--font-md);
+}
+.btn-ghost:disabled,
+.btn-danger:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* ---------- dialogs on <dialog> ---------- */
+
+.dialog {
+  width: min(460px, 90vw);
+  max-height: 80vh;
+  padding: 22px 24px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 18px 48px var(--shadow-float);
+}
+.dialog::backdrop {
+  background: var(--scrim);
+}
+.dialog h2 {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+  font-family: var(--family-display);
+  font-weight: 400;
+  font-size: var(--font-2xl);
+  line-height: 1.5;
+}
+.dialog h3 {
+  margin: 16px 0 6px;
+  font-size: var(--font-base);
+}
+.dialog-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--font-md);
+  color: var(--text-dim);
+}
+.dialog-warning {
+  margin: 0 0 14px;
+  font-size: var(--font-md);
+  font-weight: 600;
+  color: var(--danger);
+}
+.domain-list {
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.domain-list li {
+  padding: 3px 0;
+  overflow-wrap: anywhere;
+}
+.domain-list code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: var(--font-md);
+}
+.tag-new {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--ink);
+  color: var(--on-ink);
+  font-size: var(--font-xs);
+  font-weight: 600;
+}
+.dialog-field {
+  margin-top: 14px;
+}
+.dialog-field label {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+.dialog-field .dialog-note {
+  margin-top: 4px;
+}
+.dialog-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dialog-field-row > span {
+  font-weight: 600;
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
 /* ---------- thin scrollbars, everywhere ---------- */
 
 ::-webkit-scrollbar {

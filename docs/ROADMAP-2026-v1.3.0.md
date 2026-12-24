@@ -52,7 +52,7 @@ and the user has approved the dev build.
 - [x] **44** Install, update, disable and remove; schema for repos and
       extensions; DPAPI for secret settings. A failed update keeps the old
       version.
-- [ ] **45** Repo page and permission dialog, with every state in the design.
+- [x] **45** Repo page and permission dialog, with every state in the design.
 
 **Done when:** a local test repo installs, updates and removes cleanly, and
 every sandbox limit has a failing-extension test.
