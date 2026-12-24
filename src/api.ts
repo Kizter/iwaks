@@ -8,6 +8,7 @@ import type {
   ExtensionSetting,
   Lyrics,
   PendingExtension,
+  SearchAnswer,
   PlayerState,
   Playlist,
   RepeatMode,
@@ -451,4 +452,14 @@ export function setExtensionSetting(
   value: string | boolean,
 ): Promise<void> {
   return invoke<void>("set_extension_setting", { id, key, value });
+}
+
+/** Ask one extension for a page of results; pages start at 1. */
+export function searchExtension(id: string, query: string, page: number): Promise<SearchAnswer> {
+  return invoke<SearchAnswer>("search_extension", { id, query, page });
+}
+
+/** A result's cover as a `data:` URL, or `null` when there is none. */
+export function getExtensionCover(id: string, url: string): Promise<string | null> {
+  return invoke<string | null>("get_extension_cover", { id, url });
 }

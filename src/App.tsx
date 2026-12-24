@@ -31,7 +31,6 @@ import {
 } from "./api";
 import "./App.css";
 import { friendlyError, scanSummary } from "./format";
-import { ComingSoon } from "./ComingSoon";
 import { Cover } from "./Cover";
 import { NoResultsState, OnboardingState } from "./EmptyStates";
 import { FolderCrumb, FolderDetail } from "./FolderViews";
@@ -40,6 +39,7 @@ import { InlineName } from "./InlineName";
 import { NowPlaying } from "./NowPlaying";
 import { RepoPage } from "./RepoPage";
 import { ScrollArea } from "./scrollMemory";
+import { SearchPage } from "./SearchPage";
 import Settings from "./Settings";
 import { Shell } from "./Shell";
 import { TagEditor } from "./TagEditor";
@@ -54,6 +54,7 @@ import {
   parentOf,
   type GroupKind,
 } from "./grouping";
+import { useSearch } from "./useSearch";
 import { LIBRARY_TABS, menuOf, tabOf, viewKey, type MenuId, type View } from "./views";
 import {
   ArrowsDownUp,
@@ -727,6 +728,7 @@ function App() {
     },
     [clearFilters],
   );
+  const search = useSearch();
   const toggleNowPlaying = useCallback(() => setNowPlaying((on) => !on), []);
 
   // A page and the track list inside it scroll separately.
@@ -831,7 +833,16 @@ function App() {
         ) : view.kind === "repo" ? (
           <RepoPage />
         ) : (
-          <ComingSoon page={view.kind} />
+          <SearchPage
+            search={search}
+            refreshKey={refreshKey}
+            onOpenRepo={() => setView({ kind: "repo" })}
+            onOpenLibrary={(q) => {
+              clearFilters();
+              setQuery(q);
+              setView({ kind: "songs" });
+            }}
+          />
         )}
       </Shell>
     );

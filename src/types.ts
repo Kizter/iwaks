@@ -200,3 +200,23 @@ export interface PendingExtension {
   /** The installed version it would replace. */
   replaces: ExtensionManifest | null;
 }
+
+// ---------- extension results (issue #47) ----------
+
+/** A song an extension found. */
+export interface FoundSong {
+  /** Unique within its extension. */
+  id: string;
+  title: string;
+  artist: string | null;
+  album: string | null;
+  durationMs: number | null;
+  coverUrl: string | null;
+  license: string | null;
+  qualities: string[];
+}
+
+export interface SearchAnswer {
+  items: FoundSong[];
+  nextPage: number | null;
+}

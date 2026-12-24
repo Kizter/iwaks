@@ -61,7 +61,7 @@ every sandbox limit has a failing-extension test.
 
 - [x] **46** `iwaks-extensions` repo with the Internet Archive extension, tested
       offline against recorded responses. Not published yet: that needs user approval.
-- [ ] **47** Search page: local results while typing, extension results on
+- [x] **47** Search page: local results while typing, extension results on
       Enter, isolated errors, stale results discarded.
 - [ ] **48** Tag filling and cover writing in `crates/tags`, without `.bak` and
       without overwriting existing tags.

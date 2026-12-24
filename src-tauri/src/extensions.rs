@@ -1,12 +1,16 @@
-//! Commands behind the Repo page (issue #45).
+//! Commands behind the Repo page (issue #45) and extension results on the
+//! Search page (issue #47).
 //!
 //! Those that download are `async`, which here means "not on the main thread":
 //! the window stays responsive while they wait for a server.
 
-use std::sync::Mutex;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
+use iwaks_extensions::runner::{self, SearchPage};
 use iwaks_extensions::store::{self, Pending, Repo, SettingState};
 use iwaks_extensions::{ExtensionError, Manifest, Url, Version};
+use iwaks_library::db::Library;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
@@ -51,10 +55,14 @@ fn text(e: ExtensionError) -> String {
     e.to_string()
 }
 
-fn data_url(png: Vec<u8>) -> String {
+fn png_url(png: Vec<u8>) -> String {
+    data_url("image/png", png)
+}
+
+fn data_url(kind: &str, bytes: Vec<u8>) -> String {
     use base64::Engine as _;
-    let data = base64::engine::general_purpose::STANDARD.encode(png);
-    format!("data:image/png;base64,{data}")
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    format!("data:{kind};base64,{data}")
 }
 
 /// Stands for the folder written by `npm run test-repo`, in debug builds only.
@@ -84,7 +92,7 @@ pub fn get_extensions(state: State<'_, AppState>) -> Result<Overview, String> {
             .map(|i| InstalledView {
                 manifest: i.manifest,
                 repo_url: i.repo_url,
-                icon: i.icon.map(data_url),
+                icon: i.icon.map(png_url),
                 enabled: i.enabled,
             })
             .collect(),
@@ -125,7 +133,7 @@ pub fn prepare_extension(
     let view = PendingView {
         manifest: pending.package.manifest.clone(),
         repo_url: pending.repo_url.clone(),
-        icon: pending.package.icon.clone().map(data_url),
+        icon: pending.package.icon.clone().map(png_url),
         replaces: pending.replaces.clone(),
     };
     *slot(&state) = Some(pending);
@@ -196,4 +204,62 @@ pub fn set_extension_setting(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     store::set_setting(&open_lib(&state)?, &id, &key, &value).map_err(text)
+}
+
+// ---------- searching (issue #47) ----------
+
+/// Several of these run at once and each may wait half a minute, so they get
+/// threads meant for waiting.
+async fn waiting<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn open(db_path: &Path) -> Result<Library, String> {
+    Library::open(&db_path.to_string_lossy()).map_err(|e| e.to_string())
+}
+
+/// Ask one extension for a page of results; pages start at 1.
+#[tauri::command]
+pub async fn search_extension(
+    id: String,
+    query: String,
+    page: u32,
+    state: State<'_, AppState>,
+) -> Result<SearchPage, String> {
+    let db_path = state.db_path.clone();
+    let runner = Arc::clone(&state.extension_runner);
+    waiting(move || {
+        let extension = store::load(&open(&db_path)?, &id).map_err(text)?;
+        let before = extension.storage.clone();
+        let (page, storage) = runner
+            .search(extension, &query, page)
+            .map_err(|e| e.to_string())?;
+        if storage != before {
+            store::save_storage(&open(&db_path)?, &id, &storage).map_err(text)?;
+        }
+        Ok(page)
+    })
+    .await
+}
+
+/// A result's cover as a `data:` URL. Fetched here because the page itself may
+/// not contact anyone.
+#[tauri::command]
+pub async fn get_extension_cover(
+    id: String,
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let db_path = state.db_path.clone();
+    waiting(move || {
+        let manifest = store::load(&open(&db_path)?, &id).map_err(text)?.manifest;
+        let url = Url::parse(&url).map_err(|_| text(ExtensionError::BadAddress))?;
+        let picture = runner::cover(&manifest, &url).map_err(|e| e.to_string())?;
+        Ok(picture.map(|(kind, bytes)| data_url(kind, bytes)))
+    })
+    .await
 }

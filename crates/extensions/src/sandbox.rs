@@ -89,6 +89,8 @@ pub enum CallError {
     TooLarge,
     #[error("The extension reported a problem: {0}")]
     Script(String),
+    #[error("The extension's answer is not what Iwaks expects.")]
+    NotUnderstood,
     #[error("The extension could not be run.")]
     Broken,
 }
@@ -110,6 +112,11 @@ impl Sandbox {
             limits,
             stuck: Mutex::new(None),
         }
+    }
+
+    /// Whether it was made for exactly this extension, permissions included.
+    pub fn runs(&self, manifest: &Manifest, script: &str) -> bool {
+        *self.manifest == *manifest && *self.script == *script
     }
 
     /// Call `search` or `resolve`. Blocks for at most about [`Limits::time`].

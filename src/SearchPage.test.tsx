@@ -1,0 +1,201 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import * as api from "./api";
+import { SearchPage } from "./SearchPage";
+import type { ExtensionOverview, FoundSong, SearchAnswer, Track } from "./types";
+import { useSearch } from "./useSearch";
+
+vi.mock("./api", async (original) => {
+  const real = await original<typeof import("./api")>();
+  return Object.fromEntries(Object.keys(real).map((name) => [name, vi.fn()]));
+});
+
+const m = vi.mocked(api);
+const onOpenRepo = vi.fn();
+const onOpenLibrary = vi.fn();
+
+/** The page, and a button that leaves it and comes back. */
+function Host({ shown = true }: { shown?: boolean }) {
+  const search = useSearch();
+  if (!shown) return null;
+  return (
+    <SearchPage
+      search={search}
+      refreshKey={0}
+      onOpenRepo={onOpenRepo}
+      onOpenLibrary={onOpenLibrary}
+    />
+  );
+}
+
+const installed = (...ids: string[]): ExtensionOverview => ({
+  repos: [],
+  installed: ids.map((id) => ({
+    manifest: { id, name: id, version: "1.0.0", domains: [], localNetwork: false, settings: [] },
+    repoUrl: "https://example.org/registry.json",
+    icon: null,
+    enabled: id !== "Off",
+  })),
+});
+const song = (title: string, over: Partial<FoundSong> = {}): FoundSong => ({
+  id: title,
+  title,
+  artist: "Ann",
+  album: null,
+  durationMs: 61_000,
+  coverUrl: null,
+  license: null,
+  qualities: [],
+  ...over,
+});
+const answer = (nextPage: number | null, ...songs: FoundSong[]): SearchAnswer => ({
+  items: songs,
+  nextPage,
+});
+const tracks = Array.from(
+  { length: 7 },
+  (_, i) => ({ id: i + 1, path: `${i}.flac`, title: `Local ${i}`, artist: "Ann", album: null, format: "flac", durationMs: 1000 }) as Track,
+);
+
+/** A promise to settle by hand. */
+function later<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((a, b) => {
+    resolve = a;
+    reject = b;
+  });
+  return { promise, resolve, reject };
+}
+
+const box = () => screen.getByRole("searchbox");
+const group = async (name: string) => within(await screen.findByRole("region", { name }));
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  m.searchTracks.mockResolvedValue([]);
+  m.readCover.mockResolvedValue(null);
+  m.getExtensionCover.mockResolvedValue(null);
+  m.getExtensions.mockResolvedValue(installed("One", "Two", "Off"));
+});
+
+describe("search page (issue #47)", () => {
+  it("searches the library while typing, and extensions on Enter only", async () => {
+    m.searchTracks.mockResolvedValue(tracks);
+    m.searchExtension.mockResolvedValue(answer(null));
+    render(<Host />);
+    await userEvent.type(box(), " blue ");
+    const local = await group("In your library");
+    expect(local.getAllByRole("listitem")).toHaveLength(5);
+    expect(await screen.findByText("Press Enter to search One and Two.")).toBeInTheDocument();
+    expect(m.searchExtension).not.toHaveBeenCalled();
+
+    await userEvent.click(local.getByRole("button", { name: "Play Local 1" }));
+    expect(m.playTracks).toHaveBeenCalledWith(tracks, 1);
+    await userEvent.click(local.getByRole("button", { name: "Show all 7" }));
+    expect(onOpenLibrary).toHaveBeenCalledWith("blue");
+
+    await userEvent.type(box(), "{Enter}");
+    expect(m.searchExtension.mock.calls).toEqual([
+      ["One", "blue", 1],
+      ["Two", "blue", 1],
+    ]);
+    expect(await screen.findAllByText("Nothing found for “blue”.")).toHaveLength(2);
+    expect(screen.queryByText(/Press Enter/)).toBeNull();
+  });
+
+  it("points to Repo without extensions, and still searches the library", async () => {
+    m.getExtensions.mockResolvedValue(installed("Off"));
+    render(<Host />);
+    await userEvent.click(await screen.findByRole("button", { name: "Open Repo" }));
+    expect(onOpenRepo).toHaveBeenCalled();
+    await userEvent.type(box(), "x{Enter}");
+    expect(await (await group("In your library")).findByText("Nothing here matches “x”.")).toBeInTheDocument();
+    expect(m.searchExtension).not.toHaveBeenCalled();
+  });
+
+  it("shows each extension as soon as it answers, and keeps errors apart", async () => {
+    const slow = later<SearchAnswer>();
+    const good = song("Found", { album: "Red", license: "CC0", qualities: ["FLAC 24-bit"], coverUrl: "https://a.org/c.jpg" });
+    m.searchExtension.mockImplementation((id) =>
+      id === "One" ? slow.promise : Promise.resolve(answer(null, good)),
+    );
+    m.getExtensionCover.mockResolvedValue("data:image/png;base64,AAAA");
+    render(<Host />);
+    await userEvent.type(box(), "a{Enter}");
+    const two = await group("Two");
+    expect(await two.findByText("Found")).toBeInTheDocument();
+    for (const text of ["Ann · Red", "CC0", "FLAC 24-bit", "1:01", "1 song for “a”"]) {
+      expect(two.getByText(text)).toBeInTheDocument();
+    }
+    await waitFor(() => expect(document.querySelector("img.cover-art")).toHaveAttribute("src", "data:image/png;base64,AAAA"));
+    const one = await group("One");
+    expect(one.getByRole("status")).toHaveTextContent("Searching for “a”");
+
+    await act(async () => slow.reject("The extension took too long to answer."));
+    expect(one.getByRole("alert")).toHaveTextContent("took too long");
+    expect(two.queryByRole("alert")).toBeNull();
+
+    m.searchExtension.mockResolvedValue(answer(null, song("Second try")));
+    await userEvent.click(one.getByRole("button", { name: "Retry" }));
+    expect(await one.findByText("Second try")).toBeInTheDocument();
+    expect(one.queryByRole("alert")).toBeNull();
+    expect(m.searchExtension).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops the answer to an older search", async () => {
+    m.getExtensions.mockResolvedValue(installed("One"));
+    const old = later<SearchAnswer>();
+    m.searchExtension.mockReturnValueOnce(old.promise);
+    render(<Host />);
+    await screen.findByRole("searchbox");
+    await userEvent.type(box(), "old{Enter}");
+    await waitFor(() => expect(m.searchExtension).toHaveBeenCalledTimes(1));
+    m.searchExtension.mockResolvedValueOnce(answer(null, song("New song")));
+    await userEvent.clear(box());
+    await userEvent.type(box(), "new{Enter}");
+    expect(await screen.findByText("New song")).toBeInTheDocument();
+    await act(async () => old.resolve(answer(2, song("Old song"))));
+    expect(screen.queryByText("Old song")).toBeNull();
+    expect(screen.getByText("New song")).toBeInTheDocument();
+  });
+
+  it("adds more pages, and a failed page keeps what was there", async () => {
+    m.getExtensions.mockResolvedValue(installed("One"));
+    m.searchExtension.mockResolvedValueOnce(answer(2, song("A"), song("A")));
+    render(<Host />);
+    await userEvent.type(box(), "x{Enter}");
+    const one = await group("One");
+    expect(await one.findByText("1 song for “x” so far")).toBeInTheDocument();
+
+    m.searchExtension.mockRejectedValueOnce("no luck");
+    await userEvent.click(one.getByRole("button", { name: "More results" }));
+    expect(await one.findByRole("alert")).toHaveTextContent("no luck");
+    expect(one.getByText("A")).toBeInTheDocument();
+
+    m.searchExtension.mockResolvedValueOnce(answer(null, song("A"), song("B")));
+    await userEvent.click(one.getByRole("button", { name: "Retry" }));
+    expect(await one.findByText("2 songs for “x”")).toBeInTheDocument();
+    expect(m.searchExtension.mock.calls.map((c) => c[2])).toEqual([1, 2, 2]);
+    expect(one.queryByRole("button")).toBeNull();
+  });
+
+  it("keeps the results while another menu is open", async () => {
+    m.searchExtension.mockResolvedValue(answer(null, song("Kept")));
+    m.getExtensions.mockResolvedValue(installed("One"));
+    const { rerender } = render(<Host />);
+    await userEvent.type(box(), "x{Enter}");
+    await screen.findByText("Kept");
+    rerender(<Host shown={false} />);
+    expect(screen.queryByText("Kept")).toBeNull();
+
+    m.getExtensions.mockResolvedValue(installed("One", "Two"));
+    rerender(<Host />);
+    expect(await (await group("One")).findByText("Kept")).toBeInTheDocument();
+    expect(box()).toHaveValue("x");
+    // Only the one that was added meanwhile is asked.
+    await waitFor(() => expect(m.searchExtension.mock.calls.map((c) => c[0])).toEqual(["One", "Two"]));
+  });
+});

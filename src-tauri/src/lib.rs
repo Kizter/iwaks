@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use iwaks_core::track::{TagEdits, Track};
+use iwaks_extensions::runner::Runner;
 use iwaks_library::db::{Library, TrackFilter, TrackSort};
 use iwaks_library::persist::EqPreset;
 use iwaks_library::playlists::Playlist;
@@ -36,6 +37,8 @@ pub struct AppState {
     persist: persist::Persist,
     /// The extension waiting for the user's approval (issue #45).
     pending_extension: extensions::PendingSlot,
+    /// Runs extensions for the Search page (issue #47).
+    extension_runner: Arc<Runner>,
 }
 
 /// Payload pushed to the frontend during / after a scan.
@@ -1115,6 +1118,7 @@ pub fn run() {
                 cover_memo,
                 persist,
                 pending_extension: Default::default(),
+                extension_runner: Default::default(),
             });
 
             // Auto-open the mini player while the main window is minimized,
@@ -1151,6 +1155,8 @@ pub fn run() {
             extensions::remove_extension,
             extensions::get_extension_settings,
             extensions::set_extension_setting,
+            extensions::search_extension,
+            extensions::get_extension_cover,
             get_recently_played,
             get_recently_added,
             list_genres,

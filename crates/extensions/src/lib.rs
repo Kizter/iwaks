@@ -5,6 +5,7 @@
 //! address, [`Registry::parse`] reads the list found there, and [`Package::open`]
 //! checks a downloaded `.iwx` before any of it is stored or run. [`sandbox`] runs
 //! the script, and [`net`] is the only way out for both.
+//! [`runner`] asks installed extensions and checks their answers.
 //! [`store`] keeps repos and installed extensions in the library database.
 //!
 //! A matching SHA-256 proves the file is the one the registry names. It says
@@ -16,6 +17,7 @@ mod names;
 pub mod net;
 mod package;
 mod registry;
+pub mod runner;
 pub mod sandbox;
 mod secret;
 pub mod store;

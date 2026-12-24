@@ -2848,6 +2848,70 @@ input[type="range"]:disabled {
   cursor: default;
 }
 
+/* ---------- search page (issue #47) ---------- */
+
+.search-page {
+  flex: none;
+  max-width: 760px;
+}
+.search-page .search-ico {
+  left: 14px;
+}
+.search-page input {
+  width: 100%;
+  padding: 11px 14px 11px 42px;
+  font-size: var(--font-lg);
+}
+/* Keeps its height while empty, so the results do not jump. */
+.search-hint {
+  flex: none;
+  min-height: 1.5em;
+  margin: 6px 0 14px;
+  font-size: var(--font-md);
+  color: var(--text-dim);
+}
+.search-group {
+  max-width: 960px;
+  padding-right: 14px; /* clear of the scrollbar */
+  margin-bottom: 28px;
+}
+.search-group h2 {
+  margin: 0;
+  font-family: var(--family-display);
+  font-weight: 400;
+  font-size: var(--font-2xl);
+  line-height: 1.5;
+}
+.result-list {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.result-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 8px;
+}
+/* Movements of one work often differ only at the end of the title. */
+.result-row .track-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.result-row .track-dur {
+  min-width: 44px;
+}
+.search-more {
+  margin-top: 8px;
+}
+.search-to-repo {
+  margin-top: 14px;
+}
+
 /* ---------- dialogs on <dialog> ---------- */
 
 .dialog {
