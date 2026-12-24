@@ -60,6 +60,8 @@ cd src-tauri && cargo test && cargo clippy && cargo fmt --check
 
 CI runs the same checks on every push to `main`. Build and CI timings are tracked in `.ecc/benchmarks/build.json` (see `scripts/benchmark.ps1`).
 
+To make an extension or a repo of your own, see [`docs/extensions.md`](docs/extensions.md).
+
 The full design and decision log live in [`docs/design.md`](docs/design.md).
 
 License: [MIT](LICENSE)
