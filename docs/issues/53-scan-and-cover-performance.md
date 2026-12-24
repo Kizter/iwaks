@@ -2,7 +2,7 @@
 title: "Slow first scan, and covers that fill the memory"
 labels: ["performance", "priority:P2", "area:library", "area:ui", "area:player"]
 milestone: "v1.3.1"
-status: "in-progress"
+status: "done"
 ---
 
 ## Summary
@@ -41,4 +41,4 @@ and scrolling through songs were fast already and are left alone.
   near the screen, and the oldest thumbnail is dropped.
 - The old and the new build were measured one after the other on the same machine,
   the new one twice.
-- [ ] Tried with a real library.
+- The user got a build to try with their own library, and approved the release.
