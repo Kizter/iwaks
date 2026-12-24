@@ -33,7 +33,7 @@ Everything ships together as v1.3.0.
       control and keyboard shortcut still works.
 - [x] **38** Home page: last played, recently added, playlists, empty state.
 - [x] **39** Mini player: new style, progress bar, title kept while paused.
-- [ ] **40** Settings grouped into Appearance, Audio and Library.
+- [x] **40** Settings grouped into Appearance, Audio and Library.
 
 **Done when:** every v0.3.0 feature is still reachable, both themes pass 4.5:1,
 and the user has approved the dev build.

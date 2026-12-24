@@ -822,7 +822,11 @@ function App() {
             onOpen={openFromHome}
           />
         ) : view.kind === "settings" ? (
-          <Settings />
+          <Settings
+            scanning={scanning || adding}
+            messages={messages}
+            onScan={() => void onScan()}
+          />
         ) : (
           <ComingSoon page={view.kind} />
         )}

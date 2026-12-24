@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import { DiscordLogo, Keyboard, NotePencil, PaintBrushBroad, SpeakerHigh } from "@phosphor-icons/react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   getAudioDevice,
   getAudioExclusive,
@@ -16,6 +15,7 @@ import {
   type AudioDevice,
 } from "./api";
 import { friendlyError } from "./format";
+import { ScrollArea } from "./scrollMemory";
 import {
   applyThemeMode,
   isThemeMode,
@@ -36,18 +36,30 @@ const SHORTCUTS: Array<{ keys: string; what: string }> = [
   { keys: "← / →", what: "Seek 10 seconds back / forward" },
   { keys: "Shift + ← / →", what: "Previous / next track" },
   { keys: "N", what: "Open Now Playing" },
-  { keys: "Escape", what: "Close Now Playing, pickers, and modals" },
+  { keys: "Escape", what: "Close the open panel, dialog or Now Playing" },
   { keys: "/", what: "Focus the search box" },
   { keys: "Alt + ↑ / ↓", what: "Move the queue item up / down" },
 ];
 
-/** Settings surface: one row per persisted flag, nothing that scans or plays. */
-export default function Settings() {
+type Group = "appearance" | "audio" | "library";
+
+/** Settings, grouped into Appearance, Audio, Library and Help (issue #40). */
+export default function Settings({
+  scanning,
+  messages,
+  onScan,
+}: {
+  scanning: boolean;
+  /** Scan progress and banners, shared with the Library page. */
+  messages: ReactNode;
+  onScan: () => void;
+}) {
   // `null` until the stored value arrives, so the switch never flashes the
   // wrong state (and stays disabled while the write is in flight).
   const [onlineCover, setOnline] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Shown in the group it belongs to, next to the control that failed.
+  const [error, setError] = useState<{ group: Group; text: string } | null>(null);
   const [logFile, setLogFile] = useState<string | null>(null);
   // Audio output (issues #23, #24, #33). `devices` is read once the page
   // mounts — not when the select is clicked. Fetching on the open gesture
@@ -110,7 +122,7 @@ export default function Settings() {
         if (alive) setDevices(list);
       })
       .catch((e: unknown) => {
-        if (alive) setError(`Couldn't list audio devices — ${friendlyError(e)}`);
+        if (alive) setError({ group: "audio", text: `Couldn't list audio devices - ${friendlyError(e)}` });
       });
     return () => {
       alive = false;
@@ -158,6 +170,7 @@ export default function Settings() {
   const pickTheme = (mode: ThemeMode) => {
     const previous = theme;
     setThemeMode(mode);
+    setError(null);
     // Applied here so the choice lands without waiting for the round trip. The
     // command emits `theme-changed` to every window, this one included, and
     // `applyThemeMode` owns the OS watcher in exactly one place — so picking a
@@ -166,25 +179,27 @@ export default function Settings() {
     void setTheme(mode).catch((e: unknown) => {
       setThemeMode(previous);
       if (previous) applyThemeMode(previous);
-      setError(`Couldn't save that setting — ${friendlyError(e)}`);
+      setError({ group: "appearance", text: `Couldn't save that setting - ${friendlyError(e)}` });
     });
   };
 
   const pickDevice = (name: string) => {
     const previous = device;
     setDevice(name);
+    setError(null);
     void setAudioDevice(name).catch((e: unknown) => {
       setDevice(previous);
-      setError(`Couldn't switch audio device — ${friendlyError(e)}`);
+      setError({ group: "audio", text: `Couldn't switch audio device - ${friendlyError(e)}` });
     });
   };
 
   const toggleExclusive = (next: boolean) => {
     const previous = exclusive;
     setExclusive(next);
+    setError(null);
     void setAudioExclusive(next).catch((e: unknown) => {
       setExclusive(previous);
-      setError(`Couldn't save that setting — ${friendlyError(e)}`);
+      setError({ group: "audio", text: `Couldn't save that setting - ${friendlyError(e)}` });
     });
   };
 
@@ -193,11 +208,12 @@ export default function Settings() {
   // disagree about what is saved.
   const commitCrossfade = (next: CrossfadeSettings, previous: CrossfadeSettings | null) => {
     setCrossfadeState(next);
+    setError(null);
     setFadeSeconds(next.seconds);
     void setCrossfade(next).catch((e: unknown) => {
       setCrossfadeState(previous);
       setFadeSeconds(previous ? previous.seconds : null);
-      setError(`Couldn't save that setting — ${friendlyError(e)}`);
+      setError({ group: "audio", text: `Couldn't save that setting - ${friendlyError(e)}` });
     });
   };
 
@@ -224,10 +240,17 @@ export default function Settings() {
     void setOnlineCover(next)
       .catch((e: unknown) => {
         setOnline(previous);
-        setError(`Couldn't save that setting — ${friendlyError(e)}`);
+        setError({ group: "library", text: `Couldn't save that setting - ${friendlyError(e)}` });
       })
       .finally(() => setSaving(false));
   };
+
+  const errorIn = (group: Group) =>
+    error?.group === group && (
+      <p className="set-error" role="alert">
+        {error.text}
+      </p>
+    );
 
   return (
     <>
@@ -236,57 +259,13 @@ export default function Settings() {
           <h1>Settings</h1>
         </div>
       </div>
-      <div className="set-scroll">
-        <section className="set-group" aria-labelledby="set-discord">
-          <h2 className="set-group-title" id="set-discord">
-            <DiscordLogo size={18} weight="fill" aria-hidden="true" />
-            Discord Rich Presence
-          </h2>
-
-          <div className="set-row">
-            <div className="set-text">
-              <span className="set-title" id="set-online-cover">
-                Online album art
-              </span>
-              <span className="set-note">
-                When a track starts, Iwaks looks the album up on iTunes so Discord can show the
-                real cover instead of the Iwaks logo. Artist and album tags go to Apple&apos;s
-                public search API; the answer is remembered per album, so nothing is asked twice.
-                Albums with no cover keep the logo.
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={onlineCover ?? false}
-              aria-labelledby="set-online-cover"
-              className={`switch${onlineCover ? " on" : ""}`}
-              disabled={onlineCover === null || saving}
-              onClick={() => toggle(!onlineCover)}
-            >
-              <span className="switch-knob" aria-hidden="true" />
-            </button>
-          </div>
-
-          {error && <p className="set-error">{error}</p>}
-        </section>
-
-        <section className="set-group" aria-labelledby="set-theme">
-          <h2 className="set-group-title" id="set-theme">
-            <PaintBrushBroad size={18} aria-hidden="true" />
-            Appearance
-          </h2>
-          <div className="set-row">
-            <div className="set-text">
-              <span className="set-title" id="set-theme-label">
-                Theme
-              </span>
-              <span className="set-note">
-                System follows your desktop&apos;s light/dark setting, even while
-                Iwaks is open.
-              </span>
-            </div>
-            <div className="segmented" role="group" aria-labelledby="set-theme-label">
+      {messages}
+      <ScrollArea memoryKey="settings">
+        <section className="set-group" aria-labelledby="set-appearance">
+          <h2 id="set-appearance">Appearance</h2>
+          {errorIn("appearance")}
+          <Row id="set-theme" title="Theme" note="System follows the light or dark setting of Windows.">
+            <div className="segmented" role="group" aria-labelledby="set-theme">
               {THEME_MODES.map((m) => (
                 <button
                   key={m.value}
@@ -300,29 +279,20 @@ export default function Settings() {
                 </button>
               ))}
             </div>
-          </div>
+          </Row>
         </section>
 
         <section className="set-group" aria-labelledby="set-audio">
-          <h2 className="set-group-title" id="set-audio">
-            <SpeakerHigh size={18} aria-hidden="true" />
-            Audio output
-          </h2>
-
-          <div className="set-row">
-            <div className="set-text">
-              <span className="set-title" id="set-device">
-                Output device
-              </span>
-              <span className="set-note">
-                Where playback goes. Your choice is remembered, and the list is read
-                again each time you open this page — so a device you just plugged
-                in is here.
-              </span>
-            </div>
+          <h2 id="set-audio">Audio</h2>
+          {errorIn("audio")}
+          <Row
+            id="set-device"
+            title="Output device"
+            note="The list is read each time you open this page, so a device you just plugged in is here."
+          >
             {/* Disabled only until the stored choice arrives, so the control
                 never flashes "System default" over a saved device. Never
-                disabled while the list loads — that is what kept the popup
+                disabled while the list loads - that is what kept the popup
                 from opening (issue #33). */}
             <select
               className="set-select"
@@ -338,75 +308,31 @@ export default function Settings() {
                 </option>
               ))}
             </select>
-          </div>
-
-          <div className="set-row">
-            <div className="set-text">
-              <span className="set-title" id="set-exclusive">
-                Exclusive mode
-              </span>
-              <span className="set-note">
-                Bit-perfect output for hi-res playback. It takes exclusive control
-                of the device, which silences other apps (YouTube, Discord) while
-                the exclusive stream is open. Off is the default, and the switch
-                applies straight away: turning it off hands the device back
-                without restarting Iwaks.
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={exclusive ?? false}
-              aria-labelledby="set-exclusive"
-              className={`switch${exclusive ? " on" : ""}`}
-              disabled={exclusive === null}
-              onClick={() => toggleExclusive(!exclusive)}
-            >
-              <span className="switch-knob" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="set-row">
-            <div className="set-text">
-              <span className="set-title" id="set-crossfade">
-                Crossfade
-              </span>
-              <span className="set-note">
-                Overlaps the end of one song with the start of the next. It takes
-                over as soon as the overlap reaches its halfway point, so
-                pressing pause, skipping or stopping always lands on the track you
-                can hear most of. Sample-accurate transitions are given up while
-                it's on — tracks stop being gapless — and it can't be combined
-                with exclusive output. Off is the default.
-                {exclusive
-                  ? " Exclusive mode is on, so crossfade stays inactive until you turn it off."
-                  : ""}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={crossfade?.enabled ?? false}
-              aria-labelledby="set-crossfade"
-              className={`switch${crossfade?.enabled ? " on" : ""}`}
-              disabled={crossfade === null}
-              onClick={() => toggleCrossfade(!crossfade?.enabled)}
-            >
-              <span className="switch-knob" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="set-row">
-            <div className="set-text">
-              <span className="set-title" id="set-fade-seconds">
-                Fade length
-              </span>
-              <span className="set-note">
-                How much of each song overlaps. Three seconds is a good starting
-                point; longer fades suit intros, shorter ones keep fast tracks
-                from being cut into.
-              </span>
-            </div>
+          </Row>
+          <Row
+            id="set-exclusive"
+            title="Exclusive mode"
+            note="Bit-perfect output for hi-res playback. Other apps are silent while Iwaks holds the device; turning this off hands it back straight away."
+          >
+            <Switch labelledBy="set-exclusive" on={exclusive} onChange={toggleExclusive} />
+          </Row>
+          <Row
+            id="set-crossfade"
+            title="Crossfade"
+            note={
+              "Overlaps the end of one song with the start of the next. Playback is not gapless while this is on." +
+              (exclusive
+                ? " Exclusive mode is on, so crossfade stays inactive until you turn it off."
+                : " It does not work together with exclusive mode.")
+            }
+          >
+            <Switch
+              labelledBy="set-crossfade"
+              on={crossfade && crossfade.enabled}
+              onChange={toggleCrossfade}
+            />
+          </Row>
+          <Row id="set-fade-seconds" title="Fade length" note="How much of the two songs overlaps.">
             <div className="set-slider">
               <input
                 type="range"
@@ -429,46 +355,119 @@ export default function Settings() {
                 {fadeSeconds ?? CROSSFADE_MIN}s
               </span>
             </div>
-          </div>
+          </Row>
         </section>
 
-        <section className="set-group" aria-labelledby="set-log">
-          <h2 className="set-group-title" id="set-log">
-            <NotePencil size={18} aria-hidden="true" />
-            Diagnostics
-          </h2>
-          <div className="set-row">
-            <div className="set-text">
-              <span className="set-title">Log file</span>
-              <span className="set-note">
-                Iwaks records playback, cover-art and presence events in a daily
-                log, and writes down the message and location if it ever panics.
-                Attach this file to a bug report.
-              </span>
-            </div>
+        <section className="set-group" aria-labelledby="set-library">
+          <h2 id="set-library">Library</h2>
+          {errorIn("library")}
+          <Row
+            id="set-folder"
+            title="Music folder"
+            note="Choose a folder to add its music. Choosing it again picks up new and changed files, and drops the ones you deleted."
+          >
+            <button
+              type="button"
+              className="btn-primary set-action"
+              disabled={scanning}
+              onClick={onScan}
+            >
+              {scanning ? "Scanning…" : "Scan a folder"}
+            </button>
+          </Row>
+          <Row
+            id="set-online-cover"
+            title="Album art on Discord"
+            note="Shows the real cover in your Discord status instead of the Iwaks logo. To find it, Iwaks sends the artist and album name to Apple's iTunes search, once per album."
+          >
+            <Switch
+              labelledBy="set-online-cover"
+              on={onlineCover}
+              disabled={saving}
+              onChange={toggle}
+            />
+          </Row>
+        </section>
+
+        <section className="set-group" aria-labelledby="set-help">
+          <h2 id="set-help">Help</h2>
+          <Row
+            id="set-log"
+            title="Log file"
+            note="A daily record of playback, cover art and Discord events. Attach it to a bug report."
+          >
             <code className="set-log-path">{logFile ?? "Not available"}</code>
+          </Row>
+          <div className="set-row set-row-keys">
+            <h3 className="set-title">Keyboard shortcuts</h3>
+            <dl className="set-keys">
+              {SHORTCUTS.map((s) => (
+                <div className="set-key-row" key={s.keys}>
+                  <dt>
+                    {s.keys.split(" / ").map((k) => (
+                      <kbd key={k}>{k}</kbd>
+                    ))}
+                  </dt>
+                  <dd>{s.what}</dd>
+                </div>
+              ))}
+            </dl>
           </div>
         </section>
-
-        <section className="set-group" aria-labelledby="set-keys">
-          <h2 className="set-group-title" id="set-keys">
-            <Keyboard size={18} aria-hidden="true" />
-            Keyboard shortcuts
-          </h2>
-          <dl className="set-keys">
-            {SHORTCUTS.map((s) => (
-              <div className="set-key-row" key={s.keys}>
-                <dt>
-                  {s.keys.split(" / ").map((k) => (
-                    <kbd key={k}>{k}</kbd>
-                  ))}
-                </dt>
-                <dd>{s.what}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      </div>
+      </ScrollArea>
     </>
+  );
+}
+
+/** One setting: name and explanation, with its control on the right. */
+function Row({
+  id,
+  title,
+  note,
+  children,
+}: {
+  /** Goes on the name, so the control can point at it. */
+  id: string;
+  title: string;
+  note: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="set-row">
+      <div className="set-text">
+        <h3 className="set-title" id={id}>
+          {title}
+        </h3>
+        <p className="set-note">{note}</p>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function Switch({
+  labelledBy,
+  on,
+  disabled = false,
+  onChange,
+}: {
+  labelledBy: string;
+  /** `null` until the stored value is known. */
+  on: boolean | null;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on ?? false}
+      aria-labelledby={labelledBy}
+      className={`switch${on ? " on" : ""}`}
+      disabled={on === null || disabled}
+      onClick={() => onChange(!on)}
+    >
+      <span className="switch-knob" aria-hidden="true" />
+    </button>
   );
 }
