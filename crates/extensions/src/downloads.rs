@@ -9,14 +9,14 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use iwaks_core::track::TagEdits;
 use iwaks_library::db::{Library, LibraryError};
 use iwaks_library::downloads::{DownloadRow, DownloadState, NewDownload};
-use iwaks_library::scan::add_file;
+use iwaks_library::scan::{add_file, WORKSPACE_PREFIX};
 use iwaks_log::Level;
 use iwaks_tags::fill::fill_missing;
 use iwaks_tags::read::read_unnamed;
@@ -25,7 +25,9 @@ use serde::Serialize;
 use crate::net::{Download, NetError, Network, Request};
 use crate::place::{claim, place_for};
 use crate::runner::{self, Choice, Resolved, Runner};
+use crate::sandbox::{CallError, Received, Report, Storage};
 use crate::store;
+use crate::{ExtensionError, Manifest};
 
 const AT_ONCE: usize = 3;
 /// Attempts that get no further before giving up.
@@ -53,6 +55,8 @@ pub struct Progress {
     pub id: i64,
     pub received: u64,
     pub total: Option<u64>,
+    /// For a file in many pieces, whose size nobody says.
+    pub percent: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -88,11 +92,13 @@ pub struct Item {
 /// One running download.
 #[derive(Default)]
 struct Job {
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
     checking: AtomicBool,
     received: AtomicU64,
     /// 0 while it is not known.
     total: AtomicU64,
+    /// The same.
+    percent: AtomicU8,
 }
 
 impl Job {
@@ -105,7 +111,26 @@ impl Job {
             id,
             received: self.received.load(Ordering::Relaxed),
             total: Some(self.total.load(Ordering::Relaxed)).filter(|n| *n > 0),
+            percent: Some(self.percent.load(Ordering::Relaxed)).filter(|n| *n > 0),
         }
+    }
+}
+
+/// A folder of the extension's own, removed whatever happens to the download.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        remove_folder(&self.0);
+    }
+}
+
+fn remove_folder(folder: &Path) {
+    match fs::remove_dir_all(folder) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            iwaks_log::line(Level::Warn, &format!("download folder not removed: {e}"));
+        }
+        _ => {}
     }
 }
 
@@ -145,6 +170,14 @@ impl From<LibraryError> for Stop {
     fn from(e: LibraryError) -> Self {
         Stop::Failed(format!("The library could not be updated: {e}"))
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ResolveError {
+    #[error(transparent)]
+    Extension(#[from] ExtensionError),
+    #[error(transparent)]
+    Call(#[from] CallError),
 }
 
 /// How a download ended.
@@ -202,9 +235,14 @@ impl Queue {
         queue
     }
 
-    /// What can be downloaded for a song. Blocks for up to 30 seconds.
-    pub fn resolve(&self, extension_id: &str, song_id: &str) -> Result<Resolved, String> {
-        self.0.resolve(extension_id, song_id)
+    /// What can be downloaded for a song, or `None` when the user has to
+    /// verify first. Blocks for up to 30 seconds.
+    pub fn resolve(&self, extension_id: &str, song_id: &str) -> Result<Option<Resolved>, String> {
+        match self.0.resolve(extension_id, song_id) {
+            Ok(resolved) => Ok(Some(resolved)),
+            Err(ResolveError::Call(CallError::NeedsVerification)) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     pub fn list(&self) -> Result<Vec<Item>, LibraryError> {
@@ -293,6 +331,7 @@ fn item(row: DownloadRow, job: Option<&Job>) -> Item {
                 id: row.id,
                 received: 0,
                 total: None,
+                percent: None,
             },
             |job| job.progress(row.id),
         ),
@@ -317,9 +356,16 @@ fn part_path(row: &DownloadRow) -> PathBuf {
     Path::new(&row.song.folder).join(format!("download-{}.part", row.id))
 }
 
+/// Where an extension made for Mornye saves the song. The scanner knows the
+/// name, so that an unfinished song does not get into the library.
+fn workspace_path(row: &DownloadRow) -> PathBuf {
+    Path::new(&row.song.folder).join(format!("{WORKSPACE_PREFIX}{}", row.id))
+}
+
 fn remove_part(row: Option<DownloadRow>) {
     if let Some(row) = row {
         let _ = fs::remove_file(part_path(&row));
+        remove_folder(&workspace_path(&row));
     }
 }
 
@@ -361,7 +407,9 @@ impl Inner {
         self.write_outcomes();
         loop {
             let mut running = self.running();
-            if running.len() >= AT_ONCE {
+            // A cancelled one may still wait for a server, but not in the way of
+            // others.
+            if running.values().filter(|j| !j.is_cancelled()).count() >= AT_ONCE {
                 return;
             }
             // An unwritten one would be started again and again.
@@ -383,7 +431,7 @@ impl Inner {
         }
     }
 
-    fn work(self: Arc<Self>, row: &DownloadRow, job: &Job) {
+    fn work(self: Arc<Self>, row: &DownloadRow, job: &Arc<Job>) {
         (self.notify)(Event::Changed);
         // A bug must not keep the place in the queue, or try forever.
         let result = catch_unwind(AssertUnwindSafe(|| self.run(row, job)))
@@ -415,11 +463,13 @@ impl Inner {
     }
 
     /// Returns the id of the new track.
-    fn run(&self, row: &DownloadRow, job: &Job) -> Result<i64, Stop> {
+    fn run(self: &Arc<Self>, row: &DownloadRow, job: &Arc<Job>) -> Result<i64, Stop> {
         let landed = lock(&self.landed).get(&row.id).cloned();
         if let Some(target) = landed.filter(|t| t.is_file()) {
             return self.add_to_library(row.id, target);
         }
+        // Left behind when Iwaks was stopped in the middle; it cannot go on.
+        remove_folder(&workspace_path(row));
         let song = &row.song;
         let manifest = store::load(&self.open()?, &song.extension_id)
             .map_err(|e| Stop::Failed(e.to_string()))?
@@ -427,7 +477,7 @@ impl Inner {
         // Asked again each time: addresses may only work for a while.
         let resolved = self
             .resolve(&song.extension_id, &song.song_id)
-            .map_err(Stop::Failed)?;
+            .map_err(|e| Stop::Failed(e.to_string()))?;
         let choice = resolved
             .options
             .iter()
@@ -435,8 +485,7 @@ impl Inner {
             .ok_or_else(|| Stop::Failed("This quality is not offered any more.".into()))?;
 
         fs::create_dir_all(&song.folder)?;
-        let part = part_path(row);
-        self.fetch(&Network::of(&manifest), choice, &part, row, job)?;
+        let (part, _workspace) = self.obtain(&manifest, row, choice, job)?;
 
         job.checking.store(true, Ordering::Relaxed);
         (self.notify)(Event::Changed);
@@ -446,9 +495,27 @@ impl Inner {
             let _ = fs::remove_file(&part);
             Stop::Failed("What was downloaded is not a music file Iwaks can play.".into())
         };
+        if crate::fmp4::is_encrypted(&part) {
+            let _ = fs::remove_file(&part);
+            let why = "This song only comes encrypted, and Iwaks does not decrypt songs.";
+            return Err(Stop::Failed(why.into()));
+        }
         read_unnamed(&part).map_err(not_music)?;
 
-        let cover = resolved.cover_url.and_then(|url| {
+        // The extension may have had to wait for the user to verify before it
+        // could tell what the song is.
+        let resolved = if choice.url.is_none() && resolved.tags.title.is_empty() {
+            self.resolve(&song.extension_id, &song.song_id)
+                .unwrap_or(resolved)
+        } else {
+            resolved
+        };
+        let found_cover = || song.cover_url.as_deref()?.parse().ok();
+        let cover_url = match manifest.mornye {
+            Some(_) => resolved.cover_url.or_else(found_cover),
+            None => resolved.cover_url,
+        };
+        let cover = cover_url.and_then(|url| {
             let picture = runner::cover(&manifest, &url).unwrap_or_else(|e| {
                 iwaks_log::line(Level::Warn, &format!("no cover for the download: {e}"));
                 None
@@ -474,6 +541,73 @@ impl Inner {
         self.add_to_library(row.id, target)
     }
 
+    /// Get the song into a file: from the address the extension gave, or for
+    /// an extension made for Mornye, saved by the extension itself into a
+    /// folder of its own.
+    fn obtain(
+        self: &Arc<Self>,
+        manifest: &Manifest,
+        row: &DownloadRow,
+        choice: &Choice,
+        job: &Arc<Job>,
+    ) -> Result<(PathBuf, Option<RemoveOnDrop>), Stop> {
+        if choice.url.is_some() {
+            let part = part_path(row);
+            self.fetch(&Network::of(manifest), choice, &part, row, job)?;
+            return Ok((part, None));
+        }
+        let song = &row.song;
+        let workspace = workspace_path(row);
+        fs::create_dir_all(&workspace)?;
+        let guard = RemoveOnDrop(workspace.clone());
+        let library = self.open().map_err(|e| Stop::Failed(e.to_string()))?;
+        let extension =
+            store::load(&library, &song.extension_id).map_err(|e| Stop::Failed(e.to_string()))?;
+        drop(library);
+        let before = extension.storage.clone();
+        // Clears what an earlier try got, until the first bytes arrive.
+        (self.notify)(Event::Progress(job.progress(row.id)));
+        let saved = self.runner.download(
+            extension,
+            &song.song_id,
+            &choice.id,
+            &workspace,
+            Arc::clone(&job.cancelled),
+            self.report(row.id, job),
+        );
+        match saved {
+            Ok((path, storage)) => {
+                self.keep_storage(&song.extension_id, &before, &storage);
+                Ok((path, Some(guard)))
+            }
+            Err(e) => {
+                drop(guard);
+                if job.is_cancelled() {
+                    Err(Stop::Cancelled)
+                } else {
+                    Err(Stop::Failed(e.to_string()))
+                }
+            }
+        }
+    }
+
+    /// Passes on how far an extension's own download is.
+    fn report(self: &Arc<Self>, id: i64, job: &Arc<Job>) -> Report {
+        let (this, job) = (Arc::clone(self), Arc::clone(job));
+        let told: Mutex<Option<Instant>> = Mutex::default();
+        Arc::new(move |got: Received| {
+            job.received.store(got.bytes, Ordering::Relaxed);
+            job.total.store(got.total.unwrap_or(0), Ordering::Relaxed);
+            job.percent
+                .store(got.percent.unwrap_or(0), Ordering::Relaxed);
+            let mut told = lock(&told);
+            if told.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {
+                *told = Some(Instant::now());
+                (this.notify)(Event::Progress(job.progress(id)));
+            }
+        })
+    }
+
     fn add_to_library(&self, id: i64, file: PathBuf) -> Result<i64, Stop> {
         match self.save(|l| add_file(l, &file)) {
             Ok(track_id) => {
@@ -492,25 +626,27 @@ impl Inner {
         }
     }
 
-    fn resolve(&self, extension_id: &str, song_id: &str) -> Result<Resolved, String> {
-        let library = self.open().map_err(|e| e.to_string())?;
-        let extension = store::load(&library, extension_id).map_err(|e| e.to_string())?;
+    fn resolve(&self, extension_id: &str, song_id: &str) -> Result<Resolved, ResolveError> {
+        let library = self.open().map_err(ExtensionError::from)?;
+        let extension = store::load(&library, extension_id)?;
         drop(library);
         let before = extension.storage.clone();
-        let (resolved, storage) = self
-            .runner
-            .resolve(extension, song_id)
-            .map_err(|e| e.to_string())?;
-        if storage != before {
-            let saved = self
-                .open()
-                .map_err(Into::into)
-                .and_then(|l| store::save_storage(&l, extension_id, &storage));
-            if let Err(e) = saved {
-                iwaks_log::line(Level::Warn, &format!("extension storage: {e}"));
-            }
-        }
+        let (resolved, storage) = self.runner.resolve(extension, song_id)?;
+        self.keep_storage(extension_id, &before, &storage);
         Ok(resolved)
+    }
+
+    fn keep_storage(&self, extension_id: &str, before: &Storage, storage: &Storage) {
+        if storage == before {
+            return;
+        }
+        let saved = self
+            .open()
+            .map_err(Into::into)
+            .and_then(|l| store::save_changes(&l, extension_id, before, storage));
+        if let Err(e) = saved {
+            iwaks_log::line(Level::Warn, &format!("extension storage: {e}"));
+        }
     }
 
     /// Write to the database, however long someone else is using it.
@@ -577,7 +713,12 @@ impl Inner {
         id: i64,
         job: &Job,
     ) -> Result<(), Stop> {
-        let mut request = Request::get(choice.url.clone());
+        let Some(url) = choice.url.clone() else {
+            return Err(Stop::Failed(
+                "This download needs an address from the extension.".into(),
+            ));
+        };
+        let mut request = Request::get(url);
         request.headers = choice.headers.clone();
         request.headers.retain(|(name, _)| {
             !name.eq_ignore_ascii_case("range") && !name.eq_ignore_ascii_case("if-range")
@@ -697,7 +838,8 @@ fn resume_point(part: &Path) -> u64 {
     length.saturating_sub(1) / STEP * STEP
 }
 
-fn length(answer: &Download) -> Option<u64> {
+/// The size of the file, if the server says so.
+pub(crate) fn length(answer: &Download) -> Option<u64> {
     if answer.header("content-encoding").is_some() {
         return None;
     }
@@ -959,6 +1101,106 @@ mod tests {
     }
 
     #[test]
+    fn a_mornye_extension_saves_the_song_itself() {
+        let folder = TempDir::new("queue-mornye-download");
+        let port = serve(Arc::new(|path, request, stream| match path {
+            "/cover" => send(stream, "200 OK", b"\xff\xd8\xff picture"),
+            "/a" => send_file(stream, request, "v1", &silent_wav(100_000)),
+            _ => send(stream, "404 Not Found", b""),
+        }));
+        let script = format!(
+            r#"registerExtension({{
+                getTrack: function (id) {{
+                    return {{ id: id, name: "Song " + id, artists: [{{ name: "AC/DC" }}],
+                        album_name: "Album", track_number: 1, release_date: "1999-01-01",
+                        images: [{{ url: "http://127.0.0.1:{port}/cover" }}] }};
+                }},
+                download: function (id, quality, path, onProgress) {{
+                    var saved = file.download("http://127.0.0.1:{port}/" + id, path + ".wav", {{}});
+                    if (!saved.success) return {{ success: false, error_message: saved.error }};
+                    onProgress(100);
+                    return {{ success: true, file_path: saved.path }};
+                }}
+            }});"#
+        );
+        let manifest = Manifest::from_package(
+            serde_json::json!({
+                "name": "demo", "displayName": "Demo Music", "version": "1.0.0",
+                "minAppVersion": "99.0.0",
+                "permissions": { "network": ["127.0.0.1"], "allowHttp": true, "file": true, "storage": true },
+                "qualityOptions": [{ "id": "wav", "label": "WAV" }],
+                "searchBehavior": { "filters": [{ "id": "tracks" }] }
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let row = ExtensionRow {
+            id: "demo".into(),
+            repo_url: String::new(),
+            manifest: serde_json::to_string(&manifest).unwrap(),
+            icon: None,
+            enabled: true,
+        };
+        let mut library = Library::open(&db(&folder)).unwrap();
+        library.install_extension(&row, &script, &[]).unwrap();
+        drop(library);
+        let events = Arc::default();
+        let queue = open(&folder, Arc::clone(&events));
+        let music = folder.0.join("Music");
+        let id = queue
+            .add(&NewDownload {
+                extension_id: "demo".into(),
+                song_id: "a".into(),
+                option_id: "wav".into(),
+                quality: "WAV".into(),
+                title: "Song a".into(),
+                album: Some("Album".into()),
+                folder: music.to_string_lossy().into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let start = Instant::now();
+        let item = loop {
+            let item = queue
+                .list()
+                .unwrap()
+                .into_iter()
+                .find(|i| i.progress.id == id)
+                .unwrap();
+            if matches!(item.phase, Phase::Saved | Phase::Failed | Phase::Cancelled) {
+                break item;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "{item:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(item.phase, Phase::Saved, "{item:?}");
+        assert!(item.track_id.is_some());
+        let sized = |event: &Event| matches!(event, Event::Progress(p) if p.total > Some(100_000));
+        assert!(events.lock().unwrap().iter().any(sized), "no progress told");
+
+        let expected = music.join("AC-DC").join("Album").join("01 - Song a.wav");
+        assert!(expected.is_file());
+        assert!(fs::metadata(&expected).unwrap().len() >= 100_000);
+        let tracks = Library::open(&db(&folder)).unwrap().all_tracks().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Song a");
+        assert_eq!(tracks[0].artist.as_deref(), Some("AC/DC"));
+        assert_eq!(
+            iwaks_tags::cover::read_cover(Path::new(&tracks[0].path))
+                .unwrap()
+                .unwrap()
+                .data,
+            b"\xff\xd8\xff picture"
+        );
+        // The extension's own folder is gone once the song has been placed.
+        assert!(!music.read_dir().unwrap().flatten().any(|entry| entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("iwaks-download-")));
+    }
+
+    #[test]
     fn a_lost_connection_is_continued() {
         let file = large();
         let sent = file.clone();
@@ -983,7 +1225,7 @@ mod tests {
         // No tags, so the file can be compared byte for byte.
         let row = w.library().add_download(&w.song("a")).unwrap();
         let row = w.library().download(row).unwrap().unwrap();
-        let choice = w.queue.resolve("demo", "a").unwrap().options.remove(0);
+        let choice = w.queue.0.resolve("demo", "a").unwrap().options.remove(0);
         fs::create_dir_all(w.music()).unwrap();
         let domains = crate::testing::manifest(&["127.0.0.1"], true);
         w.queue

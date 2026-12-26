@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { searchExtension } from "./api";
+import { searchExtension, verifyExtension } from "./api";
 import { extensionError } from "./format";
 import type { FoundSong } from "./types";
 
@@ -10,6 +10,8 @@ export interface SourceResults {
   error: string | null;
   /** The page to ask for next: after an error the same one, `null` at the end. */
   nextPage: number | null;
+  /** The user has to verify in the browser, or is doing so. */
+  verify: "needed" | "waiting" | null;
 }
 
 export interface Search {
@@ -25,9 +27,17 @@ export interface Search {
   ask: (ids: string[]) => void;
   /** The next page, or the one that failed. */
   more: (id: string) => void;
+  /** Verify in the browser, then search. */
+  verify: (id: string) => void;
 }
 
-const START: SourceResults = { songs: [], loading: true, error: null, nextPage: 1 };
+const START: SourceResults = {
+  songs: [],
+  loading: true,
+  error: null,
+  nextPage: 1,
+  verify: null,
+};
 
 /**
  * The Search page's state (issue #47). It lives above the page, because asking
@@ -40,6 +50,8 @@ export function useSearch(): Search {
   // The search that counts; an answer to an older one is dropped.
   const current = useRef<{ text: string } | null>(null);
   const asked = useRef(new Set<string>());
+  // Opening the page again starts another wait; only the last one counts.
+  const attempts = useRef<Record<string, number>>({});
 
   const load = useCallback(async (id: string, page: number) => {
     const search = current.current;
@@ -51,9 +63,13 @@ export function useSearch(): Search {
         return { ...all, [id]: { ...old, ...change(old) } };
       });
     };
-    update(() => ({ loading: true, error: null }));
+    update(() => ({ loading: true, error: null, verify: null }));
     try {
       const answer = await searchExtension(id, search.text, page);
+      if (answer.needsVerification) {
+        update(() => ({ loading: false, verify: "needed", nextPage: page }));
+        return;
+      }
       update(({ songs }) => {
         // A list that moved between two pages can repeat a song.
         const known = new Set(songs.map((s) => s.id));
@@ -93,5 +109,30 @@ export function useSearch(): Search {
     [results, load],
   );
 
-  return { text, setText, submitted, submit, results, ask, more };
+  const verify = useCallback(
+    async (id: string) => {
+      const search = current.current;
+      const attempt = (attempts.current[id] ?? 0) + 1;
+      attempts.current[id] = attempt;
+      const change = (to: Partial<SourceResults>) => {
+        if (current.current !== search) return;
+        setResults((all) => (all[id]?.verify ? { ...all, [id]: { ...all[id], ...to } } : all));
+      };
+      change({ verify: "waiting", error: null });
+      try {
+        await verifyExtension(id);
+      } catch (e) {
+        if (attempts.current[id] === attempt) {
+          change({ verify: "needed", error: extensionError(e) });
+        }
+        return;
+      }
+      if (attempts.current[id] !== attempt) return;
+      // Whatever is searched for by now.
+      void load(id, 1);
+    },
+    [load],
+  );
+
+  return { text, setText, submitted, submit, results, ask, more, verify };
 }

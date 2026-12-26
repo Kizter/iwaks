@@ -4,6 +4,9 @@
 //! make sense are kept: one odd song does not spoil the others.
 
 use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,8 +15,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use url::Url;
 
+use crate::mornye::normalize;
 use crate::net::{NetError, Network, Request};
-use crate::sandbox::{Action, CallError, Limits, Sandbox, Storage};
+use crate::sandbox::{Action, CallError, CallOptions, Limits, Report, Sandbox, Storage};
 use crate::store::Runnable;
 use crate::Manifest;
 
@@ -24,6 +28,8 @@ const MAX_QUALITIES: usize = 8;
 const MAX_OPTIONS: usize = 20;
 const MAX_COVER_BYTES: u64 = 5 * 1024 * 1024;
 const COVER_TIME: Duration = Duration::from_secs(20);
+/// A song may take a while; the server going silent is what stops it sooner.
+const DOWNLOAD_TIME: Duration = Duration::from_secs(30 * 60);
 
 /// A song an extension found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -46,6 +52,9 @@ pub struct Song {
 pub struct SearchPage {
     pub items: Vec<Song>,
     pub next_page: Option<u32>,
+    /// Nothing was searched: the user has to verify first, see
+    /// [`Runner::verify`].
+    pub needs_verification: bool,
 }
 
 /// What can be downloaded for a song.
@@ -69,9 +78,11 @@ pub struct Choice {
     pub bit_depth: Option<i64>,
     pub sample_rate: Option<i64>,
     pub size_bytes: Option<u64>,
-    /// The page has no use for these, and they may hold a token.
+    /// The page has no use for these, and they may hold a token. `None` when
+    /// the extension downloads the file itself, as extensions made for Mornye
+    /// may (see [`Runner::download`]).
     #[serde(skip)]
-    pub url: Url,
+    pub url: Option<Url>,
     #[serde(skip)]
     pub headers: Vec<(String, String)>,
 }
@@ -93,13 +104,37 @@ impl Runner {
     ) -> Result<(SearchPage, Storage), CallError> {
         let sandbox = self.sandbox(extension.manifest, &extension.script);
         let args = json!({ "query": query, "page": page });
+        let before = extension.storage.clone();
         let output = sandbox.call(
             Action::Search,
             &args,
             &extension.settings,
             extension.storage,
-        )?;
-        Ok((search_page(&output.value)?, output.storage))
+        );
+        match output {
+            Ok(output) => Ok((search_page(&output.value)?, output.storage)),
+            Err(CallError::NeedsVerification) => {
+                let page = SearchPage {
+                    items: Vec::new(),
+                    next_page: None,
+                    needs_verification: true,
+                };
+                Ok((page, before))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Open the page where the user proves to be human, and wait until they
+    /// did. Blocks for up to six minutes.
+    pub fn verify(manifest: &Manifest) -> Result<(), String> {
+        crate::mornye::verify(manifest)
+    }
+
+    /// Remove the sessions [`Self::verify`] and downloads saved for an
+    /// extension, when it is removed itself.
+    pub fn forget_sessions(id: &str) -> std::io::Result<()> {
+        crate::mornye::forget_sessions(id)
     }
 
     /// Ask what can be downloaded for a song. Like [`Self::search`] otherwise.
@@ -108,6 +143,7 @@ impl Runner {
         extension: Runnable,
         song_id: &str,
     ) -> Result<(Resolved, Storage), CallError> {
+        let mornye = extension.manifest.mornye.is_some();
         let sandbox = self.sandbox(extension.manifest, &extension.script);
         let output = sandbox.call(
             Action::Resolve,
@@ -115,7 +151,46 @@ impl Runner {
             &extension.settings,
             extension.storage,
         )?;
-        Ok((resolved(&output.value)?, output.storage))
+        Ok((resolved(&output.value, mornye)?, output.storage))
+    }
+
+    /// Let an extension made for Mornye save the song itself, into `workspace`
+    /// and nowhere else. Returns the file it saved, and the storage to save.
+    /// Blocks for up to [`DOWNLOAD_TIME`]; `cancel` stops it at the next step,
+    /// and `report` is told about every one.
+    pub fn download(
+        &self,
+        extension: Runnable,
+        song_id: &str,
+        option_id: &str,
+        workspace: &Path,
+        cancel: Arc<AtomicBool>,
+        report: Report,
+    ) -> Result<(PathBuf, Storage), CallError> {
+        let sandbox = self.sandbox(extension.manifest, &extension.script);
+        let output = sandbox.call_with(
+            Action::Download,
+            &json!({
+                "id": song_id,
+                "quality": option_id,
+                "option": option_id,
+                "path": workspace.join("audio").to_string_lossy(),
+            }),
+            &extension.settings,
+            extension.storage,
+            CallOptions {
+                workspace: Some(workspace.to_path_buf()),
+                cancel: Some(cancel),
+                time: Some(DOWNLOAD_TIME),
+                report: Some(report),
+            },
+        )?;
+        let said = output.value["path"].as_str().unwrap_or_default();
+        let saved = saved_file(workspace, said).ok_or(CallError::NotUnderstood)?;
+        // Opus in WebM and MP4 in fragments are not files Iwaks' library can
+        // read; the same audio in Ogg and in one piece is.
+        let saved = crate::webm::make_playable(&saved);
+        Ok((crate::fmp4::make_playable(&saved), output.storage))
     }
 
     fn sandbox(&self, manifest: Manifest, script: &str) -> Arc<Sandbox> {
@@ -137,6 +212,7 @@ fn search_page(answer: &Value) -> Result<SearchPage, CallError> {
         next_page: answer["nextPage"]
             .as_u64()
             .and_then(|n| u32::try_from(n).ok()),
+        needs_verification: false,
     })
 }
 
@@ -161,7 +237,38 @@ fn song(item: &Value) -> Option<Song> {
     })
 }
 
-fn resolved(answer: &Value) -> Result<Resolved, CallError> {
+/// The file the extension says it saved, if it is really inside `workspace`;
+/// otherwise the one file there, as an extension may leave out the name.
+fn saved_file(workspace: &Path, said: &str) -> Option<PathBuf> {
+    let root = normalize(workspace);
+    if !said.trim().is_empty() {
+        let asked = Path::new(said);
+        let full = if asked.is_absolute() {
+            asked.to_path_buf()
+        } else {
+            root.join(asked)
+        };
+        let path = normalize(&full);
+        if path.starts_with(&root) && path.is_file() {
+            return Some(path);
+        }
+    }
+    let mut found = Vec::new();
+    let mut todo = vec![root.clone()];
+    while let Some(folder) = todo.pop() {
+        for entry in fs::read_dir(&folder).ok()?.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                todo.push(path);
+            } else if path.is_file() {
+                found.push(path);
+            }
+        }
+    }
+    (found.len() == 1).then(|| found.remove(0))
+}
+
+fn resolved(answer: &Value, allow_extension_download: bool) -> Result<Resolved, CallError> {
     let options = answer["options"]
         .as_array()
         .ok_or(CallError::NotUnderstood)?;
@@ -169,7 +276,7 @@ fn resolved(answer: &Value) -> Result<Resolved, CallError> {
     Ok(Resolved {
         options: options
             .iter()
-            .filter_map(choice)
+            .filter_map(|item| choice(item, allow_extension_download))
             .take(MAX_OPTIONS)
             .collect(),
         tags: TagEdits {
@@ -186,8 +293,12 @@ fn resolved(answer: &Value) -> Result<Resolved, CallError> {
     })
 }
 
-fn choice(item: &Value) -> Option<Choice> {
+fn choice(item: &Value, allow_extension_download: bool) -> Option<Choice> {
     let headers = item["headers"].as_object().into_iter().flatten();
+    let url = item["url"].as_str().and_then(|u| u.parse().ok());
+    if url.is_none() && !allow_extension_download {
+        return None;
+    }
     Some(Choice {
         id: text(&item["id"])?,
         label: text(&item["label"])?,
@@ -195,7 +306,7 @@ fn choice(item: &Value) -> Option<Choice> {
         bit_depth: item["bitDepth"].as_i64(),
         sample_rate: item["sampleRate"].as_i64(),
         size_bytes: item["sizeBytes"].as_u64(),
-        url: item["url"].as_str()?.parse().ok()?,
+        url,
         headers: headers
             .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
             .collect(),
@@ -317,7 +428,7 @@ mod tests {
             "tags": { "title": "T", "trackNo": 3, "year": "1999", "genre": "" },
             "coverUrl": "nonsense"
         });
-        let r = resolved(&answer).unwrap();
+        let r = resolved(&answer, false).unwrap();
         assert_eq!(r.options.len(), 1);
         assert_eq!(r.options[0].headers, [("X-Key".into(), "k".into())]);
         assert_eq!((r.tags.title.as_str(), r.tags.track_no), ("T", Some(3)));
@@ -325,11 +436,11 @@ mod tests {
         let shown = serde_json::to_string(&r.options).unwrap();
         assert!(!shown.contains("a.org") && !shown.contains("X-Key"));
 
-        assert!(resolved(&json!({ "options": [] }))
+        assert!(resolved(&json!({ "options": [] }), false)
             .unwrap()
             .options
             .is_empty());
-        assert_eq!(resolved(&json!({})), Err(CallError::NotUnderstood));
+        assert_eq!(resolved(&json!({}), false), Err(CallError::NotUnderstood));
     }
 
     #[test]

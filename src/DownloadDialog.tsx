@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { addDownload, getDownloadOptions } from "./api";
+import { addDownload, getDownloadOptions, verifyExtension } from "./api";
 import { Dialog } from "./Dialog";
 import { byLine, extensionError, formatBytes, formatRate } from "./format";
 import type { DownloadOption, ExtensionManifest, FoundSong } from "./types";
@@ -21,12 +21,17 @@ export function DownloadDialog({
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [verify, setVerify] = useState<"needed" | "waiting" | null>(null);
 
   useEffect(() => {
     let alive = true;
     getDownloadOptions(source.id, song.id)
       .then((list) => {
         if (!alive) return;
+        if (list === null) {
+          setVerify("needed");
+          return;
+        }
         const last = localStorage.getItem(remembered(source.id));
         setOptions(list);
         setChosen((list.find((o) => o.id === last) ?? list[0])?.id ?? null);
@@ -64,16 +69,36 @@ export function DownloadDialog({
     }
   };
 
+  const openPage = async () => {
+    setError(null);
+    setVerify("waiting");
+    try {
+      await verifyExtension(source.id);
+      setVerify(null);
+      setAttempt((n) => n + 1);
+    } catch (e) {
+      setError(extensionError(e));
+      setVerify("needed");
+    }
+  };
+
   // Once there is something to choose, Enter is enough to go on.
   const focus = useCallback((button: HTMLButtonElement | null) => button?.focus(), []);
 
-  const failed = error !== null && options === null;
+  const failed = error !== null && options === null && verify === null;
   return (
     <Dialog title={song.title} onClose={onClose}>
       <p className="dialog-note">{byLine(song.artist, song.album)}</p>
       {song.license && <p className="dialog-note">{song.license}</p>}
       <form onSubmit={(e) => void submit(e)}>
-        {options === null && !failed && (
+        {verify && (
+          <p className="download-wait" role="status">
+            {verify === "waiting"
+              ? "Finish the verification in your browser."
+              : `${source.name} wants to know that you are human first.`}
+          </p>
+        )}
+        {options === null && !failed && !verify && (
           <p className="download-wait" role="status">
             Asking {source.name} what it has. This can take a few seconds.
           </p>
@@ -117,7 +142,16 @@ export function DownloadDialog({
           <button type="button" className="btn-ghost" onClick={onClose}>
             {options?.length === 0 ? "Close" : "Cancel"}
           </button>
-          {failed ? (
+          {verify ? (
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={verify === "waiting"}
+              onClick={() => void openPage()}
+            >
+              Verify in browser
+            </button>
+          ) : failed ? (
             <button
               type="button"
               className="btn-primary"

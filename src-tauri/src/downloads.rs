@@ -95,15 +95,20 @@ pub struct Wanted {
     cover_url: Option<String>,
 }
 
-/// The qualities a song can be downloaded in.
+/// The qualities a song can be downloaded in, or `null` when the user has to
+/// verify first.
 #[tauri::command]
 pub async fn get_download_options(
     extension_id: String,
     song_id: String,
     state: State<'_, AppState>,
-) -> Result<Vec<Choice>, String> {
+) -> Result<Option<Vec<Choice>>, String> {
     let queue = Arc::clone(&state.downloads);
-    crate::extensions::waiting(move || Ok(queue.resolve(&extension_id, &song_id)?.options)).await
+    crate::extensions::waiting(move || {
+        let resolved = queue.resolve(&extension_id, &song_id)?;
+        Ok(resolved.map(|r| r.options))
+    })
+    .await
 }
 
 /// Returns the id of the download.

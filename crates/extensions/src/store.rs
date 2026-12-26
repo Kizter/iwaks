@@ -4,6 +4,7 @@
 //! [`prepare`] downloads and checks a package, and [`install`] saves that same
 //! package after its permissions were shown.
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use iwaks_library::db::{Library, LibraryError};
@@ -268,7 +269,7 @@ pub fn settings(library: &Library, id: &str) -> Result<Vec<SettingState>> {
                 is_set: value.is_some(),
                 value: match setting.kind {
                     SettingKind::Secret => Value::Null,
-                    _ => value.unwrap_or_default(),
+                    _ => value.or(setting.default.clone()).unwrap_or_default(),
                 },
                 setting,
             }
@@ -346,15 +347,37 @@ pub fn load(library: &Library, id: &str) -> Result<Runnable> {
     let code = library
         .extension_code(id)?
         .ok_or(ExtensionError::NotFound)?;
+    let mut manifest = extension.manifest;
+    let mut settings = manifest.default_settings();
+    settings.extend(setting_values(library, &manifest)?);
+    manifest.allow_entered_hosts(&settings);
     Ok(Runnable {
-        settings: setting_values(library, &extension.manifest)?,
-        manifest: extension.manifest,
+        settings,
+        manifest,
         script: code.script,
         storage: serde_json::from_str(&code.storage).unwrap_or_default(),
     })
 }
 
-pub fn save_storage(library: &Library, id: &str, storage: &Storage) -> Result<()> {
+/// Save what a call changed in the storage it was given. Other calls may have
+/// saved something since, which stays: a download can take half an hour.
+pub fn save_changes(library: &Library, id: &str, before: &Storage, after: &Storage) -> Result<()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    if before == after {
+        return Ok(());
+    }
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(code) = library.extension_code(id)? else {
+        return Ok(()); // removed in the meantime
+    };
+    let mut storage: Storage = serde_json::from_str(&code.storage).unwrap_or_default();
+    storage.retain(|key, _| after.contains_key(key) || !before.contains_key(key));
+    let changed = after.iter().filter(|(k, v)| before.get(*k) != Some(*v));
+    storage.extend(changed.map(|(k, v)| (k.clone(), v.clone())));
+    save_storage(library, id, &storage)
+}
+
+fn save_storage(library: &Library, id: &str, storage: &Storage) -> Result<()> {
     let json =
         serde_json::to_string(storage).map_err(|e| ExtensionError::Storage(e.to_string()))?;
     Ok(library.save_extension_storage(id, &json)?)
@@ -455,6 +478,28 @@ mod tests {
         get(&mut library, &web, REPO).unwrap();
         assert_eq!(state(&library), Status::Installed);
         save_storage(&library, "demo", &[("n".into(), "1".into())].into()).unwrap();
+        // A long call saves only what it changed itself.
+        let map = |pairs: &[(&str, &str)]| -> Storage {
+            let owned = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+            owned.collect()
+        };
+        let before = map(&[("n", "1"), ("gone", "x")]);
+        save_storage(
+            &library,
+            "demo",
+            &map(&[("n", "1"), ("gone", "x"), ("token", "new")]),
+        )
+        .unwrap();
+        save_changes(
+            &library,
+            "demo",
+            &before,
+            &map(&[("n", "1"), ("mine", "2")]),
+        )
+        .unwrap();
+        let storage = load(&library, "demo").unwrap().storage;
+        assert_eq!(storage, map(&[("n", "1"), ("token", "new"), ("mine", "2")]));
+
         library.set_extension_enabled("demo", false).unwrap();
         assert_eq!(load(&library, "demo"), Err(ExtensionError::NotFound));
 

@@ -508,6 +508,7 @@ describe("downloads outside the Search page (issue #50)", () => {
       error: null,
       received: 0,
       total: null,
+      percent: null,
       trackId: null,
     } as const;
     m.getDownloads.mockResolvedValue([item]);

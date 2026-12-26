@@ -8,6 +8,7 @@ use serde_json::Value;
 use url::Url;
 
 use crate::address::check_https;
+use crate::mornye;
 use crate::{DisplayName, ExtensionError, ExtensionId};
 
 const FORMAT: &str = "iwaks-registry";
@@ -43,8 +44,11 @@ impl Registry {
         }
         // The format comes first: a list made for another app should be named as
         // such, not reported as a missing field.
-        let json: Value = serde_json::from_slice(without_bom(bytes))
+        let mut json: Value = serde_json::from_slice(without_bom(bytes))
             .map_err(|_| ExtensionError::NotIwaksRegistry)?;
+        if mornye::is_registry(&json) {
+            json = mornye::registry(&json, FORMAT);
+        }
         if json.get("format").and_then(Value::as_str) != Some(FORMAT) {
             return Err(ExtensionError::NotIwaksRegistry);
         }

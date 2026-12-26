@@ -136,6 +136,15 @@ impl Network {
         )
     }
 
+    /// The same hosts, for a server that may be silent for longer than usual.
+    pub(crate) fn patient(manifest: &Manifest, patience: Duration) -> Self {
+        Self::new(
+            Some(manifest.domains.clone()),
+            manifest.local_network,
+            patience,
+        )
+    }
+
     fn new(domains: Option<Vec<DomainPattern>>, local: bool, patience: Duration) -> Self {
         let config = Config::builder()
             .http_status_as_error(false)

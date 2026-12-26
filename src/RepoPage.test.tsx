@@ -64,7 +64,7 @@ describe("repo page (issue #45)", () => {
   });
 
   it("shows the reason for a refusal as it is, and keeps what was typed", async () => {
-    const reason = "This is not an Iwaks repo. Repos made for other apps do not work here.";
+    const reason = "This is not an Iwaks or Mornye repo. Repos made for other apps do not work here.";
     m.addRepo.mockRejectedValue(reason);
     render(<RepoPage />);
     await userEvent.type(screen.getByLabelText("Repo address"), "example.org/x{Enter}");
@@ -121,6 +121,24 @@ describe("repo page (issue #45)", () => {
     expect(box.getByRole("heading", { level: 2 })).toHaveTextContent("Update Demo to 1.1.0?");
     const domains = box.getAllByRole("listitem").map((li) => li.textContent);
     expect(domains).toEqual(["example.org", "*.other.netNew"]);
+  });
+
+  it("says that a Mornye extension may reach the server the user enters", async () => {
+    m.getExtensions.mockResolvedValue(overview("updateAvailable", true));
+    const server = { key: "server_url", label: "Server URL", type: "text", grantsNetwork: true } as const;
+    m.prepareExtension.mockResolvedValue({
+      manifest: manifest({ version: "1.1.0", domains: [], settings: [server], mornye: {} }),
+      repoUrl: REPO,
+      icon: null,
+      replaces: manifest(),
+    });
+    render(<RepoPage />);
+    const installed = within(await screen.findByRole("region", { name: "Installed" }));
+    await userEvent.click(installed.getByRole("button", { name: "Update Demo" }));
+    const box = await dialog();
+    expect(box.getByText("It can connect to")).toBeInTheDocument();
+    expect(box.getByRole("listitem")).toHaveTextContent("The server you enter as “Server URL”New");
+    expect(box.getByText(/made for Mornye/)).toBeInTheDocument();
   });
 
   it("says why a download was refused next to its button, and can try again", async () => {
