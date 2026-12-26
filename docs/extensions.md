@@ -220,7 +220,7 @@ same limits and the same rule that only listed domains can be reached.
 | `getDownloadUrl` | Asked once for each of the `qualityOptions`, with the `preparedContext` of its `getTrack` result. With no `qualityOptions`, one `DEFAULT` quality is asked for. |
 | `download` | Asked when `getDownloadUrl` gave no address, inside a folder of its own for that download. Each quality can then download the song itself. |
 | WebM/Opus output | Turned into Ogg/Opus, so the library can play it. |
-| `file` | Works only inside that download's folder: `download`, `exists`, `read`, `readBytes`, `write`, `writeBytes`, `copy`, `move`, `delete` and `getSize`. `downloadSegments` joins plain segments, one after another. |
+| `file` | Works only inside that download's folder: `download`, `exists`, `read`, `readBytes`, `write`, `writeBytes`, `copy`, `move`, `delete` and `getSize`. It reads at most 64 MB at once, and writes at most 16 GB in all. `downloadSegments` joins plain segments, one after another. |
 | `signedSession`, `session` | There: `signedFetch`, `status`, `clear` and `completeGrant`, for `GET` and `POST`. See below. Without `signedSession` in the manifest they fail with a message. |
 | FFmpeg, OAuth | Not there. Each function exists and fails with a message that says so. Only `ffmpeg.convert` with `codec: "copy"` works: it moves the file as it is. |
 | `utils.decrypt`, `file.transformPatternedBlocks`, a `decryption` in the answer | Not there. Songs that arrive encrypted cannot be downloaded. |
@@ -232,7 +232,7 @@ same limits and the same rule that only listed domains can be reached.
 | Cookies between requests | Not kept. An extension that needs one sets its own `Cookie` header. |
 | `permissions.network` | `domains`, at most 40. |
 | `"*"` in it | Not allowed. Instead it may reach the server entered in a setting with `url` in its key, and is refused when it has none. |
-| `grantsNetwork` | The server entered in that setting may be reached. The user is told so before installing. |
+| `grantsNetwork` | The server entered in that setting may be reached. The user is told so before installing. A `default` address is left out: the user has to enter it. |
 | `permissions.allowHttp` | `localNetwork`. `http://` still reaches the local network only. |
 | Settings | `boolean` is a toggle, `secret: true` a secret, `button` is left out, and everything else is text, including `select`. |
 | `minAppVersion` | Ignored, as it is a version of Mornye. |
@@ -249,8 +249,10 @@ signed. Iwaks signs them outside the sandbox, so the script never sees the key.
   page offers a *Verify in browser* button.
 - The session is kept in `%APPDATA%\com.iwaks.app\signed_sessions`, encrypted
   with the Windows account's key like a secret setting. It is renewed while it is
-  used. Deleting the file means verifying again.
-- The gateway has to be in the extension's list of domains, and may take up to
+  used. Deleting the file means verifying again. Every extension has a session of
+  its own, even when two use the same gateway.
+- `baseUrl` has to be `https://` and in the extension's list of domains, and every
+  endpoint has to start with `/`; otherwise the package is refused. The gateway may take up to
   two minutes to answer instead of 30 seconds.
 - Requests carry the `User-Agent` the gateway expects from Mornye's own app,
   `SpotiFLAC-Mobile`, not the one of Iwaks.
