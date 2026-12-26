@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { getExtensionSettings, installExtension, setExtensionSetting } from "./api";
 import { Dialog } from "./Dialog";
+import { forgetFeeds } from "./feeds";
 import { extensionError, repoLabel } from "./format";
 import { Switch } from "./Switch";
 import type { ExtensionManifest, ExtensionSetting, PendingExtension } from "./types";
@@ -24,6 +25,7 @@ export function InstallDialog({
     setError(null);
     try {
       await installExtension(manifest.id, manifest.version);
+      forgetFeeds(manifest.id);
       onInstalled();
     } catch (e) {
       setError(extensionError(e));
@@ -135,6 +137,7 @@ export function SettingsDialog({
       for (const [key, value] of Object.entries(drafts)) {
         await setExtensionSetting(manifest.id, key, value);
       }
+      forgetFeeds(manifest.id);
       onClose();
     } catch (e) {
       setError(extensionError(e));

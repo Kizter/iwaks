@@ -87,7 +87,7 @@ beforeEach(() => {
   localStorage.clear();
   m.getPicks.mockResolvedValue({ quick: [], mixes: [], recommended: [] });
   m.listGenres.mockResolvedValue([]);
-  m.browseExtension.mockResolvedValue({ shelves: [], categories: [] });
+  m.browseExtension.mockResolvedValue({ shelves: [], categories: [], needsVerification: false });
   localStorage.clear();
   vi.spyOn(console, "error").mockImplementation(() => {});
   m.searchTracks.mockResolvedValue([]);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import { getExtensions, playTracks, searchTracks } from "./api";
+import { attempt } from "./attempt";
 import type { MenuHandler } from "./Card";
 import { Cover } from "./Cover";
 import { DownloadDialog } from "./DownloadDialog";
@@ -324,7 +325,7 @@ function LocalResults({
                 aria-label={`Play ${t.title}, ${t.artist ?? "Unknown artist"}`}
                 onClick={() => {
                   onPlay();
-                  void playTracks(tracks, i);
+                  void attempt(() => playTracks(tracks, i));
                 }}
                 onContextMenu={(e) => onMenu(t, e)}
               >

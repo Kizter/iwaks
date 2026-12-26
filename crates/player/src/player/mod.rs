@@ -752,13 +752,33 @@ impl Player {
     /// anything else is pure bookkeeping; removing the playing track hands over
     /// to the track that took its slot, or stops when nothing follows.
     pub fn remove_queue_at(&self, position: usize) {
+        self.remove_where(|_, _| Some(position));
+    }
+
+    /// Remove a file from the queue, wherever it is in there. True when it was.
+    pub fn remove_path(&self, path: &str) -> bool {
+        let mut removed = false;
+        while self.remove_where(|queue, tracks| {
+            queue
+                .ordered_indices()
+                .iter()
+                .position(|&i| tracks.get(i).is_some_and(|t| t.path == path))
+        }) {
+            removed = true;
+        }
+        removed
+    }
+
+    fn remove_where(&self, find: impl Fn(&Queue, &[Track]) -> Option<usize>) -> bool {
         // One critical section (queue → tracks, the order used everywhere else)
         // so no reader can observe a queue and a track list from different edits.
         let (was_current, new_current) = {
             let mut q = self.queue.lock().unwrap();
             let mut tracks = self.tracks.lock().unwrap();
-            let Some(track) = q.track_at(position) else {
-                return;
+            let Some((position, track)) =
+                find(&q, &tracks).and_then(|at| Some((at, q.track_at(at)?)))
+            else {
+                return false;
             };
             let was_current = q.current() == Some(track);
             let next = q.without_position(position);
@@ -767,15 +787,15 @@ impl Player {
             (was_current, q.current())
         };
 
-        if was_current {
-            match new_current {
-                Some(track) => self.advance_to(track),
-                None => self.push(Cmd::Stop),
-            }
-        } else {
-            self.push(Cmd::Refresh);
+        match new_current {
+            // Nothing was playing, and nothing starts by itself.
+            Some(_) if self.stopped.load(Ordering::SeqCst) => self.push(Cmd::Refresh),
+            Some(track) if was_current => self.advance_to(track),
+            None if was_current => self.push(Cmd::Stop),
+            _ => self.push(Cmd::Refresh),
         }
         self.invalidate_queue();
+        true
     }
 
     /// Empty the session queue and stop playback. Repeat and shuffle survive,

@@ -266,6 +266,8 @@ export interface FoundCard extends FoundSong {
 export interface Feed {
   shelves: Array<{ title: string | null; items: FoundCard[] }>;
   categories: Array<{ name: string; coverUrl: string | null }>;
+  /** Nothing was asked: the user has to verify in the browser first. */
+  needsVerification: boolean;
 }
 
 export interface SearchAnswer {

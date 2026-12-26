@@ -51,6 +51,7 @@ import {
   type Arrangements,
   type SortId,
 } from "./arrange";
+import { attempt, onFailedAttempt } from "./attempt";
 import { AddToPlaylistDialog } from "./AddToPlaylistDialog";
 import { Card, Cards, Mosaic } from "./Card";
 import { Cover } from "./Cover";
@@ -284,6 +285,8 @@ function App() {
     };
   }, []);
 
+  useEffect(() => onFailedAttempt(setPlayerError), []);
+
   // Playback: initial state + live updates / init errors.
   useEffect(() => {
     let disposed = false;
@@ -321,7 +324,7 @@ function App() {
       if (ownsKeys(el) || el.tagName === "BUTTON") return;
       if (e.code === "Space") {
         e.preventDefault();
-        void playerTogglePlay();
+        void attempt(playerTogglePlay);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -435,6 +438,8 @@ function App() {
     catchFocus(document.querySelector<HTMLElement>(".main h1, .main h2"));
   }, [page, tracks, plDetail]);
 
+  const shownView = useRef(view);
+  shownView.current = view;
   const refreshPlaylists = useCallback(async () => {
     try {
       const list = await listPlaylists();
@@ -446,6 +451,8 @@ function App() {
           return;
         }
         const detail = await getPlaylistTracks(current.id);
+        // Another playlist may be open by now.
+        if (shownView.current !== view) return;
         setPlDetail({ name: current.name, tracks: detail ?? [] });
       }
     } catch (e) {
@@ -591,7 +598,13 @@ function App() {
       const t = addTarget;
       if (!t) return;
       const id = await createPlaylist(name);
-      await addToPlaylist(id, t.id);
+      try {
+        await addToPlaylist(id, t.id);
+      } catch (e) {
+        // Or its name would be taken when trying again.
+        await deletePlaylist(id).catch((left: unknown) => console.error(left));
+        throw e;
+      }
       setNotice(`Created playlist with “${t.title}”`);
       setAddTarget(null);
       await refreshPlaylists();
@@ -714,7 +727,9 @@ function App() {
         {(i) => {
           const t = list[i];
           const play = () =>
-            void (t.path === loadedPath ? playerTogglePlay() : playTracks(list, i));
+            void attempt(() =>
+              t.path === loadedPath ? playerTogglePlay() : playTracks(list, i),
+            );
           return (
             <Card
               key={t.id}
@@ -749,8 +764,9 @@ function App() {
                 onPlay={
                   p.trackCount > 0
                     ? () =>
-                        void getPlaylistTracks(p.id).then((list) => {
-                          if (list?.length) void playTracks(list, 0);
+                        void attempt(async () => {
+                          const list = await getPlaylistTracks(p.id);
+                          if (list?.length) await playTracks(list, 0);
                         })
                     : undefined
                 }
@@ -778,7 +794,7 @@ function App() {
               art={<Cover track={g.tracks[0]} />}
               layout={layout}
               onOpen={() => setView({ kind, key: g.key })}
-              onPlay={() => void playTracks(sortInside(g.tracks, kind), 0)}
+              onPlay={() => attempt(() => playTracks(sortInside(g.tracks, kind), 0))}
             />
           );
         }}
@@ -841,7 +857,7 @@ function App() {
   const onPlay = useCallback(
     (index: number) => {
       if (index < 0 || index >= activeTracks.length) return;
-      void playTracks(activeTracks, index);
+      void attempt(() => playTracks(activeTracks, index));
     },
     [activeTracks],
   );
@@ -886,9 +902,9 @@ function App() {
       setView((v) =>
         v.kind === "mix" ? { ...v, tracks: v.tracks.filter((t) => t.id !== track.id) } : v,
       );
-      if (view.kind !== "mix") void refreshPlaylists();
+      void refreshPlaylists();
     },
-    [view.kind, refreshPlaylists],
+    [refreshPlaylists],
   );
   const menuItems = (track: Track): MenuItem[] => {
     const items: MenuItem[] = [

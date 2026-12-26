@@ -556,6 +556,14 @@ impl Library {
         Ok(deleted)
     }
 
+    /// Wait until nothing else is writing, or fail when that takes too long.
+    pub fn wait_for_writers(&mut self) -> Result<(), LibraryError> {
+        self.conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?
+            .commit()?;
+        Ok(())
+    }
+
     /// Where the file of a track is, or `None` when it left the library.
     pub fn track_path(&self, id: i64) -> Result<Option<String>, LibraryError> {
         Ok(self

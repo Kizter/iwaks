@@ -108,6 +108,9 @@ fn pick(tracks: &[Track], heard: &HashMap<i64, Heard>, now: i64) -> Picks {
 struct Taste {
     artists: HashMap<String, (String, f64)>,
     genres: HashMap<String, (String, f64)>,
+    /// The highest number in each.
+    top_artist: f64,
+    top_genre: f64,
 }
 
 impl Taste {
@@ -115,6 +118,8 @@ impl Taste {
         let mut taste = Self {
             artists: HashMap::new(),
             genres: HashMap::new(),
+            top_artist: 0.0,
+            top_genre: 0.0,
         };
         for track in tracks {
             let add = |all: &mut HashMap<String, (String, f64)>, name: &str| {
@@ -125,6 +130,11 @@ impl Taste {
             artists(track).for_each(|name| add(&mut taste.artists, name));
             genres(track).for_each(|name| add(&mut taste.genres, name));
         }
+        let top = |all: &HashMap<String, (String, f64)>| {
+            all.values().map(|(_, w)| *w).fold(0.0, f64::max)
+        };
+        taste.top_artist = top(&taste.artists);
+        taste.top_genre = top(&taste.genres);
         taste
     }
 
@@ -132,9 +142,9 @@ impl Taste {
     fn likes(&self, track: &Track) -> f64 {
         fn best<'a>(
             all: &HashMap<String, (String, f64)>,
+            top: f64,
             names: impl Iterator<Item = &'a str>,
         ) -> f64 {
-            let top = all.values().map(|(_, w)| *w).fold(0.0, f64::max);
             let own = names
                 .filter_map(|n| all.get(&n.to_lowercase()))
                 .map(|(_, w)| *w)
@@ -145,7 +155,8 @@ impl Taste {
                 0.0
             }
         }
-        best(&self.artists, artists(track)) + best(&self.genres, genres(track))
+        best(&self.artists, self.top_artist, artists(track))
+            + best(&self.genres, self.top_genre, genres(track))
     }
 }
 
@@ -159,12 +170,24 @@ fn ranked(all: &HashMap<String, (String, f64)>) -> Vec<(&String, &String)> {
 /// Mixes around artists and genres in turn, the most listened to first.
 fn mixes(tracks: &[Track], taste: &Taste, day: i64) -> Vec<Mix> {
     let today = |list: &mut Vec<&Track>| list.sort_by_key(|t| shuffled(t.id, day));
-    let has = |t: &Track, name: &str| artists(t).any(|a| a.to_lowercase() == name);
+    // Looking through all songs for every artist would take seconds.
+    let mut by_artist = HashMap::<String, Vec<&Track>>::new();
+    let mut by_genre = HashMap::<String, Vec<&Track>>::new();
+    for track in tracks {
+        for name in artists(track)
+            .map(str::to_lowercase)
+            .collect::<HashSet<_>>()
+        {
+            by_artist.entry(name).or_default().push(track);
+        }
+        for name in genres(track).map(str::to_lowercase).collect::<HashSet<_>>() {
+            by_genre.entry(name).or_default().push(track);
+        }
+    }
     let mut around_artists = ranked(&taste.artists)
         .into_iter()
         .filter_map(|(name, shown)| {
-            let (mut own, others): (Vec<&Track>, Vec<&Track>) =
-                tracks.iter().partition(|t| has(t, name));
+            let mut own = by_artist.get(name)?.clone();
             if own.len() < 2 {
                 return None;
             }
@@ -173,9 +196,13 @@ fn mixes(tracks: &[Track], taste: &Taste, day: i64) -> Vec<Mix> {
                 .flat_map(|t| genres(t))
                 .map(str::to_lowercase)
                 .collect();
-            let mut others: Vec<&Track> = others
-                .into_iter()
-                .filter(|t| genres(t).any(|g| alike.contains(&g.to_lowercase())))
+            let mut known: HashSet<i64> = own.iter().map(|t| t.id).collect();
+            let mut others: Vec<&Track> = alike
+                .iter()
+                .filter_map(|genre| by_genre.get(genre))
+                .flatten()
+                .copied()
+                .filter(|t| known.insert(t.id))
                 .collect();
             today(&mut own);
             today(&mut others);
@@ -186,10 +213,7 @@ fn mixes(tracks: &[Track], taste: &Taste, day: i64) -> Vec<Mix> {
     let mut around_genres = ranked(&taste.genres)
         .into_iter()
         .filter_map(|(name, shown)| {
-            let mut own: Vec<&Track> = tracks
-                .iter()
-                .filter(|t| genres(t).any(|g| g.to_lowercase() == *name))
-                .collect();
+            let mut own = by_genre.get(name)?.clone();
             today(&mut own);
             mix(shown, own, day)
         });
@@ -328,6 +352,22 @@ mod tests {
             titles[..2].iter().all(|t| t.starts_with('a')),
             "the same artist first: {titles:?}"
         );
+    }
+
+    #[test]
+    fn a_large_library_does_not_keep_home_waiting() {
+        let tracks: Vec<Track> = (0..20_000)
+            .map(|i| Track {
+                id: i,
+                path: format!("{i}"),
+                artist: Some(format!("Artist {}", i / 2)),
+                ..Track::default()
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        pick(&tracks, &HashMap::new(), NOW);
+        // About 0.1 s even without optimizations; it was minutes.
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     #[test]

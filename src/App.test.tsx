@@ -83,7 +83,7 @@ beforeEach(() => {
     mixes: [{ name: "Ann", tracks: tracks.slice(5, 9) }],
     recommended: [tracks[30]],
   });
-  m.browseExtension.mockResolvedValue({ shelves: [], categories: [] });
+  m.browseExtension.mockResolvedValue({ shelves: [], categories: [], needsVerification: false });
   m.readCover.mockResolvedValue(null);
   m.getLyrics.mockResolvedValue(null);
   m.getAudioDevice.mockResolvedValue("");
@@ -367,6 +367,15 @@ describe("failures are shown (issue #52)", () => {
     await screen.findByText("Song 0", { selector: ".track-title" });
   });
 
+  it("says so when a play button does nothing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(api).playTracks.mockRejectedValueOnce("playback is unavailable");
+    await open();
+    await tab("Albums");
+    await userEvent.click(await screen.findByRole("button", { name: "Play Red" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Playback is unavailable");
+  });
+
   it("says so when a search fails and the old rows stay", async () => {
     await open();
     vi.mocked(api).searchTracks.mockRejectedValueOnce("database is locked");
@@ -572,6 +581,15 @@ describe("deleting a song", () => {
       expect(screen.queryByText("Song 0", { selector: ".track-title" })).toBeNull(),
     );
     expect(m.playTracks).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when Windows asked too and the answer was no", async () => {
+    vi.mocked(api).deleteTrack.mockResolvedValueOnce(false);
+    await open();
+    const dialog = await askToDelete();
+    await userEvent.click(dialog.getByRole("button", { name: "Move to Recycle Bin" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(/is in the Recycle Bin/)).toBeNull();
   });
 
   it("keeps the song and says why when its file cannot be moved", async () => {

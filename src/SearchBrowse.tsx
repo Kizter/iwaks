@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { CaretLeft, ClockCounterClockwise, DownloadSimple } from "@phosphor-icons/react";
 import { getPicks, listGenres, playTracks } from "./api";
+import { attempt } from "./attempt";
 import { Card, Shelf, type MenuHandler } from "./Card";
 import { Cover } from "./Cover";
-import { useFeed } from "./feeds";
+import { useFeed, type FeedState } from "./feeds";
 import { FoundCover } from "./FoundCover";
 import { FoundList, type FoundActions } from "./FoundList";
 import type { ExtensionManifest, FoundCard, Track } from "./types";
@@ -143,8 +144,8 @@ export function SearchBrowse({
               title={t.title}
               sub={t.artist ?? "Unknown artist"}
               art={<Cover track={t} />}
-              onOpen={() => void playTracks(recommended, i)}
-              onPlay={() => void playTracks(recommended, i)}
+              onOpen={() => attempt(() => playTracks(recommended, i))}
+              onPlay={() => attempt(() => playTracks(recommended, i))}
               onMenu={(e) => onMenu(t, e)}
             />
           ))}
@@ -244,16 +245,10 @@ function Suggestions({
   actions: FoundActions;
   onOpen: (opened: Opened) => void;
 }) {
-  const { feed, error, retry } = useFeed(source.id);
-  if (error) {
-    return (
-      <p className="feed-note">
-        No suggestions from {source.name} right now.
-        <button type="button" className="btn-ghost" title={error} onClick={retry}>
-          Try again
-        </button>
-      </p>
-    );
+  const state = useFeed(source.id);
+  const { feed } = state;
+  if (state.error || state.verify) {
+    return <FeedProblem source={source} what="suggestions" state={state} />;
   }
   if (!feed) {
     return (
@@ -296,6 +291,39 @@ function Suggestions({
         </Shelf>
       )}
     </>
+  );
+}
+
+/** Why there is nothing from an extension, and what can be done about it. */
+function FeedProblem({
+  source,
+  what,
+  state: { error, verify, retry, onVerify },
+}: {
+  source: ExtensionManifest;
+  what: string;
+  state: FeedState;
+}) {
+  return (
+    <p className="feed-note">
+      {verify === "waiting"
+        ? `Finish the verification for ${source.name} in your browser.`
+        : verify
+          ? `${source.name} wants to know that you are human before it shows ${what}.`
+          : `No ${what} from ${source.name} right now.`}
+      <button
+        type="button"
+        className="btn-ghost"
+        title={error ?? undefined}
+        onClick={verify ? onVerify : retry}
+      >
+        {verify === "waiting"
+          ? "Open the page again"
+          : verify
+            ? "Verify in browser"
+            : "Try again"}
+      </button>
+    </p>
   );
 }
 
@@ -355,26 +383,21 @@ function GenrePlaylists({
   actions: FoundActions;
   onOpen: (opened: Opened) => void;
 }) {
-  const { feed, error, retry } = useFeed(source.id, "category", name);
-  if (!feed && !error) {
+  const state = useFeed(source.id, "category", name);
+  const { feed } = state;
+  if (state.error || state.verify) {
+    return <FeedProblem source={source} what="playlists" state={state} />;
+  }
+  if (!feed) {
     return (
       <p className="feed-note" role="status">
         Looking for playlists in {source.name}…
       </p>
     );
   }
-  const cards = feed?.shelves.flatMap((shelf) => shelf.items) ?? [];
+  const cards = feed.shelves.flatMap((shelf) => shelf.items);
   if (cards.length === 0) {
-    return (
-      <p className="feed-note">
-        No playlists from {source.name}.
-        {error && (
-          <button type="button" className="btn-ghost" title={error} onClick={retry}>
-            Try again
-          </button>
-        )}
-      </p>
-    );
+    return <p className="feed-note">No playlists from {source.name}.</p>;
   }
   return (
     <div className="search-group">
@@ -402,7 +425,8 @@ function Inside({
   onBack: () => void;
   onSearch: (text: string) => void;
 }) {
-  const { feed, error, retry } = useFeed(source.id, opened.kind, opened.id);
+  const state = useFeed(source.id, opened.kind, opened.id);
+  const { feed, error, retry } = state;
   return (
     <section aria-label={opened.title}>
       <header className="detail-head">
@@ -420,7 +444,9 @@ function Inside({
           {opened.sub && <p className="detail-sub">{opened.sub}</p>}
         </div>
       </header>
-      {error ? (
+      {state.verify ? (
+        <FeedProblem source={source} what="this" state={state} />
+      ) : error ? (
         <div className="repo-empty">
           <p className="set-error" role="alert">
             {error}

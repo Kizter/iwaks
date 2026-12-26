@@ -49,8 +49,9 @@ async function loadThumb(path: string): Promise<string | null> {
     const thumb = url && (await shrink(url).catch(() => url));
     remember(path, thumb);
     return thumb;
-  } catch {
-    remember(path, null);
+  } catch (e) {
+    // Not remembered: the next time may work.
+    console.error(e);
     return null;
   }
 }

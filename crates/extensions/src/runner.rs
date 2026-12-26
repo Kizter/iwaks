@@ -99,6 +99,8 @@ pub struct Category {
 pub struct Feed {
     pub shelves: Vec<Shelf>,
     pub categories: Vec<Category>,
+    /// As in [`SearchPage`].
+    pub needs_verification: bool,
 }
 
 /// What can be downloaded for a song.
@@ -190,9 +192,13 @@ impl Runner {
             extension.storage,
         ) {
             Ok(output) => Ok((feed(&output.value), output.storage)),
-            // Searching says so, with a button to do it.
-            Err(CallError::MissingFunction(_) | CallError::NeedsVerification) => {
-                Ok((Feed::default(), before))
+            Err(CallError::MissingFunction(_)) => Ok((Feed::default(), before)),
+            Err(CallError::NeedsVerification) => {
+                let feed = Feed {
+                    needs_verification: true,
+                    ..Feed::default()
+                };
+                Ok((feed, before))
             }
             Err(e) => Err(e),
         }
@@ -315,6 +321,7 @@ fn feed(answer: &Value) -> Feed {
             })
             .take(MAX_CATEGORIES)
             .collect(),
+        needs_verification: false,
     }
 }
 

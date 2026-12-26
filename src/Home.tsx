@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pause, Play } from "@phosphor-icons/react";
 import {
   getPicks,
@@ -9,6 +9,7 @@ import {
   playerTogglePlay,
   playTracks,
 } from "./api";
+import { attempt } from "./attempt";
 import { Card, Mosaic, Shelf, type MenuHandler } from "./Card";
 import { Cover } from "./Cover";
 import { OnboardingState } from "./EmptyStates";
@@ -68,17 +69,20 @@ export function Home({
   const [data, setData] = useState<HomeData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const loads = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++loads.current;
     try {
       const [picks, played, added] = await Promise.all([
         getPicks(),
         getRecentlyPlayed(PLAYED),
         getRecentlyAdded(ADDED),
       ]);
+      if (mine !== loads.current) return;
       setData({ ...picks, played, added });
       setError(null);
     } catch (e) {
-      setError(friendlyError(e));
+      if (mine === loads.current) setError(friendlyError(e));
     }
   }, []);
 
@@ -94,7 +98,7 @@ export function Home({
         if (disposed) u();
         else unlisten = u;
       })
-      .catch(() => {});
+      .catch((e: unknown) => console.error(e));
     return () => {
       disposed = true;
       unlisten?.();
@@ -115,8 +119,9 @@ export function Home({
   const isPlaying = (t: Track) => loaded?.path === t.path && !playerState!.paused;
   const play = (tracks: Track[], index: number) => {
     // Already loaded: carry on where it is instead of starting over.
-    if (loaded?.path === tracks[index].path) void playerTogglePlay();
-    else void playTracks(tracks, index);
+    void attempt(() =>
+      loaded?.path === tracks[index].path ? playerTogglePlay() : playTracks(tracks, index),
+    );
   };
   const songs = (tracks: Track[]) =>
     tracks.map((t, i) => (
@@ -144,7 +149,7 @@ export function Home({
         </div>
       </div>
       {messages}
-      {error ? (
+      {error && !data ? (
         <div className="error-state">
           <h2>Couldn't load your music</h2>
           <p>{error}</p>
@@ -152,7 +157,13 @@ export function Home({
             Try again
           </button>
         </div>
-      ) : data === null ? null : data.added.length === 0 ? (
+      ) : data === null ? (
+        <div className="shelf-row home-wait" aria-hidden="true">
+          {Array.from({ length: 6 }, (_, i) => (
+            <div key={i} className="card-skeleton" />
+          ))}
+        </div>
+      ) : data.added.length === 0 ? (
         <OnboardingState scanning={scanning} onScan={onScan} />
       ) : (
         <ScrollArea memoryKey="home">
@@ -194,7 +205,7 @@ export function Home({
                   sub={mixLine(mix)}
                   art={<Mosaic tracks={mix.tracks} />}
                   onOpen={() => onOpen({ kind: "mix", name: mix.name, tracks: mix.tracks })}
-                  onPlay={() => void playTracks(mix.tracks, 0)}
+                  onPlay={() => attempt(() => playTracks(mix.tracks, 0))}
                 />
               ))}
             </Shelf>
@@ -234,7 +245,7 @@ export function Home({
                   sub={`${p.trackCount.toLocaleString()} ${p.trackCount === 1 ? "song" : "songs"}`}
                   art={<PlaylistArt playlist={p} />}
                   onOpen={() => onOpen({ kind: "playlist", id: p.id })}
-                  onPlay={p.trackCount > 0 ? () => void playPlaylist(p.id) : undefined}
+                  onPlay={p.trackCount > 0 ? () => void attempt(() => playPlaylist(p.id)) : undefined}
                 />
               ))}
             </Shelf>

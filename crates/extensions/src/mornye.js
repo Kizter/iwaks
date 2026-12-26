@@ -637,8 +637,11 @@
       name: category?.name,
       coverUrl: category?.image_url || null,
     }));
-    const problem = home?.error ?? genres?.error;
-    if (shelves.length + categories.length === 0 && problem) throw new Error(problem);
+    const problem = home?.error ?? genres?.error ?? logged ?? unanswered;
+    if (problem && shelves.every((shelf) => shelf.items.length === 0)) {
+      if (categories.length === 0) throw new Error(problem);
+      native.log("getHomeFeed: " + problem);
+    }
     return { shelves, categories };
   };
 

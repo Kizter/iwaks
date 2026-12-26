@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { browseExtension } from "./api";
+import { browseExtension, verifyExtension } from "./api";
 import { extensionError } from "./format";
 import type { Feed } from "./types";
 
@@ -16,32 +16,65 @@ function load(source: string, kind: string | null, id: string | null): Promise<F
   feeds.delete(key);
   feeds.set(key, { at: Date.now(), feed });
   if (feeds.size > MAX_FEEDS) feeds.delete(feeds.keys().next().value!);
-  // The next time may work.
-  feed.catch(() => feeds.delete(key));
+  const drop = () => {
+    if (feeds.get(key)?.feed === feed) feeds.delete(key);
+  };
+  // The next time may work, or have something.
+  feed.then((f) => {
+    if (f.shelves.length + f.categories.length === 0) drop();
+  }, drop);
   return feed;
 }
 
+/** Ask again next time, as the extension or its settings changed. */
+export function forgetFeeds(source: string) {
+  for (const key of [...feeds.keys()]) {
+    if (JSON.parse(key)[0] === source) feeds.delete(key);
+  }
+}
+
+const NOTHING = { feed: null, error: null, verify: null };
+
+export interface FeedState {
+  feed: Feed | null;
+  error: string | null;
+  /** The user has to verify in the browser, or is doing so. */
+  verify: "needed" | "waiting" | null;
+  retry: () => void;
+  onVerify: () => void;
+}
+
 /** What an extension suggests, or what is inside one of its albums and so on. */
-export function useFeed(source: string, kind: string | null = null, id: string | null = null) {
-  const [state, setState] = useState<{ feed: Feed | null; error: string | null }>({
-    feed: null,
-    error: null,
-  });
+export function useFeed(
+  source: string,
+  kind: string | null = null,
+  id: string | null = null,
+): FeedState {
+  const [state, setState] = useState<Pick<FeedState, "feed" | "error" | "verify">>(NOTHING);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let alive = true;
-    setState({ feed: null, error: null });
+    setState(NOTHING);
     load(source, kind, id)
       .then((feed) => {
-        if (alive) setState({ feed, error: null });
+        if (!alive) return;
+        setState(
+          feed.needsVerification ? { ...NOTHING, verify: "needed" } : { ...NOTHING, feed },
+        );
       })
       .catch((e: unknown) => {
-        if (alive) setState({ feed: null, error: extensionError(e) });
+        if (alive) setState({ ...NOTHING, error: extensionError(e) });
       });
     return () => {
       alive = false;
     };
   }, [source, kind, id, attempt]);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
-  return { ...state, retry };
+  const onVerify = () => {
+    setState({ ...NOTHING, verify: "waiting" });
+    verifyExtension(source).then(retry, (e: unknown) =>
+      setState({ ...NOTHING, verify: "needed", error: extensionError(e) }),
+    );
+  };
+  return { ...state, retry, onVerify };
 }

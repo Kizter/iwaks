@@ -40,7 +40,8 @@ export function Dialog({
       // The browser can also close it without asking first. The owner still
       // decides, so it comes back if it has to stay.
       onClose={() => {
-        if (!ref.current) return;
+        // The event comes late: it may have been opened again since.
+        if (!ref.current || ref.current.open) return;
         onClose();
         requestAnimationFrame(() => {
           if (ref.current && !ref.current.open) ref.current.showModal();

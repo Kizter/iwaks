@@ -519,45 +519,56 @@ fn get_picks(state: State<'_, AppState>) -> Result<Picks, String> {
 }
 
 /// Move a song's file to the Recycle Bin and take it out of the library, the
-/// playlists and the queue. When it is playing, the next one starts.
+/// playlists and the queue. When it is playing, the next one starts. False when
+/// the user cancelled.
 #[tauri::command(async)]
-fn delete_track(app: AppHandle, id: i64, state: State<'_, AppState>) -> Result<(), String> {
+fn delete_track(app: AppHandle, id: i64, state: State<'_, AppState>) -> Result<bool, String> {
     let mut lib = open_lib(&state)?;
     let Some(path) = lib.track_path(id).map_err(|e| e.to_string())? else {
-        return Ok(());
+        return Ok(true);
     };
-    // First of all, because Windows cannot move a file the player has open.
-    let mut was_queued = false;
-    if let Some(player) = player(&state) {
-        let queue = player.queue_tracks();
-        for (position, _) in queue
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, t)| t.path == path)
-        {
-            player.remove_queue_at(position);
-            was_queued = true;
+    let player = player(&state);
+    let unqueue = || {
+        let removed = player.as_ref().is_some_and(|p| p.remove_path(&path));
+        if removed {
+            state.persist.touch();
         }
-    }
-    if was_queued {
-        state.persist.touch();
-    }
-    recycle::delete_song(&mut lib, &path, |file| {
-        // The player lets go of the file a moment later.
+        removed
+    };
+    let mut skipped = false;
+    let deleted = recycle::delete_song(&mut lib, &path, |file| {
         let mut result = recycle::recycle(file);
-        for _ in 0..if was_queued { 5 } else { 0 } {
-            if result.is_ok() {
-                break;
+        // The player only has what it plays or is about to play open. It lets go
+        // of the file a moment after the song left the queue.
+        let ours = player.as_ref().is_some_and(|p| {
+            p.has_prefetched() || p.snapshot().current.is_some_and(|t| t.path == path)
+        });
+        if result == Err(recycle::Kept::InUse) && ours {
+            skipped = unqueue();
+            for _ in 0..5 {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                result = recycle::recycle(file);
+                if result != Err(recycle::Kept::InUse) {
+                    break;
+                }
             }
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            result = recycle::recycle(file);
         }
         result
+    })
+    .map_err(|e| {
+        if skipped {
+            format!("{e} It did leave the queue.")
+        } else {
+            e
+        }
     })?;
+    if !deleted {
+        return Ok(false);
+    }
+    unqueue();
     // A song that was downloaded can be downloaded again.
     let _ = app.emit("downloads-changed", ());
-    Ok(())
+    Ok(true)
 }
 
 /// Every genre in the library, for the filter chips.

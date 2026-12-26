@@ -82,7 +82,7 @@ beforeEach(() => {
   localStorage.clear();
   m.getPicks.mockResolvedValue({ quick: [], mixes: [], recommended: [] });
   m.listGenres.mockResolvedValue([]);
-  m.browseExtension.mockResolvedValue({ shelves: [], categories: [] });
+  m.browseExtension.mockResolvedValue({ shelves: [], categories: [], needsVerification: false });
   vi.spyOn(console, "error").mockImplementation(() => {});
   m.searchTracks.mockResolvedValue([]);
   m.readCover.mockResolvedValue(null);
@@ -153,10 +153,10 @@ describe("search page (issue #47)", () => {
     const card = (kind: FoundCard["kind"], title: string): FoundCard => ({ ...song(title), kind, note: null });
     m.browseExtension.mockImplementation(async (_, kind) =>
       kind === null
-        ? { shelves: [{ title: "New today", items: [card("album", "Big album")] }], categories: [] }
+        ? { shelves: [{ title: "New today", items: [card("album", "Big album")] }], categories: [], needsVerification: false }
         : kind === "album"
-          ? { shelves: [{ title: null, items: [card("track", "Inside song")] }], categories: [] }
-          : { shelves: [{ title: null, items: [card("playlist", "Pop hits")] }], categories: [] },
+          ? { shelves: [{ title: null, items: [card("track", "Inside song")] }], categories: [], needsVerification: false }
+          : { shelves: [{ title: null, items: [card("playlist", "Pop hits")] }], categories: [], needsVerification: false },
     );
     m.getPicks.mockResolvedValue({ quick: [], mixes: [], recommended: tracks.slice(0, 2) });
     render(<Host />);
@@ -180,9 +180,26 @@ describe("search page (issue #47)", () => {
     m.browseExtension.mockResolvedValueOnce({
       shelves: [{ title: "Back again", items: [{ ...song("S"), kind: "track", note: null }] }],
       categories: [],
+      needsVerification: false,
     });
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     await group("Back again, Broken");
+  });
+
+  it("offers to verify for suggestions, and asks again afterwards", async () => {
+    m.getExtensions.mockResolvedValue(installed("Guarded"));
+    const empty = { shelves: [], categories: [] };
+    m.browseExtension.mockResolvedValueOnce({ ...empty, needsVerification: true });
+    m.browseExtension.mockResolvedValueOnce({
+      ...empty,
+      shelves: [{ title: "Open now", items: [{ ...song("S"), kind: "track", note: null }] }],
+      needsVerification: false,
+    });
+    m.verifyExtension.mockResolvedValue(undefined);
+    render(<Host />);
+    await userEvent.click(await screen.findByRole("button", { name: "Verify in browser" }));
+    expect(m.verifyExtension).toHaveBeenCalledWith("Guarded");
+    await group("Open now, Guarded");
   });
 
   it("keeps searches that were meant, and forgets them on request", async () => {

@@ -20,8 +20,9 @@ export function DeleteDialog({
     setBusy(true);
     setError(null);
     try {
-      await deleteTrack(track.id);
-      onDeleted();
+      // Windows may ask as well, and the answer can be no.
+      if ((await deleteTrack(track.id)) === false) onClose();
+      else onDeleted();
     } catch (e) {
       setError(friendlyError(e));
       setBusy(false);

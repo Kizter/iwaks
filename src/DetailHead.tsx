@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Play, Shuffle } from "@phosphor-icons/react";
 import { playerSetShuffle, playTracks } from "./api";
+import { attempt } from "./attempt";
 import { songsAndLength } from "./format";
 import type { Track } from "./types";
 
@@ -39,7 +40,7 @@ export function DetailHead({
             type="button"
             className="btn-primary with-icon"
             disabled={tracks.length === 0}
-            onClick={() => void playTracks(tracks, 0)}
+            onClick={() => attempt(() => playTracks(tracks, 0))}
           >
             <Play size={16} weight="fill" aria-hidden="true" />
             Play
@@ -48,7 +49,7 @@ export function DetailHead({
             type="button"
             className="btn-ghost with-icon"
             disabled={tracks.length === 0}
-            onClick={() => void shuffle()}
+            onClick={() => attempt(shuffle)}
           >
             <Shuffle size={16} aria-hidden="true" />
             Shuffle

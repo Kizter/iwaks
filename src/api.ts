@@ -44,8 +44,8 @@ export function getPicks(): Promise<Picks> {
 }
 
 /** Move a song's file to the Recycle Bin and take it out of the library. */
-export function deleteTrack(id: number): Promise<void> {
-  return invoke<void>("delete_track", { id });
+export function deleteTrack(id: number): Promise<boolean> {
+  return invoke<boolean>("delete_track", { id });
 }
 
 /** The last tracks listened to, most recent first (issue #38). */
