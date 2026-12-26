@@ -11,11 +11,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rquickjs::context::EvalOptions;
 use rquickjs::{qjs, Context, Ctx, Exception, Function, Object, Runtime, Value};
 use serde::Deserialize;
 use serde_json::{json, Map};
@@ -24,6 +27,8 @@ use crate::net::{Method, Network, Request};
 use crate::Manifest;
 
 const PRELUDE: &str = include_str!("prelude.js");
+/// Mornye's functions, for the extensions made for it.
+const MORNYE: &str = include_str!("mornye.js");
 const MAX_HTTP_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_STORAGE_BYTES: usize = 1024 * 1024;
 /// Largest result of one call, as JSON.
@@ -56,6 +61,7 @@ impl Default for Limits {
 pub enum Action {
     Search,
     Resolve,
+    Download,
 }
 
 impl Action {
@@ -63,8 +69,18 @@ impl Action {
         match self {
             Action::Search => "search",
             Action::Resolve => "resolve",
+            Action::Download => "download",
         }
     }
+}
+
+/// What a download needs and search does not: a folder of its own, a way to
+/// stop it, and more time than a search takes.
+#[derive(Debug, Clone, Default)]
+pub struct CallOptions {
+    pub workspace: Option<PathBuf>,
+    pub cancel: Option<Arc<AtomicBool>>,
+    pub time: Option<Duration>,
 }
 
 pub type Storage = BTreeMap<String, String>;
@@ -127,12 +143,25 @@ impl Sandbox {
         settings: &Map<String, serde_json::Value>,
         storage: Storage,
     ) -> Result<Output, CallError> {
+        self.call_with(action, args, settings, storage, CallOptions::default())
+    }
+
+    /// The same with a folder and a stop button for a download.
+    pub fn call_with(
+        &self,
+        action: Action,
+        args: &serde_json::Value,
+        settings: &Map<String, serde_json::Value>,
+        storage: Storage,
+        options: CallOptions,
+    ) -> Result<Output, CallError> {
         if let Some(thread) = &*self.stuck() {
             if !thread.is_finished() {
                 return Err(CallError::TimedOut);
             }
         }
-        let deadline = Instant::now() + self.limits.time;
+        let time = options.time.unwrap_or(self.limits.time);
+        let deadline = Instant::now() + time;
         let call = Call {
             manifest: Arc::clone(&self.manifest),
             script: Arc::clone(&self.script),
@@ -141,6 +170,8 @@ impl Sandbox {
             action,
             args: args.to_string(),
             settings: json!(settings).to_string(),
+            workspace: options.workspace,
+            cancel: options.cancel,
         };
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -150,7 +181,7 @@ impl Sandbox {
                 let _ = tx.send(call.run(storage));
             })
             .map_err(|_| CallError::Broken)?;
-        match rx.recv_timeout(self.limits.time + GRACE) {
+        match rx.recv_timeout(time + GRACE) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 *self.stuck() = Some(thread);
@@ -174,6 +205,8 @@ struct Call {
     action: Action,
     args: String,
     settings: String,
+    workspace: Option<PathBuf>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 type Outcome = Rc<RefCell<Option<Result<String, String>>>>;
@@ -238,9 +271,29 @@ impl Call {
     ) -> Result<(), Stopped> {
         let native = self.native(ctx, storage, outcome)?;
         let prelude: Function = ctx.eval(PRELUDE)?;
-        let run: Function = prelude.call((native, self.settings.as_str()))?;
-        let _: Value = ctx.eval(&*self.script)?;
+        let run: Function = prelude.call((native.clone(), self.settings.as_str()))?;
         let name = self.action.name();
+        if let Some(mornye) = &self.manifest.mornye {
+            crate::mornye::add_native(
+                ctx,
+                &native,
+                self.deadline,
+                &self.manifest,
+                self.workspace.clone(),
+                self.cancel.clone(),
+            )?;
+            let setup: Function = ctx.eval(MORNYE)?;
+            let options = json!(mornye).to_string();
+            let adapt: Function = setup.call((native, options, self.settings.as_str()))?;
+            // Mornye does not run scripts in strict mode.
+            let mut options = EvalOptions::default();
+            options.strict = false;
+            let _: Value = ctx.eval_with_options(&*self.script, options)?;
+            let target: Function = adapt.call((name,))?;
+            run.call::<_, ()>((target, self.args.as_str()))?;
+            return Ok(());
+        }
+        let _: Value = ctx.eval(&*self.script)?;
         // `typeof` also finds functions declared with `const`.
         let target: Value = ctx.eval(format!("typeof {name} == 'function' ? {name} : null"))?;
         if target.is_null() {

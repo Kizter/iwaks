@@ -1,0 +1,1087 @@
+//! Repos and packages made for Mornye, rewritten in Iwaks' own form.
+//!
+//! Nothing is trusted here: the result goes through the same checks as a list
+//! or manifest made for Iwaks. `mornye.js` holds the functions these
+//! extensions call.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use hmac::{Hmac, Mac};
+use md5::Md5;
+use rquickjs::{Ctx, Exception, Function, Object};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use url::Url;
+
+use crate::manifest::API_VERSION;
+use crate::net::{Method, Network, Request};
+use crate::signed_session::{CallScope, SignedSessionClient, SignedSessionConfig};
+use crate::Manifest;
+
+/// What the functions in `mornye.js` have to know about an extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mornye {
+    pub qualities: Vec<Quality>,
+    /// Its name for a search that finds songs only.
+    pub song_filter: Option<String>,
+    /// The signed-session gateway config from the Mornye manifest, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_session: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quality {
+    pub id: String,
+    pub label: String,
+}
+
+pub(crate) fn is_registry(json: &Value) -> bool {
+    json.get("format").is_none() && json["extensions"][0].get("download_url").is_some()
+}
+
+/// `min_app_version` is left out: it is a version of Mornye.
+pub(crate) fn registry(json: &Value, format: &str) -> Value {
+    let entries = json["extensions"].as_array().into_iter().flatten();
+    let entries: Vec<Value> = entries
+        .map(|e| {
+            json!({
+                "id": e["id"],
+                "name": e.get("display_name").unwrap_or(&e["name"]),
+                "version": e["version"],
+                "url": e["download_url"],
+                "sha256": e["sha256"],
+            })
+        })
+        .collect();
+    json!({
+        "format": format,
+        "version": json["version"],
+        "name": json.get("name").unwrap_or(&json!("Mornye extensions")),
+        "extensions": entries,
+    })
+}
+
+pub(crate) fn is_manifest(json: &Value) -> bool {
+    json.get("apiVersion").is_none() && json["permissions"].is_object()
+}
+
+pub(crate) fn manifest(json: &Value) -> Result<Value, &'static str> {
+    let permissions = &json["permissions"];
+    let mut domains = permissions["network"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let asked = domains.len();
+    domains.retain(|d| d != "*");
+    let anywhere = domains.len() < asked;
+
+    let fields = json["settings"].as_array().into_iter().flatten();
+    let settings: Vec<Value> = fields.filter_map(|s| setting(s, anywhere)).collect();
+    // "Anywhere" is for a server only the user knows. Iwaks allows that server,
+    // and nothing when there is no field to enter it in.
+    if anywhere && !settings.iter().any(|s| s["grantsNetwork"] == true) {
+        return Err("it asks to reach every address, which Iwaks does not allow");
+    }
+
+    let qualities = json["qualityOptions"].as_array().into_iter().flatten();
+    let mut qualities: Vec<Quality> = qualities
+        .filter_map(|q| {
+            let id = q["id"].as_str()?.to_string();
+            let label = q["label"].as_str().unwrap_or(&id).to_string();
+            Some(Quality { id, label })
+        })
+        .collect();
+    // "If `qualityOptions` is not specified, a default 'Default Quality'
+    // option will be shown."
+    if qualities.is_empty() {
+        qualities.push(Quality {
+            id: "DEFAULT".into(),
+            label: "Default Quality".into(),
+        });
+    }
+    let filters = json["searchBehavior"]["filters"].as_array();
+    let song_filter = filters
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["id"].as_str())
+        .find(|id| matches!(*id, "track" | "tracks" | "song" | "songs"));
+    let signed_session = json.get("signedSession").cloned().filter(|v| v.is_object());
+    Ok(json!({
+        "id": json["name"],
+        "name": json.get("displayName").unwrap_or(&json["name"]),
+        "version": json["version"],
+        "apiVersion": API_VERSION,
+        "domains": domains,
+        // Mornye's name for the same: plain http only reaches the local network.
+        "localNetwork": permissions["allowHttp"] == true,
+        "settings": settings,
+        "mornye": Mornye { qualities, song_filter: song_filter.map(str::to_string), signed_session },
+    }))
+}
+
+/// `None` for a button: it holds no value, and Iwaks has nothing to press.
+fn setting(field: &Value, anywhere: bool) -> Option<Value> {
+    let kind = match field["type"].as_str() {
+        Some("button") => return None,
+        Some("boolean") => "toggle",
+        _ if field["secret"] == true => "secret",
+        _ => "text",
+    };
+    let default = field.get("default").filter(|d| match kind {
+        "toggle" => d.is_boolean(),
+        "text" => d.as_str().is_some_and(|text| !text.is_empty()),
+        _ => false,
+    });
+    let key = field["key"].as_str().unwrap_or_default();
+    let is_address = key.to_ascii_lowercase().contains("url");
+    let grants = field["grantsNetwork"] == true || (anywhere && is_address);
+    Some(json!({
+        "key": key,
+        "label": field.get("label").unwrap_or(&field["key"]),
+        "type": kind,
+        "default": default,
+        "grantsNetwork": grants && kind == "text",
+    }))
+}
+
+/// The Rust side of `mornye.js`. `http` and `file.download` stay inside the
+/// extension's permissions, and `file` only reaches inside `workspace`, the
+/// folder Iwaks made for one download. Nothing else is reachable.
+pub(crate) fn add_native<'js>(
+    ctx: &Ctx<'js>,
+    native: &Object<'js>,
+    deadline: Instant,
+    manifest: &Manifest,
+    workspace: Option<PathBuf>,
+    mut cancel: Option<Arc<AtomicBool>>,
+) -> rquickjs::Result<()> {
+    native.set("version", env!("CARGO_PKG_VERSION"))?;
+    native.set("parseUrl", Function::new(ctx.clone(), parse_url)?)?;
+    let cancelled = Arc::clone(cancel.get_or_insert_with(Arc::default));
+    let scope = CallScope {
+        deadline,
+        cancel: Arc::clone(&cancelled),
+        interactive: workspace.is_some(),
+    };
+    native.set(
+        "cancelled",
+        Function::new(ctx.clone(), move || cancelled.load(Ordering::Relaxed))?,
+    )?;
+    // A gateway may still be preparing the song when its file is asked for.
+    let gateway = manifest
+        .mornye
+        .as_ref()
+        .is_some_and(|m| m.signed_session.is_some());
+    let network = if gateway {
+        Network::patient(manifest, crate::signed_session::REQUEST_TIME)
+    } else {
+        Network::of(manifest)
+    };
+    let root = workspace.map(|dir| normalize(&dir));
+    native.set(
+        "file",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'_>, method: String, args: String| -> rquickjs::Result<String> {
+                let args: Vec<Value> = serde_json::from_str(&args)
+                    .map_err(|_| Exception::throw_message(&ctx, "bad file call"))?;
+                let stop = cancel.as_deref().unwrap_or(&NEVER);
+                file_call(&method, &args, root.as_deref(), &network, deadline, stop)
+                    .map_err(|e| Exception::throw_message(&ctx, &e))
+            },
+        )?,
+    )?;
+    native.set(
+        "hmacSha1",
+        Function::new(ctx.clone(), |key: Vec<f64>, message: Vec<f64>| {
+            let bytes = |numbers: Vec<f64>| numbers.iter().map(|n| *n as u8).collect::<Vec<_>>();
+            let mut mac = Hmac::<Sha1>::new_from_slice(&bytes(key)).expect("SHA-1 takes any key");
+            mac.update(&bytes(message));
+            mac.finalize().into_bytes().to_vec()
+        })?,
+    )?;
+    native.set(
+        "md5",
+        Function::new(ctx.clone(), |text: String| hex(&Md5::digest(text)))?,
+    )?;
+    native.set(
+        "sha256",
+        Function::new(ctx.clone(), |text: String| hex(&Sha256::digest(text)))?,
+    )?;
+    native.set(
+        "hmacSha256",
+        Function::new(ctx.clone(), |key: Vec<f64>, message: Vec<f64>| {
+            let bytes = |numbers: Vec<f64>| numbers.iter().map(|n| *n as u8).collect::<Vec<_>>();
+            let mut mac =
+                Hmac::<Sha256>::new_from_slice(&bytes(key)).expect("SHA-256 takes any key");
+            mac.update(&bytes(message));
+            mac.finalize().into_bytes().to_vec()
+        })?,
+    )?;
+    native.set(
+        "sleep",
+        Function::new(ctx.clone(), move |ms: f64| {
+            // Not past the deadline, and `as` turns odd numbers into 0.
+            let left = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(Duration::from_millis(ms as u64).min(left));
+        })?,
+    )?;
+
+    // What `session.signedFetch()` and the rest of `session` call.
+    if let Some(ss_config) = manifest
+        .mornye
+        .as_ref()
+        .and_then(|m| m.signed_session.as_ref())
+    {
+        if let Ok(config) = serde_json::from_value::<SignedSessionConfig>(ss_config.clone()) {
+            let data_dir = dirs_data().join("signed_sessions");
+            let network = Network::patient(manifest, crate::signed_session::REQUEST_TIME);
+            let client = Arc::new(SignedSessionClient::new(config, &data_dir, network, scope));
+            native.set(
+                "sessionCall",
+                Function::new(ctx.clone(), move |method: String, args: String| -> String {
+                    client.session_call(&method, &args)
+                })?,
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+fn dirs_data() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return std::path::PathBuf::from(appdata).join("com.iwaks.app");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return std::path::PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("com.iwaks.app");
+        }
+    }
+    std::path::PathBuf::from(".")
+}
+
+static NEVER: AtomicBool = AtomicBool::new(false);
+/// The largest song Iwaks downloads.
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+/// The path without `.` or `..`, so that it can be compared with the folder.
+fn normalize(path: &Path) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !clean.pop() {
+                    clean.push("..");
+                }
+            }
+            other => clean.push(other.as_os_str()),
+        }
+    }
+    clean
+}
+
+/// `raw` inside `root`, whether it was written from the folder or in full.
+/// `Err` for anything that would reach outside it.
+fn inside(root: &Path, raw: &str) -> Result<PathBuf, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("a file path is required".into());
+    }
+    let asked = Path::new(raw);
+    let full = if asked.is_absolute() {
+        asked.to_path_buf()
+    } else {
+        root.join(asked)
+    };
+    let clean = normalize(&full);
+    if clean.starts_with(root) {
+        Ok(clean)
+    } else {
+        Err("that path is outside the download folder".into())
+    }
+}
+
+fn arg(args: &[Value], index: usize) -> String {
+    args.get(index).and_then(Value::as_str).unwrap_or("").into()
+}
+
+fn file_call(
+    method: &str,
+    args: &[Value],
+    root: Option<&Path>,
+    network: &Network,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    if method == "exists" {
+        let path = inside(
+            root.ok_or("this extension has no download folder")?,
+            &arg(args, 0),
+        )?;
+        let exists = if path.is_file() { "true" } else { "false" };
+        return Ok(exists.into());
+    }
+    if method == "download" {
+        return Ok(download(args, root, network, deadline, cancel).to_string());
+    }
+    let root = root.ok_or("this extension has no download folder")?;
+    let path = inside(root, &arg(args, 0))?;
+    let saved = || Ok(json!({ "success": true }).to_string());
+    match method {
+        "getSize" => Ok(fs::metadata(&path)
+            .map_err(|e| e.to_string())?
+            .len()
+            .to_string()),
+        "read" => {
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        }
+        "readBytes" => {
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            let offset = args.get(1).and_then(Value::as_u64).unwrap_or(0) as usize;
+            let length = args.get(2).and_then(Value::as_u64).unwrap_or(0) as usize;
+            let start = offset.min(bytes.len());
+            let end = if length == 0 {
+                bytes.len()
+            } else {
+                start.saturating_add(length).min(bytes.len())
+            };
+            let part = &bytes[start..end];
+            Ok(match args.get(3).and_then(Value::as_str) {
+                Some("hex") => hex(part),
+                Some("base64") => base64(part),
+                _ => String::from_utf8_lossy(part).into_owned(),
+            })
+        }
+        "write" | "writeBytes" => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let bytes = if method == "write" {
+                arg(args, 1).into_bytes()
+            } else {
+                args.get(1)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|n| n.as_u64().unwrap_or(0) as u8)
+                    .collect()
+            };
+            fs::write(&path, bytes).map_err(|e| e.to_string())?;
+            saved()
+        }
+        "copy" | "move" => {
+            let to = inside(root, &arg(args, 1))?;
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            if method == "copy" {
+                fs::copy(&path, &to).map_err(|e| e.to_string())?;
+            } else {
+                fs::rename(&path, &to).map_err(|e| e.to_string())?;
+            }
+            saved()
+        }
+        "delete" => {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            saved()
+        }
+        other => Err(format!("file.{other} is not available")),
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        out.push(LETTERS[(b[0] >> 2) as usize] as char);
+        out.push(LETTERS[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            LETTERS[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            LETTERS[(b[2] & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn download(
+    args: &[Value],
+    root: Option<&Path>,
+    network: &Network,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Value {
+    let failed =
+        |why: String, kind: &str| json!({ "success": false, "error": why, "error_type": kind });
+    let Some(root) = root else {
+        return failed(
+            "this extension has no download folder".into(),
+            "invalid_path",
+        );
+    };
+    let target = match inside(root, &arg(args, 1)) {
+        Ok(path) => path,
+        Err(why) => return failed(why, "invalid_path"),
+    };
+    let url = match arg(args, 0).parse::<Url>() {
+        Ok(url) => url,
+        Err(_) => {
+            return failed(
+                "the download needs a complete address".into(),
+                "invalid_request",
+            )
+        }
+    };
+    let headers = args
+        .get(2)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| {
+            let pair = pair.as_array()?;
+            Some((
+                pair.first()?.as_str()?.to_string(),
+                pair.get(1)?.as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let request = Request {
+        method: Method::Get,
+        url,
+        headers,
+        body: String::new(),
+    };
+    let mut answer = match network.download(request) {
+        Ok(answer) => answer,
+        Err(e) => return failed(e.to_string(), "download_error"),
+    };
+    if !(200..=299).contains(&answer.status) {
+        return json!({
+            "success": false,
+            "status": answer.status,
+            "error": format!("HTTP error {}", answer.status),
+            "error_type": "download_error",
+        });
+    }
+    let opened = target
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::File::create(&target));
+    let mut file = match opened {
+        Ok(file) => file,
+        Err(e) => return failed(e.to_string(), "io_error"),
+    };
+    let mut buffer = vec![0; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = fs::remove_file(&target);
+            return failed("cancelled".into(), "cancelled");
+        }
+        if Instant::now() >= deadline {
+            drop(file);
+            let _ = fs::remove_file(&target);
+            return failed("the download took too long".into(), "timeout");
+        }
+        match answer.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                total += n as u64;
+                if total > MAX_FILE_BYTES {
+                    drop(file);
+                    let _ = fs::remove_file(&target);
+                    return failed(
+                        "the file is larger than Iwaks accepts".into(),
+                        "download_error",
+                    );
+                }
+                if let Err(e) = file.write_all(&buffer[..n]) {
+                    drop(file);
+                    let _ = fs::remove_file(&target);
+                    return failed(e.to_string(), "io_error");
+                }
+            }
+            Err(e) => {
+                drop(file);
+                let _ = fs::remove_file(&target);
+                return failed(e.to_string(), "download_error");
+            }
+        }
+    }
+    if let Err(e) = file.sync_all() {
+        drop(file);
+        let _ = fs::remove_file(&target);
+        return failed(e.to_string(), "io_error");
+    }
+    json!({
+        "success": true,
+        "path": target.to_string_lossy(),
+        "size": total,
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The parts of an address as JSON, or nothing when it is not one.
+fn parse_url(address: String, base: Option<String>) -> Option<String> {
+    let url = match base {
+        Some(base) => Url::parse(&base).ok()?.join(&address),
+        None => Url::parse(&address),
+    }
+    .ok()?;
+    let port = url.port().map(|p| p.to_string()).unwrap_or_default();
+    let hostname = url.host_str().unwrap_or_default();
+    let host = if port.is_empty() {
+        hostname.to_string()
+    } else {
+        format!("{hostname}:{port}")
+    };
+    let with = |mark: &str, part: Option<&str>| match part {
+        Some(part) if !part.is_empty() => format!("{mark}{part}"),
+        _ => String::new(),
+    };
+    let parts = json!({
+        "href": url.as_str(),
+        "origin": url.origin().ascii_serialization(),
+        "protocol": format!("{}:", url.scheme()),
+        "host": host,
+        "hostname": hostname,
+        "port": port,
+        "pathname": url.path(),
+        "search": with("?", url.query()),
+        "hash": with("#", url.fragment()),
+    });
+    Some(parts.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::package::sha256;
+    use crate::runner::Runner;
+    use crate::sandbox::{CallError, Storage};
+    use crate::store::Runnable;
+    use crate::testing::{reply, serve, zip};
+    use crate::{ExtensionError, Manifest, Package, Registry, SettingKind};
+
+    fn list(entry: Value) -> Value {
+        json!({ "version": 1, "updated_at": "2026-12-22T00:00:00Z", "extensions": [entry] })
+    }
+
+    fn entry(package: &[u8]) -> Value {
+        json!({
+            "id": "demo", "name": "demo", "display_name": "Demo Music", "version": "1.2.0",
+            "download_url": "https://example.org/demo.sflx", "sha256": sha256(package),
+            "min_app_version": "99.0.0"
+        })
+    }
+
+    fn valid() -> Value {
+        json!({
+            "name": "demo", "displayName": "Demo Music", "version": "1.2.0",
+            "minAppVersion": "99.0.0",
+            "permissions": { "network": ["example.org"], "storage": true, "file": true },
+            "qualityOptions": [
+                { "id": "ORIGINAL", "label": "Original" }, { "id": "MP3", "label": "MP3 320" }
+            ],
+            "searchBehavior": { "filters": [{ "id": "albums" }, { "id": "tracks" }] },
+            "settings": [
+                { "key": "homeCountry", "label": "Country", "type": "select", "default": "US" },
+                { "key": "preferExplicit", "label": "Explicit", "type": "boolean", "default": true },
+                { "key": "api_key", "label": "Key", "type": "string", "secret": true, "default": "x" },
+                { "key": "clear", "label": "Clear", "type": "button", "action": "clear" }
+            ]
+        })
+    }
+
+    fn parse(json: &Value) -> Result<Manifest, ExtensionError> {
+        Manifest::from_package(json.to_string().as_bytes())
+    }
+
+    #[test]
+    fn reads_a_mornye_list() {
+        let parse = |json: Value| Registry::parse(json.to_string().as_bytes());
+        let registry = parse(list(entry(b""))).unwrap();
+        assert_eq!(registry.name.as_str(), "Mornye extensions");
+        let first = &registry.extensions[0];
+        assert_eq!(first.name.as_str(), "Demo Music");
+        assert_eq!(first.min_app_version, None);
+
+        // It is held to the same rules.
+        for (field, value) in [
+            ("id", json!("../evil")),
+            ("download_url", json!("http://example.org/demo.sflx")),
+            ("sha256", json!("ab")),
+            ("sha256", Value::Null),
+        ] {
+            let mut entry = entry(b"");
+            entry[field] = value;
+            let result = parse(list(entry));
+            assert!(
+                matches!(result, Err(ExtensionError::BadRegistry(_))),
+                "{field}: {result:?}"
+            );
+        }
+        let mut newer = list(entry(b""));
+        newer["version"] = json!(2);
+        assert_eq!(parse(newer), Err(ExtensionError::NeedsNewerIwaks));
+    }
+
+    #[test]
+    fn translates_a_manifest() {
+        let manifest = parse(&valid()).unwrap();
+        assert_eq!(manifest.id.as_str(), "demo");
+        assert_eq!(manifest.name.as_str(), "Demo Music");
+        assert!(!manifest.local_network);
+        let kinds: Vec<_> = manifest.settings.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            [SettingKind::Text, SettingKind::Toggle, SettingKind::Secret]
+        );
+        assert_eq!(
+            Value::from(manifest.default_settings()),
+            json!({ "homeCountry": "US", "preferExplicit": true })
+        );
+        let mornye = manifest.mornye.as_ref().unwrap();
+        assert_eq!(mornye.song_filter.as_deref(), Some("tracks"));
+        assert_eq!(mornye.qualities[1].label, "MP3 320");
+
+        // It is stored in its new form.
+        let stored = serde_json::to_vec(&manifest).unwrap();
+        assert_eq!(Manifest::parse(&stored), Ok(manifest));
+    }
+
+    #[test]
+    fn anywhere_becomes_the_server_the_user_enters() {
+        let mut json = valid();
+        json["permissions"]["network"] = json!(["*"]);
+        assert!(parse(&json)
+            .unwrap_err()
+            .to_string()
+            .contains("every address"));
+
+        json["settings"] = json!([
+            { "key": "server_url", "label": "Server URL", "type": "string" },
+            { "key": "username", "label": "Username", "type": "string" }
+        ]);
+        let manifest = parse(&json).unwrap();
+        assert!(manifest.domains.is_empty());
+        for (address, host) in [
+            (
+                "https://music.example.com:8096/jellyfin",
+                "music.example.com",
+            ),
+            (" music.example.com ", "music.example.com"),
+            ("http://192.168.1.5:8096", "192.168.1.5"),
+        ] {
+            let mut manifest = manifest.clone();
+            let settings = json!({ "server_url": address, "username": "other.org" });
+            manifest.allow_entered_hosts(settings.as_object().unwrap());
+            assert!(manifest.allows_host(host), "{address}");
+            assert_eq!(manifest.domains.len(), 1, "{address}");
+        }
+        for odd in ["", "*", "*.com", "https://*.example.com", "https://"] {
+            let mut manifest = manifest.clone();
+            manifest.allow_entered_hosts(json!({ "server_url": odd }).as_object().unwrap());
+            assert!(manifest.domains.is_empty(), "{odd}");
+        }
+    }
+
+    #[test]
+    fn an_iwaks_extension_cannot_claim_to_be_translated() {
+        let manifest = parse(&json!({
+            "id": "demo", "name": "Demo", "version": "1.0.0", "apiVersion": 1, "domains": [],
+            "settings": [{ "key": "a", "label": "A", "type": "text", "grantsNetwork": true }],
+            "mornye": { "qualities": [], "songFilter": null }
+        }))
+        .unwrap();
+        assert_eq!(manifest.mornye, None);
+        assert!(!manifest.settings[0].grants_network);
+    }
+
+    #[test]
+    fn opens_an_sflx_but_not_one_with_programs() {
+        let manifest = valid().to_string();
+        let files = [
+            ("manifest.json", manifest.as_bytes()),
+            ("index.js", b"1"),
+            ("LICENSE", b"text"),
+            ("COPYING", b"text"),
+            ("NOTICE", b"text"),
+            ("icon.jpg", b"\xff\xd8\xff"),
+        ];
+        let open = |files: &[(&str, &[u8])]| {
+            let bytes = zip(files);
+            let list = list(entry(&bytes)).to_string();
+            let registry = Registry::parse(list.as_bytes()).unwrap();
+            Package::open(&bytes, &registry.extensions[0])
+        };
+        let package = open(&files).unwrap();
+        assert!(package.manifest.mornye.is_some());
+        assert_eq!(package.icon, None);
+
+        let python = open(&[files[0], files[1], ("utilities.py", b"import os")]);
+        assert!(python.unwrap_err().to_string().contains("does not belong"));
+    }
+
+    // ---------- running ----------
+
+    fn runnable(script: &str) -> Runnable {
+        let mut json = valid();
+        json["permissions"] = json!({ "network": ["127.0.0.1"], "allowHttp": true });
+        let manifest = parse(&json).unwrap();
+        Runnable {
+            settings: manifest.default_settings(),
+            manifest,
+            script: script.into(),
+            storage: Storage::new(),
+        }
+    }
+
+    fn message(script: &str) -> String {
+        match Runner::default().resolve(runnable(script), "1") {
+            Err(CallError::Script(message)) => message,
+            other => panic!("expected a script error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn finds_songs_the_mornye_way() {
+        let server = serve(|request| {
+            assert!(
+                request.contains("content-type: application/json"),
+                "{request}"
+            );
+            assert!(request.ends_with(r#"{"q":"a b"}"#), "{request}");
+            reply("200 OK", "X-Kind: test\r\n", r#"{"name":"Song"}"#)
+        });
+        let script = format!(
+            r#"
+            var settings = {{}};
+            leaked = 1; // Allowed outside strict mode only.
+            function customSearch(query, options) {{
+                var r = http.post("{}", {{ q: query }}, {{ Host: "x", "X-A": 1 }});
+                if (!r.ok || r.statusCode !== 200 || r.headers["X-Kind"] !== "test") return [];
+                storage.set("seen", {{ n: storage.get("seen", {{ n: 0 }}).n + 1 }});
+                credentials.store("token", "hunter2");
+                var url = new URL("/p?a=1&b=%20", "https://example.org/x");
+                return [
+                    {{ id: 7, name: JSON.parse(r.body).name, artists: [{{ name: "A" }}, "B"],
+                      album_name: settings.homeCountry + options.filter, duration_ms: 5000,
+                      images: [{{ url: "https://example.org/c.jpg" }}], item_type: "track" }},
+                    {{ id: "8", name: url.pathname + url.searchParams.get("a"), artists: "C",
+                      cover_url: utils.md5("a") }},
+                    {{ id: "9", name: "An album", item_type: "album" }}
+                ];
+            }}
+            registerExtension({{
+                initialize: function (config) {{ settings = config; }},
+                customSearch: customSearch
+            }});"#,
+            server.url("/")
+        );
+        let (page, storage) = Runner::default()
+            .search(runnable(&script), "a b", 1)
+            .unwrap();
+        assert_eq!(page.next_page, None);
+        let [first, second] = page.items.as_slice() else {
+            panic!("{:?}", page.items)
+        };
+        assert_eq!((first.id.as_str(), first.title.as_str()), ("7", "Song"));
+        assert_eq!(first.artist.as_deref(), Some("A, B"));
+        assert_eq!(first.album.as_deref(), Some("UStracks"));
+        assert_eq!(first.duration_ms, Some(5000));
+        assert_eq!(
+            first.cover_url.as_deref(),
+            Some("https://example.org/c.jpg")
+        );
+        assert_eq!(second.title, "/p1");
+        assert_eq!(
+            second.cover_url.as_deref(),
+            Some("0cc175b9c0f1b6a831c399e269772661")
+        );
+        assert_eq!(storage["seen"], r#"{"n":1}"#);
+        let saved = format!("{storage:?}");
+        assert!(
+            !saved.contains("hunter2"),
+            "credentials are not written down"
+        );
+    }
+
+    #[test]
+    fn a_swallowed_problem_is_still_reported() {
+        let script = r#"registerExtension({ customSearch: function () {
+            try { throw new Error("Server URL is missing"); }
+            catch (e) { log.error("Search failed: " + e.message); return []; }
+        } });"#;
+        assert_eq!(
+            Runner::default().search(runnable(script), "a", 1),
+            Err(CallError::Script(
+                "Search failed: Server URL is missing".into()
+            ))
+        );
+        let refused = r#"registerExtension({ customSearch: function () {
+            return http.get("https://example.org/").ok ? [1] : [];
+        } });"#;
+        let error = Runner::default()
+            .search(runnable(refused), "a", 1)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("example.org is not in"),
+            "{error}"
+        );
+        let vague = refused.replace("? [1] : []", "|| missing()");
+        let error = Runner::default()
+            .search(runnable(&vague), "a", 1)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("missing") && error.contains("example.org is not in"),
+            "{error}"
+        );
+        let nothing = "registerExtension({ customSearch: function () { return []; } });";
+        let (page, _) = Runner::default().search(runnable(nothing), "a", 1).unwrap();
+        assert!(page.items.is_empty());
+    }
+
+    #[test]
+    fn offers_what_has_a_direct_address() {
+        let script = r#"registerExtension({
+            getTrack: function (id) {
+                return { id: id, name: "Song", artists: "A", release_date: "1999-05-01", track_number: 3 };
+            },
+            getDownloadUrl: function (id, quality) {
+                if (quality === "MP3") return { success: false, error: "not today" };
+                return { success: true, url: "https://example.org/" + id, format: "flac" };
+            }
+        });"#;
+        let (found, _) = Runner::default().resolve(runnable(script), "1").unwrap();
+        assert_eq!(found.options.len(), 1);
+        assert_eq!(found.options[0].id, "ORIGINAL");
+        assert_eq!(
+            found.options[0].url.as_ref().unwrap().as_str(),
+            "https://example.org/1"
+        );
+        assert_eq!(found.tags.title, "Song");
+        assert_eq!(
+            (found.tags.year, found.tags.track_no),
+            (Some(1999), Some(3))
+        );
+    }
+
+    #[test]
+    fn never_pretends_a_download_is_possible() {
+        for script in [
+            "registerExtension({ getDownloadUrl: function () { return null; } });",
+            "registerExtension({ searchTracks: function () { return []; } });",
+        ] {
+            assert!(message(script).contains("can only search"), "{script}");
+        }
+        let failing = r#"registerExtension({ getDownloadUrl: function () {
+            return { success: false, error_message: "Track not found" };
+        } });"#;
+        assert_eq!(message(failing), "Track not found");
+        assert!(message("1").contains("registerExtension"));
+
+        // With `download`, Iwaks lets the extension fetch each quality itself.
+        let (found, _) = Runner::default()
+            .resolve(
+                runnable(
+                    "registerExtension({ download: function () { return { success: true }; } });",
+                ),
+                "1",
+            )
+            .unwrap();
+        assert_eq!(found.options.len(), 2);
+        assert!(found.options.iter().all(|option| option.url.is_none()));
+    }
+
+    #[test]
+    fn saves_a_song_inside_its_own_folder() {
+        let server = serve(|request| {
+            assert!(request.to_ascii_lowercase().contains("x-key: k"));
+            reply("200 OK", "Content-Type: audio/mpeg\r\n", "song-bytes")
+        });
+        let script = format!(
+            r#"registerExtension({{
+                download: function (id, quality, path) {{
+                    var saved = file.download("{}", path + ".mp3", {{ headers: {{ "X-Key": "k" }} }});
+                    return saved.success
+                        ? {{ success: true, file_path: saved.path }}
+                        : {{ success: false, error_message: saved.error }};
+                }}
+            }});"#,
+            server.url("/song")
+        );
+        let workspace =
+            std::env::temp_dir().join(format!("iwaks-mornye-dl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&workspace);
+        fs::create_dir_all(&workspace).unwrap();
+        let saved = Runner::default()
+            .download(runnable(&script), "1", "MP3", &workspace, Arc::default())
+            .unwrap();
+        assert!(saved.starts_with(&workspace));
+        assert_eq!(fs::read(&saved).unwrap(), b"song-bytes");
+        assert_eq!(server.hits(), 1);
+        let _ = fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn a_download_cannot_leave_its_folder() {
+        let script = r#"registerExtension({ download: function (id, quality, path) {
+            var wrote = file.writeBytes(path + "/../../../escape.txt", [65]);
+            var read = file.read("C:/Windows/win.ini");
+            var listed = file.exists(path + "/../../../escape.txt");
+            return {
+                success: false,
+                error_message: [wrote.error, read.length, listed].join("|"),
+            };
+        } });"#;
+        let workspace =
+            std::env::temp_dir().join(format!("iwaks-mornye-escape-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&workspace);
+        fs::create_dir_all(&workspace).unwrap();
+        let error = Runner::default()
+            .download(runnable(script), "1", "MP3", &workspace, Arc::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("that path is outside the download folder|0|false"),
+            "{error}"
+        );
+        assert!(!workspace.parent().unwrap().join("escape.txt").exists());
+        let _ = fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn the_documented_helpers_are_there() {
+        let script = r#"registerExtension({
+            searchTracks: function () {
+                const hex = (bytes) => Array.from(bytes, (b) => (b & 255).toString(16).padStart(2, "0")).join("");
+                const out = {
+                    b64: btoa("Hello, World!"),
+                    back: atob("SGVsbG8sIFdvcmxkIQ=="),
+                    enc: new TextEncoder().encode("Hello").join(","),
+                    dec: new TextDecoder().decode([72, 101, 108, 108, 111]),
+                    params: "",
+                    host: new URL("/a?b=1", "https://example.org/x/").hostname,
+                    hmac: utils.hmacSHA256("The quick brown fox jumps over the lazy dog", "key"),
+                    hmacB64: utils.hmacSHA256Base64("The quick brown fox jumps over the lazy dog", "key"),
+                    hmac1: hex(utils.hmacSHA1(new Array(20).fill(11), "Hi There")),
+                    md5: utils.md5("a"),
+                    sha: utils.sha256("a"),
+                    parsed: utils.parseJSON('{"x":1}').x,
+                    norm: matching.normalizeString("Track Name (Remastered) [Explicit]"),
+                    alike: matching.compareStrings("Track Name", "track name (remastered)"),
+                    within: matching.compareDuration(180000, 182000, 3000),
+                    outside: matching.compareDuration(180000, 190000, 3000),
+                    safe: gobackend.sanitizeFilename('a<b:"c"|d?.mp3'),
+                    awake: typeof gobackend.getLocalTime().hour,
+                    denied: [
+                        session.signedFetch().error, file.download().error, ffmpeg.convert().error,
+                        utils.encrypt().error, auth.openAuthUrl().error,
+                    ].join("|"),
+                    stranger: auth.isAuthenticated() || auth.getTokens().is_expired,
+                    read: "x",
+                };
+                out.params = (() => { const p = new URLSearchParams(); p.set("query", "search term"); return p.toString(); })();
+                storage.set("out", out);
+                console.log("loaded");
+                return [{ id: "1", name: "x", images: [out.b64] }];
+            },
+        });"#;
+        let (page, storage) = Runner::default().search(runnable(script), "a", 1).unwrap();
+        let out: Value = serde_json::from_str(&storage["out"]).unwrap();
+        let eq = |key: &str| out[key].clone();
+        assert_eq!(eq("b64"), json!("SGVsbG8sIFdvcmxkIQ=="));
+        assert_eq!(eq("back"), json!("Hello, World!"));
+        assert_eq!(eq("enc"), json!("72,101,108,108,111"));
+        assert_eq!(eq("dec"), json!("Hello"));
+        assert_eq!(eq("params"), json!("query=search+term"));
+        assert_eq!(eq("host"), json!("example.org"));
+        assert_eq!(
+            eq("hmac"),
+            json!("f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
+        );
+        assert_eq!(
+            eq("hmacB64"),
+            json!("97yD9DBThCSxMpjmqm+xQ+9NWaFJRhdZl0edvC0aPNg=")
+        );
+        assert_eq!(
+            eq("hmac1"),
+            json!("b617318655057264e28bc0b6fb378c8ef146be00")
+        );
+        assert_eq!(eq("md5"), json!("0cc175b9c0f1b6a831c399e269772661"));
+        assert_eq!(
+            eq("sha"),
+            json!("ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb")
+        );
+        assert_eq!(eq("parsed"), json!(1));
+        assert_eq!(eq("norm"), json!("track name"));
+        assert!(eq("alike").as_f64().unwrap() >= 0.8);
+        assert_eq!((eq("within"), eq("outside")), (json!(true), json!(false)));
+        assert_eq!(eq("safe"), json!("abcd.mp3"));
+        assert_eq!(eq("awake"), json!("number"));
+        assert!(eq("denied").as_str().unwrap().contains("signed session"));
+        assert_eq!(eq("stranger"), json!(true));
+        assert_eq!(
+            page.items[0].cover_url.as_deref(),
+            Some("SGVsbG8sIFdvcmxkIQ==")
+        );
+    }
+
+    #[test]
+    fn waiting_ends_with_the_call() {
+        use crate::sandbox::{Action, Limits, Sandbox};
+        let script = "registerExtension({ customSearch: function () { utils.sleep(60000); } });";
+        let extension = runnable(script);
+        let limits = Limits {
+            time: Duration::from_millis(300),
+            ..Limits::default()
+        };
+        let start = Instant::now();
+        let result = Sandbox::new(extension.manifest, script, limits).call(
+            Action::Search,
+            &json!({ "query": "a", "page": 1 }),
+            &extension.settings,
+            Storage::new(),
+        );
+        assert_eq!(result, Err(CallError::TimedOut));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+}

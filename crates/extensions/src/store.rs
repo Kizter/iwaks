@@ -268,7 +268,7 @@ pub fn settings(library: &Library, id: &str) -> Result<Vec<SettingState>> {
                 is_set: value.is_some(),
                 value: match setting.kind {
                     SettingKind::Secret => Value::Null,
-                    _ => value.unwrap_or_default(),
+                    _ => value.or(setting.default.clone()).unwrap_or_default(),
                 },
                 setting,
             }
@@ -346,9 +346,13 @@ pub fn load(library: &Library, id: &str) -> Result<Runnable> {
     let code = library
         .extension_code(id)?
         .ok_or(ExtensionError::NotFound)?;
+    let mut manifest = extension.manifest;
+    let mut settings = manifest.default_settings();
+    settings.extend(setting_values(library, &manifest)?);
+    manifest.allow_entered_hosts(&settings);
     Ok(Runnable {
-        settings: setting_values(library, &extension.manifest)?,
-        manifest: extension.manifest,
+        settings,
+        manifest,
         script: code.script,
         storage: serde_json::from_str(&code.storage).unwrap_or_default(),
     })

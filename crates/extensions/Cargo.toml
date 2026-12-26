@@ -6,10 +6,16 @@ license.workspace = true
 description = "Extension repos and packages: reading and checking what a repo offers"
 
 [dependencies]
+base64.workspace = true
+getrandom = "0.3"
 iwaks-core.workspace = true
 iwaks-library.workspace = true
 iwaks-log.workspace = true
 iwaks-tags.workspace = true
+# Offered to Mornye extensions, not used for anything that has to be secure.
+md-5 = "0.10"
+hmac = "0.12"
+sha1 = "0.10"
 # The JavaScript engine (QuickJS-ng), built from C by its own build script.
 rquickjs = "0.15"
 semver = { version = "1", features = ["serde"] }

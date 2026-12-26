@@ -161,6 +161,8 @@ export interface ExtensionField {
   key: string;
   label: string;
   type: "text" | "secret" | "toggle";
+  /** It may reach the server whose address is entered here. */
+  grantsNetwork?: boolean;
 }
 
 export interface ExtensionManifest {
@@ -171,6 +173,8 @@ export interface ExtensionManifest {
   domains: string[];
   localNetwork: boolean;
   settings: ExtensionField[];
+  /** Present when it was made for Mornye. */
+  mornye?: object;
 }
 
 export interface ExtensionSetting extends ExtensionField {

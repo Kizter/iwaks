@@ -48,7 +48,7 @@ fn the_example_runs_in_iwaks() {
     let (resolved, _) = runner.resolve(runnable(), &page.items[0].id).unwrap();
     let option = &resolved.options[0];
     assert_eq!(option.bit_depth, Some(24));
-    let host = option.url.host_str().unwrap();
+    let host = option.url.as_ref().unwrap().host_str().unwrap();
     assert!(runnable().manifest.allows_host(host));
     assert_eq!(resolved.tags.track_no, Some(1));
 }

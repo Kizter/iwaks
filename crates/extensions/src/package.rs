@@ -1,4 +1,5 @@
 //! `.iwx`: a ZIP with `manifest.json`, `index.js` and perhaps `icon.png`.
+//! Mornye's `.sflx` is the same with a few more files, which are not used.
 
 use std::io::{Cursor, Read};
 
@@ -13,6 +14,8 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_SCRIPT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ICON_BYTES: u64 = 256 * 1024;
 const MAX_ICON_SIDE: u32 = 1024;
+/// Skipped, not read, in a package made for Mornye.
+const MORNYE_EXTRAS: [&str; 4] = ["LICENSE", "COPYING", "NOTICE", "icon.jpg"];
 
 /// A package that passed every check. It is held in memory and written out
 /// under names Iwaks chooses, so no path in the ZIP ever reaches the disk.
@@ -37,6 +40,7 @@ impl Package {
 
         let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|_| bad("it is not a ZIP"))?;
         let (mut manifest, mut script, mut icon) = (None, None, None);
+        let mut extra = None;
         for i in 0..zip.len() {
             let mut file = zip.by_index(i).map_err(|_| bad("it cannot be unpacked"))?;
             let name = file
@@ -47,7 +51,11 @@ impl Package {
                 "manifest.json" => (&mut manifest, MAX_MANIFEST_BYTES),
                 "index.js" => (&mut script, MAX_SCRIPT_BYTES),
                 "icon.png" => (&mut icon, MAX_ICON_BYTES),
-                _ => return Err(bad(format!("{name:?} does not belong in it"))),
+                other if MORNYE_EXTRAS.contains(&other) => {
+                    extra = Some(name);
+                    continue;
+                }
+                _ => return Err(does_not_belong(&name)),
             };
             // Counted while unpacking: the size in the ZIP can be a lie.
             let mut data = Vec::new();
@@ -61,7 +69,11 @@ impl Package {
             *slot = Some(data);
         }
 
-        let manifest = Manifest::parse(&manifest.ok_or_else(|| bad("manifest.json is missing"))?)?;
+        let manifest = manifest.ok_or_else(|| bad("manifest.json is missing"))?;
+        let manifest = Manifest::from_package(&manifest)?;
+        if let Some(name) = extra.filter(|_| manifest.mornye.is_none()) {
+            return Err(does_not_belong(&name));
+        }
         if manifest.id != entry.id || manifest.version != entry.version {
             return Err(bad(format!(
                 "it contains {} {}, but the repo offered {} {}",
@@ -99,6 +111,10 @@ fn is_small_png(bytes: &[u8]) -> bool {
         && bytes.get(12..16) == Some(b"IHDR")
         && fits(side(16))
         && fits(side(20))
+}
+
+fn does_not_belong(name: &str) -> ExtensionError {
+    bad(format!("{name:?} does not belong in it"))
 }
 
 fn bad(reason: impl Into<String>) -> ExtensionError {
@@ -201,6 +217,8 @@ mod tests {
             "lib/",
             "setup.exe",
             "index.js\0.txt",
+            "LICENSE",
+            "icon.jpg",
         ] {
             let reason = refusal(&[
                 ("manifest.json", &manifest()),

@@ -35,6 +35,11 @@ export function InstallDialog({
     ? `Update ${manifest.name} to ${manifest.version}?`
     : `Install ${manifest.name} ${manifest.version}?`;
   const isNew = (domain: string) => replaces !== null && !replaces.domains.includes(domain);
+  // Hosts nobody knows yet: whatever server the user enters later.
+  const entered = manifest.settings.filter((s) => s.grantsNetwork);
+  const enteredIsNew = (key: string) =>
+    replaces !== null && !replaces.settings.some((s) => s.key === key && s.grantsNetwork);
+  const reaches = manifest.domains.length + entered.length > 0;
   const localIsNew = replaces !== null && !replaces.localNetwork;
 
   return (
@@ -42,7 +47,7 @@ export function InstallDialog({
       <p className="dialog-note" title={pending.repoUrl}>
         From {repoLabel(pending.repoUrl)}
       </p>
-      <h3>{manifest.domains.length > 0 ? "It can connect to" : "It cannot connect to anything"}</h3>
+      <h3>{reaches ? "It can connect to" : "It cannot connect to anything"}</h3>
       <ul className="domain-list">
         {manifest.domains.map((d) => (
           <li key={d}>
@@ -50,11 +55,23 @@ export function InstallDialog({
             {isNew(d) && <span className="tag-new">New</span>}
           </li>
         ))}
+        {entered.map((s) => (
+          <li key={`entered-${s.key}`}>
+            The server you enter as “{s.label}”
+            {enteredIsNew(s.key) && <span className="tag-new">New</span>}
+          </li>
+        ))}
       </ul>
       {manifest.localNetwork && (
         <p className="dialog-warning">
           It also asks to reach devices on your own network, such as a home server or your router.
           {localIsNew && <span className="tag-new">New</span>}
+        </p>
+      )}
+      {manifest.mornye && (
+        <p className="dialog-note">
+          It was made for Mornye, and not all of it may work here: songs that have to be decrypted or
+          converted cannot be downloaded. The first download may ask you to verify in your browser.
         </p>
       )}
       <p className="dialog-note">

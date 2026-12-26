@@ -7,6 +7,7 @@
 //! the script, and [`net`] is the only way out for both.
 //! [`runner`] asks installed extensions and checks their answers.
 //! [`downloads`] saves songs to disk and adds them to the library.
+//! `mornye` translates repos and packages made for Mornye before those checks.
 //! [`store`] keeps repos and installed extensions in the library database.
 //!
 //! A matching SHA-256 proves the file is the one the registry names. It says
@@ -15,6 +16,7 @@
 mod address;
 pub mod downloads;
 mod manifest;
+mod mornye;
 mod names;
 pub mod net;
 mod package;
@@ -23,13 +25,15 @@ mod registry;
 pub mod runner;
 pub mod sandbox;
 mod secret;
+pub mod signed_session;
 pub mod store;
 #[cfg(test)]
 mod testing;
+mod webm;
 
 pub use address::registry_url;
 pub use manifest::{DomainPattern, Manifest, Setting, SettingKind, API_VERSION};
-pub use names::{DisplayName, ExtensionId};
+pub use names::{DisplayName, ExtensionId, SettingKey};
 pub use package::{Package, MAX_PACKAGE_BYTES};
 pub use registry::{Registry, RegistryEntry, MAX_REGISTRY_BYTES};
 
@@ -45,7 +49,7 @@ pub enum ExtensionError {
     NotHttps,
     #[error("That GitHub address does not point to a repo or a file.")]
     NotARepo,
-    #[error("This is not an Iwaks repo. Repos made for other apps do not work here.")]
+    #[error("This is not an Iwaks or Mornye repo. Repos made for other apps do not work here.")]
     NotIwaksRegistry,
     #[error("This needs a newer version of Iwaks.")]
     NeedsNewerIwaks,

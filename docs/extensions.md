@@ -66,7 +66,7 @@ the update with *Check for updates*; nothing updates by itself.
 | `minAppVersion` | Optional. The oldest Iwaks it works with. |
 
 The type of a setting is `text`, `secret` (stored encrypted, never shown again)
-or `toggle`. Its `key` follows the rules for `id`.
+or `toggle`. Its `key` starts with a letter, followed by letters, digits, `-` and `_`.
 
 `domains` cannot be changed by a setting. An extension for a server at an address
 only the user knows therefore needs that address in its manifest.
@@ -178,7 +178,7 @@ to the next.
 
 | Message | Reason |
 |---|---|
-| *This is not an Iwaks repo* | There is a file, but not a `registry.json` made by `npm run pack`. Lists made for other apps cannot be used. |
+| *This is not an Iwaks or Mornye repo* | There is a file, but not a `registry.json` made by `npm run pack` or for Mornye. Lists made for other apps cannot be used. |
 | *there is nothing at that address* | `registry.json` was not pushed, is not in the top folder, or the GitHub repo is private. |
 | *does not match the repo's checksum* | The `.iwx` file differs from the one that was packed. Check `.gitattributes`, and that both files were pushed. |
 | *… is not in the extension's list of domains* | Add the host to `domains`. It is often the one a download is redirected to. |
@@ -207,3 +207,48 @@ A repo is any `https://` address of a file like this, on GitHub or elsewhere:
 An `.iwx` file is a ZIP with `manifest.json`, `index.js` and perhaps `icon.png`
 at the top, and nothing else. `id` and `version` must be the same in both places.
 `minAppVersion` counts only in the registry; `npm run pack` copies it there.
+
+## Extensions made for Mornye
+
+A Mornye repo is added like any other, by its address. Its `.sflx` packages are
+translated while they are installed, and then run in the same sandbox, with the
+same limits and the same rule that only listed domains can be reached.
+
+| In Mornye | In Iwaks |
+|---|---|
+| `customSearch`, `searchTracks` | Used to search. Only songs are shown, and one page of them. |
+| `getDownloadUrl` | Asked once for each of the `qualityOptions`, with the `preparedContext` of its `getTrack` result. With no `qualityOptions`, one `DEFAULT` quality is asked for. |
+| `download` | Asked when `getDownloadUrl` gave no address, inside a folder of its own for that download. Each quality can then download the song itself. |
+| WebM/Opus output | Turned into Ogg/Opus, so the library can play it. |
+| `file` | Works only inside that download's folder: `download`, `exists`, `read`, `readBytes`, `write`, `writeBytes`, `copy`, `move`, `delete` and `getSize`. `downloadSegments` fails with a message. |
+| `signedSession`, `session` | There: `signedFetch`, `status`, `clear` and `completeGrant`, for `GET` and `POST`. See below. Without `signedSession` in the manifest they fail with a message. |
+| FFmpeg, OAuth | Not there. Each function exists and fails with a message that says so. An extension that needs them, such as with HLS streams, cannot download. |
+| `http`, `fetch`, `URL`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `TextDecoder`, `console` | There, as Mornye documents them. `fetch` answers at once, like theirs. |
+| `storage`, `credentials` | `storage` is kept between calls as for Iwaks. `credentials` last one call, so no token is written to disk in the clear. |
+| `utils` | `md5`, `sha256`, `hmacSHA1`, `hmacSHA256`, `hmacSHA256Base64`, `base64Encode`, `base64Decode`, `parseJSON`, `stringifyJSON`, `sleep` and the rest are there; `encrypt` and `generateKey` fail with a message. |
+| `matching`, `gobackend` | `matching` works as documented. Of `gobackend`, only the pure parts are there: `getLocalTime`, `sanitizeFilename`, `buildFilename`. |
+| Cookies between requests | Not kept. An extension that needs one sets its own `Cookie` header. |
+| `permissions.network` | `domains`, at most 40. |
+| `"*"` in it | Not allowed. Instead it may reach the server entered in a setting with `url` in its key, and is refused when it has none. |
+| `grantsNetwork` | The server entered in that setting may be reached. The user is told so before installing. |
+| `permissions.allowHttp` | `localNetwork`. `http://` still reaches the local network only. |
+| Settings | `boolean` is a toggle, `secret: true` a secret, `button` is left out, and everything else is text, including `select`. |
+| `minAppVersion` | Ignored, as it is a version of Mornye. |
+| `LICENSE`, `COPYING`, `NOTICE`, `icon.jpg` | Allowed in the package, but not used. |
+
+### Signed sessions
+
+Some Mornye extensions download through a gateway that wants every request
+signed. Iwaks signs them outside the sandbox, so the script never sees the key.
+
+- The first download opens a page in the browser, where the user proves to be
+  human. Iwaks waits up to five minutes; cancelling the download ends the wait.
+  A search never opens the browser.
+- The session is kept in `%APPDATA%\com.iwaks.app\signed_sessions`, encrypted
+  with the Windows account's key like a secret setting. It is renewed while it is
+  used. Deleting the file means verifying again.
+- The gateway has to be in the extension's list of domains, and may take up to
+  two minutes to answer instead of 30 seconds.
+- Requests carry the `User-Agent` the gateway expects from Mornye's own app,
+  `SpotiFLAC-Mobile`, not the one of Iwaks.
+- Proof of work (`proofOfWork`) is not done. The gateway treats it as optional.

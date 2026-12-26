@@ -60,6 +60,47 @@ fn is_reserved_on_windows(s: &str) -> bool {
     matches!(s, "con" | "prn" | "aux" | "nul") || numbered("com") || numbered("lpt")
 }
 
+/// A key in the settings object an extension reads. Unlike an id it may have
+/// capitals and underscores, as Mornye extensions use them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SettingKey(String);
+
+impl TryFrom<String> for SettingKey {
+    type Error = String;
+
+    fn try_from(key: String) -> Result<Self, String> {
+        let valid = (1..=MAX_ID).contains(&key.len())
+            && key.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if valid {
+            Ok(Self(key))
+        } else {
+            Err(format!("{key:?} cannot be used as a setting key"))
+        }
+    }
+}
+
+impl From<SettingKey> for String {
+    fn from(key: SettingKey) -> Self {
+        key.0
+    }
+}
+
+impl SettingKey {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SettingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// One line of text to show in the UI: trimmed, of sensible length, and without
 /// characters that are invisible or reorder the text around them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +161,16 @@ mod tests {
             "con", "nul", "com1", "lpt9", &long,
         ] {
             assert!(ExtensionId::try_from(bad.to_string()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn setting_keys_keep_the_camel_case_mornye_uses() {
+        for good in ["token", "homeCountry", "server_url", "a1-B_2"] {
+            assert!(SettingKey::try_from(good.to_string()).is_ok(), "{good}");
+        }
+        for bad in ["", "_x", "1x", "a b", "a.b", "a/b", "__proto__", "é"] {
+            assert!(SettingKey::try_from(bad.to_string()).is_err(), "{bad}");
         }
     }
 

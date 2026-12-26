@@ -26,6 +26,7 @@ use crate::net::{Download, NetError, Network, Request};
 use crate::place::{claim, place_for};
 use crate::runner::{self, Choice, Resolved, Runner};
 use crate::store;
+use crate::Manifest;
 
 const AT_ONCE: usize = 3;
 /// Attempts that get no further before giving up.
@@ -88,7 +89,7 @@ pub struct Item {
 /// One running download.
 #[derive(Default)]
 struct Job {
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
     checking: AtomicBool,
     received: AtomicU64,
     /// 0 while it is not known.
@@ -106,6 +107,15 @@ impl Job {
             received: self.received.load(Ordering::Relaxed),
             total: Some(self.total.load(Ordering::Relaxed)).filter(|n| *n > 0),
         }
+    }
+}
+
+/// A folder of the extension's own, removed whatever happens to the download.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -435,8 +445,7 @@ impl Inner {
             .ok_or_else(|| Stop::Failed("This quality is not offered any more.".into()))?;
 
         fs::create_dir_all(&song.folder)?;
-        let part = part_path(row);
-        self.fetch(&Network::of(&manifest), choice, &part, row, job)?;
+        let (part, _workspace) = self.obtain(&manifest, row, choice, job)?;
 
         job.checking.store(true, Ordering::Relaxed);
         (self.notify)(Event::Changed);
@@ -472,6 +481,50 @@ impl Inner {
             return Err(e.into());
         }
         self.add_to_library(row.id, target)
+    }
+
+    /// Get the song into a file: from the address the extension gave, or for
+    /// an extension made for Mornye, saved by the extension itself into a
+    /// folder of its own.
+    fn obtain(
+        &self,
+        manifest: &Manifest,
+        row: &DownloadRow,
+        choice: &Choice,
+        job: &Job,
+    ) -> Result<(PathBuf, Option<RemoveOnDrop>), Stop> {
+        if choice.url.is_some() {
+            let part = part_path(row);
+            self.fetch(&Network::of(manifest), choice, &part, row, job)?;
+            return Ok((part, None));
+        }
+        let song = &row.song;
+        let workspace = Path::new(&song.folder).join(format!("iwaks-download-{}", row.id));
+        let _ = fs::remove_dir_all(&workspace);
+        fs::create_dir_all(&workspace)?;
+        let guard = RemoveOnDrop(workspace.clone());
+        let library = self.open().map_err(|e| Stop::Failed(e.to_string()))?;
+        let extension =
+            store::load(&library, &song.extension_id).map_err(|e| Stop::Failed(e.to_string()))?;
+        drop(library);
+        let saved = self.runner.download(
+            extension,
+            &song.song_id,
+            &choice.id,
+            &workspace,
+            Arc::clone(&job.cancelled),
+        );
+        match saved {
+            Ok(path) => Ok((path, Some(guard))),
+            Err(e) => {
+                drop(guard);
+                if job.is_cancelled() {
+                    Err(Stop::Cancelled)
+                } else {
+                    Err(Stop::Failed(e.to_string()))
+                }
+            }
+        }
     }
 
     fn add_to_library(&self, id: i64, file: PathBuf) -> Result<i64, Stop> {
@@ -577,7 +630,12 @@ impl Inner {
         id: i64,
         job: &Job,
     ) -> Result<(), Stop> {
-        let mut request = Request::get(choice.url.clone());
+        let Some(url) = choice.url.clone() else {
+            return Err(Stop::Failed(
+                "This download needs an address from the extension.".into(),
+            ));
+        };
+        let mut request = Request::get(url);
         request.headers = choice.headers.clone();
         request.headers.retain(|(name, _)| {
             !name.eq_ignore_ascii_case("range") && !name.eq_ignore_ascii_case("if-range")
@@ -956,6 +1014,104 @@ mod tests {
         let events = w.events.lock().unwrap();
         assert!(events.contains(&Event::Changed));
         assert!(events.iter().any(|e| matches!(e, Event::Progress(_))));
+    }
+
+    #[test]
+    fn a_mornye_extension_saves_the_song_itself() {
+        let folder = TempDir::new("queue-mornye-download");
+        let port = serve(Arc::new(|path, request, stream| match path {
+            "/cover" => send(stream, "200 OK", b"\xff\xd8\xff picture"),
+            "/a" => send_file(stream, request, "v1", &silent_wav(100_000)),
+            _ => send(stream, "404 Not Found", b""),
+        }));
+        let script = format!(
+            r#"registerExtension({{
+                getTrack: function (id) {{
+                    return {{ id: id, name: "Song " + id, artists: [{{ name: "AC/DC" }}],
+                        album_name: "Album", track_number: 1, release_date: "1999-01-01",
+                        images: [{{ url: "http://127.0.0.1:{port}/cover" }}] }};
+                }},
+                download: function (id, quality, path, onProgress) {{
+                    var saved = file.download("http://127.0.0.1:{port}/" + id, path + ".wav", {{}});
+                    if (!saved.success) return {{ success: false, error_message: saved.error }};
+                    onProgress(100);
+                    return {{ success: true, file_path: saved.path }};
+                }}
+            }});"#
+        );
+        let manifest = Manifest::from_package(
+            serde_json::json!({
+                "name": "demo", "displayName": "Demo Music", "version": "1.0.0",
+                "minAppVersion": "99.0.0",
+                "permissions": { "network": ["127.0.0.1"], "allowHttp": true, "file": true, "storage": true },
+                "qualityOptions": [{ "id": "wav", "label": "WAV" }],
+                "searchBehavior": { "filters": [{ "id": "tracks" }] }
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let row = ExtensionRow {
+            id: "demo".into(),
+            repo_url: String::new(),
+            manifest: serde_json::to_string(&manifest).unwrap(),
+            icon: None,
+            enabled: true,
+        };
+        let mut library = Library::open(&db(&folder)).unwrap();
+        library.install_extension(&row, &script, &[]).unwrap();
+        drop(library);
+        let events = Arc::default();
+        let queue = open(&folder, Arc::clone(&events));
+        let music = folder.0.join("Music");
+        let id = queue
+            .add(&NewDownload {
+                extension_id: "demo".into(),
+                song_id: "a".into(),
+                option_id: "wav".into(),
+                quality: "WAV".into(),
+                title: "Song a".into(),
+                album: Some("Album".into()),
+                folder: music.to_string_lossy().into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let start = Instant::now();
+        let item = loop {
+            let item = queue
+                .list()
+                .unwrap()
+                .into_iter()
+                .find(|i| i.progress.id == id)
+                .unwrap();
+            if matches!(item.phase, Phase::Saved | Phase::Failed | Phase::Cancelled) {
+                break item;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "{item:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(item.phase, Phase::Saved, "{item:?}");
+        assert!(item.track_id.is_some());
+
+        let expected = music.join("AC-DC").join("Album").join("01 - Song a.wav");
+        assert!(expected.is_file());
+        assert!(fs::metadata(&expected).unwrap().len() >= 100_000);
+        let tracks = Library::open(&db(&folder)).unwrap().all_tracks().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Song a");
+        assert_eq!(tracks[0].artist.as_deref(), Some("AC/DC"));
+        assert_eq!(
+            iwaks_tags::cover::read_cover(Path::new(&tracks[0].path))
+                .unwrap()
+                .unwrap()
+                .data,
+            b"\xff\xd8\xff picture"
+        );
+        // The extension's own folder is gone once the song has been placed.
+        assert!(!music.read_dir().unwrap().flatten().any(|entry| entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("iwaks-download-")));
     }
 
     #[test]
