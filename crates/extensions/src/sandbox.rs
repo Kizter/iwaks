@@ -198,7 +198,11 @@ impl Sandbox {
             .map_err(|_| CallError::Broken)?;
         match rx.recv_timeout(time + GRACE) {
             // Extensions have many words for this one.
-            Ok(Err(CallError::Script(_))) if unverified.load(Ordering::Relaxed) => {
+            Ok(Err(CallError::Script(why))) if unverified.load(Ordering::Relaxed) => {
+                iwaks_log::line(
+                    iwaks_log::Level::Info,
+                    &format!("extension {} needs verification: {why}", self.manifest.id),
+                );
                 Err(CallError::NeedsVerification)
             }
             Ok(result) => result,
@@ -237,8 +241,10 @@ impl Call {
         runtime.set_memory_limit(self.memory);
         runtime.set_max_stack_size(SCRIPT_STACK);
         let deadline = self.deadline;
-        let is_late = move || Instant::now() >= deadline;
-        runtime.set_interrupt_handler(Some(Box::new(is_late)));
+        let cancel = self.options.cancel.clone().unwrap_or_default();
+        // A cancelled call ends like a late one; whoever cancelled it knows why.
+        let is_late = move || cancel.load(Ordering::Relaxed) || Instant::now() >= deadline;
+        runtime.set_interrupt_handler(Some(Box::new(is_late.clone())));
         let context = Context::full(&runtime).map_err(|_| CallError::Broken)?;
 
         let storage = Rc::new(RefCell::new(storage));

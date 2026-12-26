@@ -110,7 +110,7 @@ fn download(folder: &Path, id: &str, quality: &str) -> Result<()> {
             println!("{share}% ({} of {:?} bytes)", got.bytes, got.total);
         }
     });
-    let saved =
+    let (saved, _) =
         Runner::default().download(extension, id, quality, &workspace, Arc::default(), report)?;
     let bytes = fs::read(&saved)?;
     let head = &bytes[..bytes.len().min(16)];

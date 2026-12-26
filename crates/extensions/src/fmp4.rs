@@ -300,6 +300,74 @@ fn rewritten(
     Ok(atom(kind, &new))
 }
 
+/// Where an atom of a file starts, how long it is, and its header.
+struct Place {
+    kind: [u8; 4],
+    header: u64,
+    len: u64,
+}
+
+fn atom_at(file: &mut BufReader<File>, start: u64, end: u64) -> io::Result<Place> {
+    let mut head = [0; 16];
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut head[..8])?;
+    let mut header = 8;
+    let mut len = u64::from(u32_at(&head, 0)?);
+    if len == 1 {
+        file.read_exact(&mut head[8..])?;
+        header = 16;
+        len = u64_at(&head, 8)?;
+    } else if len == 0 {
+        len = end - start;
+    }
+    if len < header || len > end - start {
+        return Err(bad("an atom has the wrong length"));
+    }
+    let kind = head[4..8].try_into().unwrap();
+    Ok(Place { kind, header, len })
+}
+
+/// The rest of the atom `file` was just asked for.
+fn body_of(file: &mut BufReader<File>, place: &Place) -> io::Result<Vec<u8>> {
+    if place.len > MAX_DESCRIPTION {
+        return Err(bad("an atom is too large"));
+    }
+    let mut body = vec![0; (place.len - place.header) as usize];
+    file.read_exact(&mut body)?;
+    Ok(body)
+}
+
+/// Whether `path` is an MP4 whose sound is locked. The library would take it
+/// for a song, but nothing can play it.
+pub(crate) fn is_encrypted(path: &Path) -> bool {
+    let locked = || -> io::Result<bool> {
+        let mut file = BufReader::new(File::open(path)?);
+        let end = file.get_ref().metadata()?.len();
+        let mut start = 0;
+        while start + 8 <= end {
+            let place = atom_at(&mut file, start, end)?;
+            if start == 0 && &place.kind != b"ftyp" {
+                break;
+            }
+            if &place.kind == b"moov" {
+                let moov = body_of(&mut file, &place)?;
+                for (_, trak) in atoms(&moov)?.iter().filter(|(kind, _)| kind == b"trak") {
+                    let stbl = child(child(child(trak, b"mdia")?, b"minf")?, b"stbl")?;
+                    let kinds = atoms(child(stbl, b"stsd")?.get(8..).unwrap_or_default())?;
+                    if kinds.iter().any(|(k, _)| k == b"enca" || k == b"drms") {
+                        return Ok(true);
+                    }
+                }
+                break;
+            }
+            start += place.len;
+        }
+        Ok(false)
+    };
+    // What cannot be read is judged by the library.
+    locked().unwrap_or(false)
+}
+
 /// `false` when `path` is not a fragmented MP4 with one unencrypted track.
 fn rebuild(path: &Path, new: &Path) -> io::Result<bool> {
     let mut file = BufReader::new(File::open(path)?);
@@ -318,28 +386,10 @@ fn rebuild(path: &Path, new: &Path) -> io::Result<bool> {
     let mut sound = Sound::default();
     let mut start = 0;
     while start + 8 <= end {
-        file.seek(SeekFrom::Start(start))?;
-        file.read_exact(&mut head[..8])?;
-        let mut header = 8;
-        let mut len = u64::from(u32_at(&head, 0)?);
-        if len == 1 {
-            file.read_exact(&mut head[8..])?;
-            header = 16;
-            len = u64_at(&head, 8)?;
-        } else if len == 0 {
-            len = end - start;
-        }
-        if len < header || len > end - start {
-            return Err(bad("an atom has the wrong length"));
-        }
-        let kind: [u8; 4] = head[4..8].try_into().unwrap();
-        if matches!(&kind, b"moov" | b"moof") {
-            if len > MAX_DESCRIPTION {
-                return Err(bad("an atom is too large"));
-            }
-            let mut body = vec![0; (len - header) as usize];
-            file.read_exact(&mut body)?;
-            if &kind == b"moof" {
+        let place = atom_at(&mut file, start, end)?;
+        if matches!(&place.kind, b"moov" | b"moof") {
+            let body = body_of(&mut file, &place)?;
+            if &place.kind == b"moof" {
                 sound.add(&body, start, defaults)?;
             } else {
                 let tracks = atoms(&body)?.iter().filter(|(k, _)| k == b"trak").count();
@@ -354,7 +404,7 @@ fn rebuild(path: &Path, new: &Path) -> io::Result<bool> {
                 moov = body;
             }
         }
-        start += len;
+        start += place.len;
     }
     if moov.is_empty() || sound.runs.is_empty() {
         return Ok(false);
@@ -429,6 +479,30 @@ mod tests {
         assert_eq!(sound(&made), sound(BEEP));
         // Doing it again changes nothing.
         assert_eq!(make_playable(&new), new);
+    }
+
+    #[test]
+    fn a_locked_song_is_noticed() {
+        let folder = TempDir::new("fmp4-locked");
+        let path = folder.0.join("song.m4a");
+        fs::write(&path, BEEP).unwrap();
+        assert!(!is_encrypted(&path));
+        // In fragments and in one piece.
+        for name in [path.clone(), make_playable(&path)] {
+            if !name.exists() {
+                fs::write(&name, BEEP).unwrap();
+            }
+            assert!(!is_encrypted(&name));
+            let mut bytes = fs::read(&name).unwrap();
+            let at = bytes.windows(4).position(|w| w == b"mp4a").unwrap();
+            for kind in [b"enca", b"drms"] {
+                bytes[at..at + 4].copy_from_slice(kind);
+                fs::write(&name, &bytes).unwrap();
+                assert!(is_encrypted(&name), "{}", name.display());
+            }
+        }
+        fs::write(&path, b"RIFF....WAVE").unwrap();
+        assert!(!is_encrypted(&path));
     }
 
     fn atoms_of_file(mut bytes: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {

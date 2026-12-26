@@ -148,9 +148,9 @@ impl Runner {
     }
 
     /// Let an extension made for Mornye save the song itself, into `workspace`
-    /// and nowhere else. Returns the file it saved. Blocks for up to
-    /// [`DOWNLOAD_TIME`]; `cancel` stops it at the next read, and `report` is
-    /// told about every one.
+    /// and nowhere else. Returns the file it saved, and the storage to save.
+    /// Blocks for up to [`DOWNLOAD_TIME`]; `cancel` stops it at the next read,
+    /// and `report` is told about every one.
     pub fn download(
         &self,
         extension: Runnable,
@@ -159,7 +159,7 @@ impl Runner {
         workspace: &Path,
         cancel: Arc<AtomicBool>,
         report: Report,
-    ) -> Result<PathBuf, CallError> {
+    ) -> Result<(PathBuf, Storage), CallError> {
         let sandbox = self.sandbox(extension.manifest, &extension.script);
         let output = sandbox.call_with(
             Action::Download,
@@ -183,7 +183,7 @@ impl Runner {
         // Opus in WebM and MP4 in fragments are not files Iwaks' library can
         // read; the same audio in Ogg and in one piece is.
         let saved = crate::webm::make_playable(&saved);
-        Ok(crate::fmp4::make_playable(&saved))
+        Ok((crate::fmp4::make_playable(&saved), output.storage))
     }
 
     fn sandbox(&self, manifest: Manifest, script: &str) -> Arc<Sandbox> {

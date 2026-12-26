@@ -116,6 +116,12 @@ pub(crate) fn manifest(json: &Value) -> Result<Value, &'static str> {
         .filter_map(|f| f["id"].as_str())
         .find(|id| matches!(*id, "track" | "tracks" | "song" | "songs"));
     let signed_session = json.get("signedSession").cloned().filter(|v| v.is_object());
+    if let Some(config) = &signed_session {
+        let config: Result<SignedSessionConfig, _> = serde_json::from_value(config.clone());
+        if !config.is_ok_and(|c| c.time_window_seconds != Some(0)) {
+            return Err("its signed session is not described correctly");
+        }
+    }
     Ok(json!({
         "id": json["name"],
         "name": json.get("displayName").unwrap_or(&json["name"]),
@@ -169,6 +175,7 @@ pub(crate) fn add_native<'js>(
     native.set("parseUrl", Function::new(ctx.clone(), parse_url)?)?;
     let cancel = options.cancel.unwrap_or_default();
     let cancelled = Arc::clone(&cancel);
+    let awake = Arc::clone(&cancel);
     let scope = CallScope {
         deadline,
         cancel: Arc::clone(&cancelled),
@@ -240,7 +247,14 @@ pub(crate) fn add_native<'js>(
         Function::new(ctx.clone(), move |ms: f64| {
             // Not past the deadline, and `as` turns odd numbers into 0.
             let left = deadline.saturating_duration_since(Instant::now());
-            std::thread::sleep(Duration::from_millis(ms as u64).min(left));
+            let until = Instant::now() + Duration::from_millis(ms as u64).min(left);
+            while !awake.load(Ordering::Relaxed) {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(50)));
+            }
         })?,
     )?;
 
@@ -277,7 +291,7 @@ pub(crate) fn verify(manifest: &Manifest) -> Result<(), String> {
     };
     session_client(manifest, scope)
         .ok_or("This extension has nothing to verify.")?
-        .verify()
+        .verify_and_keep()
         .map_err(|why| format!("The verification did not work: {why}."))
 }
 
@@ -968,6 +982,65 @@ mod tests {
     }
 
     #[test]
+    fn one_quality_that_fails_does_not_hide_the_others() {
+        let script = r#"registerExtension({ getDownloadUrl: function (id, quality) {
+            if (quality === "ORIGINAL") throw new Error("no such stream");
+            return { success: true, url: "https://example.org/" + id };
+        } });"#;
+        let (found, _) = Runner::default().resolve(runnable(script), "1").unwrap();
+        assert_eq!(found.options.len(), 1);
+        assert_eq!(found.options[0].id, "MP3");
+        let all = script.replace(r#"quality === "ORIGINAL""#, "true");
+        assert_eq!(message(&all), "no such stream");
+        let locked = r#"registerExtension({ getDownloadUrl: function (id) {
+            return { success: true, url: "https://example.org/" + id, decryption: { key: "k" } };
+        } });"#;
+        assert!(message(locked).contains("only comes encrypted"));
+    }
+
+    #[test]
+    fn a_signed_session_has_to_make_sense() {
+        let with = |session: Value| {
+            let mut json = valid();
+            json["signedSession"] = session;
+            parse(&json)
+        };
+        let good = json!({ "baseUrl": "https://example.org", "namespace": "n" });
+        assert!(with(good.clone()).is_ok());
+        let mut never = good;
+        never["timeWindowSeconds"] = json!(0);
+        for odd in [json!({ "baseUrl": 5 }), never] {
+            let error = with(odd).unwrap_err().to_string();
+            assert!(error.contains("signed session"), "{error}");
+        }
+    }
+
+    #[test]
+    fn cancelling_ends_a_waiting_script() {
+        for body in ["utils.sleep(60000)", "while (true) {}"] {
+            let script = format!("registerExtension({{ download: function () {{ {body}; }} }});");
+            let cancel: Arc<AtomicBool> = Arc::default();
+            let button = Arc::clone(&cancel);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                button.store(true, Ordering::Relaxed);
+            });
+            let start = Instant::now();
+            let folder = std::env::temp_dir();
+            let result = Runner::default().download(
+                runnable(&script),
+                "1",
+                "MP3",
+                &folder,
+                cancel,
+                Arc::new(|_| {}),
+            );
+            assert!(result.is_err());
+            assert!(start.elapsed() < Duration::from_secs(3), "{body}");
+        }
+    }
+
+    #[test]
     fn never_pretends_a_download_is_possible() {
         for script in [
             "registerExtension({ getDownloadUrl: function () { return null; } });",
@@ -1020,7 +1093,7 @@ mod tests {
         fs::create_dir_all(&workspace).unwrap();
         let told: Arc<Mutex<Vec<Received>>> = Arc::default();
         let seen = Arc::clone(&told);
-        let saved = Runner::default()
+        let (saved, _) = Runner::default()
             .download(
                 runnable(&script),
                 "1",
@@ -1092,7 +1165,7 @@ mod tests {
         assert!(error.contains("HTTP error 404"), "{error}");
         assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
 
-        let saved = get("/last").unwrap();
+        let (saved, _) = get("/last").unwrap();
         assert_eq!(fs::read(&saved).unwrap(), b"init-one-two");
         let last = *told.lock().unwrap().last().unwrap();
         assert_eq!((last.bytes, last.total, last.percent), (12, None, Some(66)));
@@ -1141,6 +1214,16 @@ mod tests {
         extension.manifest = Manifest::from_package(package.to_string().as_bytes()).unwrap();
         let (page, _) = Runner::default().search(extension, "a", 1).unwrap();
         assert!(page.needs_verification && page.items.is_empty());
+
+        // Also when the script says nothing about it.
+        let quiet = r#"registerExtension({ customSearch: function () {
+            session.signedFetch("GET", "/search");
+            return [];
+        } });"#;
+        let mut extension = runnable(quiet);
+        extension.manifest = Manifest::from_package(package.to_string().as_bytes()).unwrap();
+        let (page, _) = Runner::default().search(extension, "a", 1).unwrap();
+        assert!(page.needs_verification);
         let plain = runnable("registerExtension({})").manifest;
         assert!(Runner::verify(&plain).is_err());
     }

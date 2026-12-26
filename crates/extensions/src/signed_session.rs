@@ -6,13 +6,13 @@
 //! signs those requests, keeps the session, and lets the user verify in the
 //! browser when there is none. The script never sees the session's key.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
@@ -91,6 +91,26 @@ pub struct CallScope {
     pub unverified: Arc<AtomicBool>,
 }
 
+/// Shared by all calls that use the same session file: up to three downloads
+/// and a search run at once, each with a client of its own.
+#[derive(Default)]
+struct Gate {
+    /// Held while getting or refreshing a session, so that it happens once.
+    /// Holds why the last try to verify failed.
+    turn: Mutex<Option<String>>,
+    /// The page of a verification that is going on.
+    page: Mutex<Option<String>>,
+}
+
+static GATES: Mutex<BTreeMap<PathBuf, Arc<Gate>>> = Mutex::new(BTreeMap::new());
+/// Held while a session file is read or written. Locked after a client's
+/// `state`, never before it.
+static FILES: Mutex<()> = Mutex::new(());
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A gateway signed-session client.  Thread-safe; methods are `&self`.
 pub struct SignedSessionClient {
     config: SignedSessionConfig,
@@ -101,6 +121,7 @@ pub struct SignedSessionClient {
     /// Ties the encrypted file to this gateway and extension version.
     context: String,
     state: Mutex<SessionFile>,
+    gate: Arc<Gate>,
     network: Network,
     scope: CallScope,
 }
@@ -113,7 +134,7 @@ impl SignedSessionClient {
         scope: CallScope,
     ) -> Self {
         let base_url = config.base_url.trim_end_matches('/').to_string();
-        let window_seconds = config.time_window_seconds.unwrap_or(300);
+        let window_seconds = config.time_window_seconds.unwrap_or(300).max(1);
 
         let mut endpoints: HashMap<String, String> = [
             ("bootstrap".into(), "/bootstrap".into()),
@@ -138,7 +159,11 @@ impl SignedSessionClient {
         let hash = hex(&Sha256::digest(&identity));
         let path = data_dir.join(format!("{}.session", &hash[..32]));
         let context = format!("signed-session/{hash}");
-        let state = load(&path, &context);
+        let gate = Arc::clone(lock(&GATES).entry(path.clone()).or_default());
+        let state = {
+            let _file = lock(&FILES);
+            load(&path, &context)
+        };
 
         Self {
             config,
@@ -148,12 +173,50 @@ impl SignedSessionClient {
             path,
             context,
             state: Mutex::new(state),
+            gate,
             network,
             scope,
         }
     }
 
     fn save(&self, state: &SessionFile) {
+        let _file = lock(&FILES);
+        self.write(state);
+    }
+
+    /// Take over what another call saved in the meantime.
+    fn reload(&self) {
+        let saved = {
+            let _file = lock(&FILES);
+            load(&self.path, &self.context)
+        };
+        let mut state = lock(&self.state);
+        if self.authenticated(&saved) {
+            *state = saved;
+        } else if state.install_id.is_empty() {
+            state.install_id = saved.install_id;
+        }
+    }
+
+    /// Drop the session `rejected`. `true` when another call has got a new
+    /// one since, which is used from now on.
+    fn forget(&self, rejected: Option<&str>) -> bool {
+        let mut state = lock(&self.state);
+        let _file = lock(&FILES);
+        let saved = load(&self.path, &self.context);
+        if saved.session_id.as_deref() != rejected && self.authenticated(&saved) {
+            *state = saved;
+            return true;
+        }
+        state.session_id = None;
+        state.session_secret = None;
+        state.expires_at = None;
+        state.refresh_after = None;
+        self.write(&state);
+        false
+    }
+
+    fn write(&self, state: &SessionFile) {
         if let Err(why) = store(&self.path, &self.context, state) {
             iwaks_log::line(
                 iwaks_log::Level::Warn,
@@ -225,8 +288,7 @@ impl SignedSessionClient {
             .fetch(req, FETCH_LIMIT, deadline)
             .map_err(|e| format!("bootstrap HTTP failed: {e}"))?;
         if resp.status >= 400 {
-            let body = String::from_utf8_lossy(&resp.body);
-            return Err(format!("bootstrap HTTP {}: {body}", resp.status));
+            return Err(format!("bootstrap {}", refusal(&resp)));
         }
         let data: Value = serde_json::from_slice(&resp.body)
             .map_err(|e| format!("bootstrap response invalid: {e}"))?;
@@ -266,7 +328,10 @@ impl SignedSessionClient {
     /// Let the user verify in the browser. A page of our own opens the
     /// gateway's challenge as a popup, which hands the grant to its opener;
     /// the gateway does not redirect to an address on this computer.
-    fn authenticate_interactive(&self, open_url: &dyn Fn(&str)) -> Result<(), String> {
+    fn authenticate_interactive(
+        &self,
+        open_url: &dyn Fn(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
         let Some(challenge_url) = self.bootstrap()? else {
             return Ok(());
         };
@@ -278,7 +343,12 @@ impl SignedSessionClient {
             .port();
         // Any page and program can reach the port, but not guess this.
         let token = random_hex(16)?;
-        open_url(&format!("http://127.0.0.1:{port}/{token}/verify"));
+        if self.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        let page = format!("http://127.0.0.1:{port}/{token}/verify");
+        open_url(&page)?;
+        *lock(&self.gate.page) = Some(page);
 
         let grant = wait_for_grant(
             &listener,
@@ -310,12 +380,11 @@ impl SignedSessionClient {
         let url_str = format!("{}{}", self.base_url, exchange_path);
 
         let resp = self.post_json(&url_str, &payload)?;
+        if resp.status >= 400 {
+            return Err(format!("exchange {}", refusal(&resp)));
+        }
         let data: Value = serde_json::from_slice(&resp.body)
             .map_err(|e| format!("exchange response invalid: {e}"))?;
-        if resp.status >= 400 {
-            let body = String::from_utf8_lossy(&resp.body);
-            return Err(format!("exchange HTTP {}: {body}", resp.status));
-        }
 
         data["session_id"]
             .as_str()
@@ -346,13 +415,25 @@ impl SignedSessionClient {
         false
     }
 
+    /// The old session still works for a while when this fails.
     fn refresh(&self) {
+        let warn = |why: String| {
+            iwaks_log::line(
+                iwaks_log::Level::Warn,
+                &format!("session refresh failed: {why}"),
+            );
+        };
         let refresh_path = match self.endpoints.get("refresh") {
             Some(p) => p.clone(),
             None => return,
         };
+        // Someone else is at it.
+        let Ok(_turn) = self.gate.turn.try_lock() else {
+            return;
+        };
+        self.reload();
         let state = self.state.lock().unwrap();
-        if !self.authenticated(&state) {
+        if !self.authenticated(&state) || !self.should_refresh(&state) {
             return;
         }
         let install_id = state.install_id.clone();
@@ -360,14 +441,15 @@ impl SignedSessionClient {
         let body_str = serde_json::to_string(&body_val).unwrap();
         let signed = self.sign_headers("POST", &refresh_path, body_str.as_bytes(), &state);
         drop(state);
-        let Ok(headers) = signed else {
-            return;
+        let headers = match signed {
+            Ok(headers) => headers,
+            Err(e) => return warn(e),
         };
 
         let url_str = format!("{}{}", self.base_url, refresh_path);
         let url = match url::Url::parse(&url_str) {
             Ok(u) => u,
-            Err(_) => return,
+            Err(e) => return warn(format!("bad URL: {e}")),
         };
         let mut req = Request {
             method: Method::Post,
@@ -384,24 +466,14 @@ impl SignedSessionClient {
         let deadline = self.within(Duration::from_secs(15));
         let resp = match self.network.fetch(req, FETCH_LIMIT, deadline) {
             Ok(r) => r,
-            Err(e) => {
-                iwaks_log::line(
-                    iwaks_log::Level::Warn,
-                    &format!("session refresh failed: {e}"),
-                );
-                return;
-            }
+            Err(e) => return warn(e.to_string()),
         };
         if resp.status >= 400 {
-            iwaks_log::line(
-                iwaks_log::Level::Warn,
-                &format!("session refresh refused HTTP {}", resp.status),
-            );
-            return;
+            return warn(refusal(&resp));
         }
         let data: Value = match serde_json::from_slice::<Value>(&resp.body) {
             Ok(v) if v.is_object() => v,
-            _ => return,
+            _ => return warn("the answer is not understood".into()),
         };
 
         let mut state = self.state.lock().unwrap();
@@ -432,6 +504,7 @@ impl SignedSessionClient {
     }
 
     fn ensure_session(&self) -> Result<(), String> {
+        self.reload();
         let state = self.state.lock().unwrap();
         if !self.authenticated(&state) {
             return Err("not authenticated: call bootstrap/exchange first".into());
@@ -506,16 +579,60 @@ impl SignedSessionClient {
         ])
     }
 
-    /// Make sure there is a session, with the user's help if need be.
-    pub fn verify(&self) -> Result<(), String> {
+    fn is_cancelled(&self) -> bool {
+        self.scope.cancel.load(Ordering::Relaxed)
+    }
+
+    /// For the button: shows the page again if it is already open somewhere,
+    /// and fails when the session would be gone with this call.
+    pub fn verify_and_keep(&self) -> Result<(), String> {
+        let page = lock(&self.gate.page).clone();
+        if let Some(page) = page {
+            open_in_browser(&page)?;
+        }
+        self.verify(&open_in_browser)?;
+        let _file = lock(&FILES);
+        if self.authenticated(&load(&self.path, &self.context)) {
+            Ok(())
+        } else {
+            Err("the session could not be saved".into())
+        }
+    }
+
+    /// Make sure there is a session, with the user's help if need be. One page
+    /// is enough for everyone who needs it.
+    fn verify(&self, open_url: &dyn Fn(&str) -> Result<(), String>) -> Result<(), String> {
         if self.ensure_session().is_ok() {
             return Ok(());
         }
-        self.authenticate_interactive(&|url| {
-            if let Err(why) = open_in_browser(url) {
-                iwaks_log::line(iwaks_log::Level::Warn, &why);
+        let mut waited = false;
+        let mut turn = loop {
+            match self.gate.turn.try_lock() {
+                Ok(turn) => break turn,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) => waited = true,
             }
-        })
+            if self.is_cancelled() {
+                return Err("cancelled".into());
+            }
+            if Instant::now() >= self.scope.deadline {
+                return Err("nobody finished the verification in time".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        self.reload();
+        if self.authenticated(&lock(&self.state)) {
+            return Ok(());
+        }
+        // Not another page right after the user left the last one.
+        if let Some(why) = turn.as_ref().filter(|_| waited) {
+            return Err(why.clone());
+        }
+        let result = self.authenticate_interactive(open_url);
+        *lock(&self.gate.page) = None;
+        // Cancelling one download says nothing about the others.
+        *turn = result.clone().err().filter(|_| !self.is_cancelled());
+        result
     }
 
     fn needs_verification(&self) -> Value {
@@ -531,7 +648,7 @@ impl SignedSessionClient {
         &self,
         method: &str,
         path: &str,
-        body: Option<&Value>,
+        body: &str,
         extra_headers: Option<&HashMap<String, String>>,
     ) -> Value {
         let method = method.to_uppercase();
@@ -544,12 +661,15 @@ impl SignedSessionClient {
         if !path.starts_with('/') {
             return json!({"error": "the path has to start with /"});
         }
+        if self.is_cancelled() {
+            return json!({"error": "cancelled"});
+        }
         if self.ensure_session().is_err() {
             if !self.scope.interactive {
                 return self.needs_verification();
             }
-            if let Err(e) = self.verify() {
-                if self.scope.cancel.load(Ordering::Relaxed) {
+            if let Err(e) = self.verify(&open_in_browser) {
+                if self.is_cancelled() {
                     return json!({"error": "cancelled"});
                 }
                 iwaks_log::line(iwaks_log::Level::Warn, &format!("verification: {e}"));
@@ -557,19 +677,44 @@ impl SignedSessionClient {
             }
         }
 
-        let body_bytes = body
-            .map(|v| serde_json::to_string(v).unwrap())
-            .unwrap_or_default();
+        // Once more when another call got a new session while this one was
+        // still using the old.
+        for again in [false, true] {
+            let used = lock(&self.state).session_id.clone();
+            let answer = self.send_signed(send_as, &method, path, body, extra_headers);
+            let resp = match answer {
+                Ok(resp) => resp,
+                Err(e) => return json!({"error": e}),
+            };
+            let text = String::from_utf8_lossy(&resp.body);
+            if should_clear_session(resp.status, &text) {
+                if self.forget(used.as_deref()) && !again {
+                    continue;
+                }
+                return self.needs_verification();
+            }
+            self.scope.unverified.store(false, Ordering::Relaxed);
+            return described(&resp, &text);
+        }
+        self.needs_verification()
+    }
 
-        let state = self.state.lock().unwrap();
-        let signed = self.sign_headers(&method, path, body_bytes.as_bytes(), &state);
+    fn send_signed(
+        &self,
+        send_as: Method,
+        method: &str,
+        path: &str,
+        body: &str,
+        extra_headers: Option<&HashMap<String, String>>,
+    ) -> Result<crate::net::Response, String> {
+        let state = lock(&self.state);
+        let signed = self.sign_headers(method, path, body.as_bytes(), &state);
         drop(state);
-        let mut headers = match signed {
-            Ok(headers) => headers,
-            Err(e) => return json!({"error": e}),
-        };
+        let mut headers = signed?;
 
-        if !body_bytes.is_empty() {
+        let own_type = extra_headers
+            .is_some_and(|extra| extra.keys().any(|k| k.eq_ignore_ascii_case("content-type")));
+        if !body.is_empty() && !own_type {
             headers.push(("content-type".into(), "application/json".into()));
         }
         headers.push(("accept".into(), "application/json".into()));
@@ -584,16 +729,11 @@ impl SignedSessionClient {
         }
 
         let url_str = format!("{}{}", self.base_url, path);
-        let url = match url::Url::parse(&url_str) {
-            Ok(u) => u,
-            Err(e) => return json!({"error": format!("bad URL: {e}")}),
-        };
-
         let req = Request {
             method: send_as,
-            url,
+            url: url::Url::parse(&url_str).map_err(|e| format!("bad URL: {e}"))?,
             headers,
-            body: body_bytes,
+            body: body.into(),
         };
 
         let start = Instant::now();
@@ -602,11 +742,7 @@ impl SignedSessionClient {
             .fetch(req, FETCH_LIMIT, self.within(REQUEST_TIME));
         let outcome = match &result {
             // Why it was refused is in the answer.
-            Ok(r) if r.status >= 400 => {
-                let body = String::from_utf8_lossy(&r.body);
-                let why: String = body.chars().take(200).collect();
-                format!("HTTP {} {why:?}", r.status)
-            }
+            Ok(r) if r.status >= 400 => refusal(r),
             Ok(r) => format!("HTTP {}", r.status),
             Err(e) => e.to_string(),
         };
@@ -618,45 +754,7 @@ impl SignedSessionClient {
                 start.elapsed().as_secs_f32()
             ),
         );
-        let resp = match result {
-            Ok(r) => r,
-            Err(e) => return json!({"error": format!("{e}")}),
-        };
-
-        let status = resp.status;
-        let resp_body = String::from_utf8_lossy(&resp.body);
-
-        if (status == 401 || status == 428) && should_clear_session(status, &resp_body) {
-            let mut state = self.state.lock().unwrap();
-            state.session_id = None;
-            state.session_secret = None;
-            state.expires_at = None;
-            state.refresh_after = None;
-            self.save(&state);
-            return self.needs_verification();
-        }
-
-        let ok = (200..300).contains(&status);
-        let retry_after: u64 = resp
-            .headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-            .and_then(|(_, v)| v.parse().ok())
-            .unwrap_or(0);
-        let resp_headers: serde_json::Map<String, Value> = resp
-            .headers
-            .into_iter()
-            .map(|(k, v)| (k, Value::String(v)))
-            .collect();
-
-        json!({
-            "statusCode": status,
-            "status": status,
-            "ok": ok,
-            "body": resp_body.as_ref(),
-            "headers": Value::Object(resp_headers),
-            "retryAfterSeconds": retry_after,
-        })
+        result.map_err(|e| e.to_string())
     }
 
     // ─── helpers ───
@@ -698,12 +796,8 @@ impl SignedSessionClient {
                 })
             }
             "clear" => {
-                let mut state = self.state.lock().unwrap();
-                state.session_id = None;
-                state.session_secret = None;
-                state.expires_at = None;
-                state.refresh_after = None;
-                self.save(&state);
+                let used = lock(&self.state).session_id.clone();
+                self.forget(used.as_deref());
                 json!({"ok": true})
             }
             "completeGrant" => {
@@ -726,15 +820,13 @@ impl SignedSessionClient {
                 }
                 let method_arg = args[0].as_str().unwrap_or("GET");
                 let path = args[1].as_str().unwrap_or("");
-                let body: Option<Value> = args.get(2).and_then(|v| {
-                    if v.is_null() || (v.is_string() && v.as_str().unwrap_or("").is_empty()) {
-                        None
-                    } else if v.is_string() {
-                        serde_json::from_str(v.as_str().unwrap_or("")).ok()
-                    } else {
-                        Some(v.clone())
-                    }
-                });
+                let body = match args.get(2) {
+                    None | Some(Value::Null) => String::new(),
+                    // JSON in its shortest form; any other text as it is.
+                    Some(Value::String(text)) => serde_json::from_str::<Value>(text)
+                        .map_or_else(|_| text.clone(), |v| v.to_string()),
+                    Some(other) => other.to_string(),
+                };
                 let extra_headers: Option<HashMap<String, String>> = args.get(3).and_then(|v| {
                     let map = v.as_object()?;
                     Some(
@@ -743,7 +835,7 @@ impl SignedSessionClient {
                             .collect(),
                     )
                 });
-                self.signed_request(method_arg, path, body.as_ref(), extra_headers.as_ref())
+                self.signed_request(method_arg, path, &body, extra_headers.as_ref())
             }
             other => json!({"error": format!("unknown session method: {other}")}),
         };
@@ -752,6 +844,34 @@ impl SignedSessionClient {
 }
 
 // ─── pure helpers ───
+
+/// The status and the start of the answer, which says why.
+fn refusal(resp: &crate::net::Response) -> String {
+    let body = String::from_utf8_lossy(&resp.body);
+    let why: String = body.chars().take(200).collect();
+    format!("HTTP {} {why:?}", resp.status)
+}
+
+/// An answer as `session.signedFetch()` returns it.
+fn described(resp: &crate::net::Response, body: &str) -> Value {
+    let headers = resp.headers.iter();
+    let retry_after: u64 = headers
+        .clone()
+        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+    let headers: serde_json::Map<String, Value> = headers
+        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+        .collect();
+    json!({
+        "statusCode": resp.status,
+        "status": resp.status,
+        "ok": (200..300).contains(&resp.status),
+        "body": body,
+        "headers": headers,
+        "retryAfterSeconds": retry_after,
+    })
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -946,6 +1066,9 @@ fn answer(mut stream: &TcpStream, status: &str, body: &str) {
 }
 
 fn should_clear_session(status: u16, body: &str) -> bool {
+    if status != 401 && status != 428 {
+        return false;
+    }
     let data: Value = match serde_json::from_str(body) {
         Ok(v) => v,
         Err(_) => return status == 401,
@@ -1053,9 +1176,11 @@ fn open_in_browser(url: &str) -> Result<(), String> {
         .args(["-NoProfile", "-Command"])
         .arg(format!("Start-Process '{url}'"))
         .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("cannot open the browser: {e}"))
+        .status()
+        .map_err(|e| format!("cannot open the browser: {e}"))?
+        .success()
+        .then_some(())
+        .ok_or_else(|| "cannot open the browser".into())
 }
 
 #[cfg(test)]
@@ -1181,6 +1306,108 @@ mod tests {
             let answer = client.session_call("signedFetch", args);
             assert!(answer.starts_with(r#"{"error""#), "{answer}");
         }
+    }
+
+    fn save_session(client: &SignedSessionClient, id: &str) {
+        let session = json!({
+            "session_id": id, "session_secret": "s", "expires_at": "2099-01-01T00:00:00.000Z",
+        });
+        let mut state = client.state.lock().unwrap();
+        apply_session(&session, &mut state);
+        client.save(&state);
+    }
+
+    #[test]
+    fn a_late_refusal_does_not_end_a_newer_session() {
+        let server = serve(|request| {
+            if request.to_lowercase().contains("x-zarz-session: new") {
+                reply("200 OK", "", "{}")
+            } else {
+                reply("401 Unauthorized", "", "")
+            }
+        });
+        let folder = Folder::new("session-late");
+        let base = server.url("");
+        let open = || client(&folder, base.as_str().trim_end_matches('/'), "ns");
+        let (slow, quick) = (open(), open());
+        save_session(&slow, "old");
+        save_session(&quick, "new");
+        // The refusal of "old" arrives after "new" was saved.
+        assert!(slow.forget(Some("old")));
+        assert_eq!(
+            slow.state.lock().unwrap().session_id.as_deref(),
+            Some("new")
+        );
+        let answer = slow.session_call("signedFetch", r#"["GET","/song"]"#);
+        assert!(answer.contains(r#""ok":true"#), "{answer}");
+
+        save_session(&quick, "bad");
+        let answer = slow.session_call("signedFetch", r#"["GET","/song"]"#);
+        assert!(answer.contains("needsVerification"), "{answer}");
+        assert!(load(&slow.path, &slow.context).session_id.is_none());
+    }
+
+    #[test]
+    fn one_page_is_enough_for_two_downloads() {
+        let server = serve(|request| {
+            if request.starts_with("POST") {
+                let session = r#"{"session_id":"one","session_secret":"s"}"#;
+                reply("200 OK", "", session)
+            } else {
+                reply("200 OK", "", r#"{"challenge_id":"c"}"#)
+            }
+        });
+        let folder = Folder::new("session-one-page");
+        let base = server.url("");
+        let opened = Mutex::new(0);
+        let open_url = |page: &str| {
+            *opened.lock().unwrap() += 1;
+            let port = url::Url::parse(page).unwrap().port().unwrap();
+            let path = page
+                .splitn(4, '/')
+                .nth(3)
+                .unwrap()
+                .replace("verify", "grant");
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                get(port, &format!("/{path}?grant=g"));
+            });
+            Ok(())
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    let client = client(&folder, base.as_str().trim_end_matches('/'), "ns");
+                    assert_eq!(client.verify(&open_url), Ok(()));
+                });
+            }
+        });
+        assert_eq!(*opened.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_browser_that_does_not_open_is_reported_at_once() {
+        let server = serve(|_| reply("200 OK", "", r#"{"challenge_id":"c"}"#));
+        let folder = Folder::new("session-no-browser");
+        let client = client(&folder, server.url("").as_str().trim_end_matches('/'), "ns");
+        let result = client.verify(&|_| Err("no browser".into()));
+        assert_eq!(result, Err("no browser".into()));
+        client.scope.cancel.store(true, Ordering::Relaxed);
+        let result = client.verify(&|_| panic!("cancelled"));
+        assert_eq!(result, Err("cancelled".into()));
+    }
+
+    #[test]
+    fn sends_a_body_that_is_not_json_as_it_is() {
+        let server = serve(|request| {
+            assert!(request.ends_with("a=1&b=2"), "{request}");
+            reply("200 OK", "", "{}")
+        });
+        let folder = Folder::new("session-form");
+        let client = client(&folder, server.url("").as_str().trim_end_matches('/'), "ns");
+        sign_in(&client);
+        let answer = client.session_call("signedFetch", r#"["POST","/song","a=1&b=2"]"#);
+        assert!(answer.contains(r#""ok":true"#), "{answer}");
     }
 
     #[test]

@@ -50,6 +50,8 @@ export function useSearch(): Search {
   // The search that counts; an answer to an older one is dropped.
   const current = useRef<{ text: string } | null>(null);
   const asked = useRef(new Set<string>());
+  // Opening the page again starts another wait; only the last one counts.
+  const attempts = useRef<Record<string, number>>({});
 
   const load = useCallback(async (id: string, page: number) => {
     const search = current.current;
@@ -110,6 +112,8 @@ export function useSearch(): Search {
   const verify = useCallback(
     async (id: string) => {
       const search = current.current;
+      const attempt = (attempts.current[id] ?? 0) + 1;
+      attempts.current[id] = attempt;
       const change = (to: Partial<SourceResults>) => {
         if (current.current !== search) return;
         setResults((all) => (all[id]?.verify ? { ...all, [id]: { ...all[id], ...to } } : all));
@@ -118,9 +122,12 @@ export function useSearch(): Search {
       try {
         await verifyExtension(id);
       } catch (e) {
-        change({ verify: "needed", error: extensionError(e) });
+        if (attempts.current[id] === attempt) {
+          change({ verify: "needed", error: extensionError(e) });
+        }
         return;
       }
+      if (attempts.current[id] !== attempt) return;
       // Whatever is searched for by now.
       void load(id, 1);
     },

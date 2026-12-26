@@ -215,10 +215,20 @@ pub(crate) fn norm(p: &str) -> String {
     p.to_lowercase().replace('\\', "/")
 }
 
+/// Folders with this name hold songs that are still being downloaded.
+pub const WORKSPACE_PREFIX: &str = "iwaks-download-";
+
 /// Collect all supported audio files under `root`, recursively.
 fn collect_audio_files(root: &Path) -> Vec<PathBuf> {
+    let unfinished = |e: &walkdir::DirEntry| {
+        let name = e.file_name().to_string_lossy();
+        let id = name.strip_prefix(WORKSPACE_PREFIX);
+        e.file_type().is_dir()
+            && id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    };
     walkdir::WalkDir::new(root)
         .into_iter()
+        .filter_entry(|e| !unfinished(e))
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file() && is_supported_audio(e.path()))
         .map(|e| e.into_path())
@@ -262,7 +272,7 @@ fn is_genuinely_gone(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{io_says_gone, under_root};
+    use super::{collect_audio_files, io_says_gone, under_root};
     use std::io::ErrorKind;
 
     #[test]
@@ -276,6 +286,20 @@ mod tests {
         );
         assert!(!under_root("d:/other/a.flac", "c:/music"));
         assert!(under_root("anything", ""), "an empty root matches all");
+    }
+
+    #[test]
+    fn songs_still_downloading_are_left_out() {
+        let root = std::env::temp_dir().join(format!("iwaks-unfinished-{}", std::process::id()));
+        for folder in ["iwaks-download-12", "iwaks-download-mix", "Album"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("a.m4a"), "x").unwrap();
+        }
+        let mut found = collect_audio_files(&root);
+        found.sort();
+        let expected = ["Album", "iwaks-download-mix"].map(|f| root.join(f).join("a.m4a"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, expected);
     }
 
     #[test]

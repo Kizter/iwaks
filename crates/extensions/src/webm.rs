@@ -3,12 +3,14 @@
 //! audio is untouched, only the container around it changes.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+
+use iwaks_log::Level;
 
 /// Bigger files are left to the library's own check instead of being copied
 /// into memory here.
-const MAX_INPUT: usize = 512 * 1024 * 1024;
+const MAX_INPUT: u64 = 512 * 1024 * 1024;
 
 const EBML: u32 = 0x1A45_DFA3;
 const SEGMENT: u32 = 0x1853_8067;
@@ -28,28 +30,38 @@ const BLOCK: u32 = 0xA1;
 /// If `path` is a WebM file holding one Opus track, turn it into an Ogg Opus
 /// file next to it and return that. Any other file is returned as it is.
 pub(crate) fn make_playable(path: &Path) -> PathBuf {
-    let replaced = (|| -> io::Result<Option<PathBuf>> {
+    // Never the name of the old file, which stays until the new one is whole.
+    let target = path.with_extension("joined.ogg");
+    let replaced = (|| -> io::Result<bool> {
         let len = fs::metadata(path)?.len();
-        if len < 4 || len as usize > MAX_INPUT {
-            return Ok(None);
+        if !(4..=MAX_INPUT).contains(&len) {
+            return Ok(false);
         }
-        let data = fs::read(path)?;
-        if read_id(&data, 0).map(|(id, _)| id) != Some(EBML) {
-            return Ok(None);
+        let mut start = [0; 4];
+        fs::File::open(path)?.read_exact(&mut start)?;
+        if u32::from_be_bytes(start) != EBML {
+            return Ok(false);
         }
-        let Some(ogg) = opus_to_ogg(&data) else {
-            return Ok(None);
-        };
-        let target = path.with_extension("ogg");
+        let ogg = opus_to_ogg(&fs::read(path)?).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "it is damaged, or holds no Opus",
+            )
+        })?;
         fs::write(&target, ogg)?;
-        if target != path {
-            fs::remove_file(path)?;
-        }
-        Ok(Some(target))
+        Ok(true)
     })();
     match replaced {
-        Ok(Some(target)) => target,
-        _ => path.to_path_buf(),
+        Ok(true) => {
+            let _ = fs::remove_file(path);
+            target
+        }
+        Ok(false) => path.to_path_buf(),
+        Err(e) => {
+            iwaks_log::line(Level::Warn, &format!("WebM left as it is: {e}"));
+            let _ = fs::remove_file(&target);
+            path.to_path_buf()
+        }
     }
 }
 
@@ -69,7 +81,11 @@ fn element(data: &[u8], pos: usize, limit: usize) -> Option<Elem> {
         return None;
     }
     let end = if unknown {
-        limit
+        match id {
+            SEGMENT => limit,
+            CLUSTER => cluster_end(data, start, limit)?,
+            _ => return None,
+        }
     } else {
         let end = start.checked_add(usize::try_from(size).ok()?)?;
         if end > limit {
@@ -80,20 +96,27 @@ fn element(data: &[u8], pos: usize, limit: usize) -> Option<Elem> {
     Some(Elem { id, start, end })
 }
 
-fn children(data: &[u8], start: usize, end: usize) -> Vec<Elem> {
+/// A live stream does not say how long a cluster is. It ends where the next
+/// part of the segment starts; only those have IDs of four bytes.
+fn cluster_end(data: &[u8], start: usize, limit: usize) -> Option<usize> {
+    let mut pos = start;
+    while pos < limit && read_id(data, pos)?.1 < 4 {
+        pos = element(data, pos, limit)?.end;
+    }
+    Some(pos)
+}
+
+/// `None` when one of them is damaged or cut off: leaving it out would make
+/// the song shorter without anyone noticing.
+fn children(data: &[u8], start: usize, end: usize) -> Option<Vec<Elem>> {
     let mut found = Vec::new();
     let mut pos = start;
     while pos < end {
-        let Some(elem) = element(data, pos, end) else {
-            break;
-        };
-        if elem.end <= pos {
-            break;
-        }
+        let elem = element(data, pos, end)?;
         pos = elem.end;
         found.push(elem);
     }
-    found
+    Some(found)
 }
 
 /// EBML element IDs keep their marker bits.
@@ -137,13 +160,13 @@ fn uint(bytes: &[u8]) -> Option<u64> {
 /// Copy the Opus packets of a WebM file into an Ogg Opus stream. `None` when
 /// the file holds no Opus track or is not something this reader understands.
 fn opus_to_ogg(data: &[u8]) -> Option<Vec<u8>> {
-    let top = children(data, 0, data.len());
+    let top = children(data, 0, data.len())?;
     let segment = top.iter().find(|e| e.id == SEGMENT)?;
-    let parts = children(data, segment.start, segment.end);
+    let parts = children(data, segment.start, segment.end)?;
 
     let tracks = parts.iter().find(|e| e.id == TRACKS)?;
     let mut wanted: Option<(u64, Vec<u8>, u8)> = None;
-    for entry in children(data, tracks.start, tracks.end) {
+    for entry in children(data, tracks.start, tracks.end)? {
         if entry.id != TRACK_ENTRY {
             continue;
         }
@@ -152,7 +175,7 @@ fn opus_to_ogg(data: &[u8]) -> Option<Vec<u8>> {
         let mut codec = None;
         let mut head = None;
         let mut channels = 2u8;
-        for field in children(data, entry.start, entry.end) {
+        for field in children(data, entry.start, entry.end)? {
             let body = &data[field.start..field.end];
             match field.id {
                 TRACK_NUMBER => number = uint(body),
@@ -160,7 +183,7 @@ fn opus_to_ogg(data: &[u8]) -> Option<Vec<u8>> {
                 CODEC_ID => codec = Some(body),
                 CODEC_PRIVATE => head = Some(body.to_vec()),
                 AUDIO => {
-                    for audio in children(data, field.start, field.end) {
+                    for audio in children(data, field.start, field.end)? {
                         if audio.id == CHANNELS {
                             channels = uint(&data[audio.start..audio.end]).unwrap_or(2) as u8;
                         }
@@ -185,11 +208,11 @@ fn opus_to_ogg(data: &[u8]) -> Option<Vec<u8>> {
 
     let mut packets: Vec<&[u8]> = Vec::new();
     for cluster in parts.iter().filter(|e| e.id == CLUSTER) {
-        for item in children(data, cluster.start, cluster.end) {
+        for item in children(data, cluster.start, cluster.end)? {
             let payload = match item.id {
                 SIMPLE_BLOCK => &data[item.start..item.end],
                 BLOCK_GROUP => {
-                    let Some(block) = children(data, item.start, item.end)
+                    let Some(block) = children(data, item.start, item.end)?
                         .into_iter()
                         .find(|e| e.id == BLOCK)
                     else {
@@ -344,23 +367,13 @@ fn frame_payloads(data: &[u8], flags: u8) -> Option<Vec<&[u8]>> {
 fn packet_samples(packet: &[u8]) -> Option<u64> {
     let toc = *packet.first()?;
     let frame = frame_samples(toc >> 3)?;
-    let total = match toc & 3 {
-        0 => frame,
-        1 => frame * 2,
-        2 => frame + frame_samples(*packet.get(1)? >> 3)?,
-        _ => {
-            let count = usize::from(*packet.get(1)? & 0x3F);
-            if count == 0 {
-                return None;
-            }
-            let mut total = frame;
-            for index in 0..count - 1 {
-                total += frame_samples(*packet.get(2 + index)? >> 3)?;
-            }
-            total
-        }
+    // All frames of a packet are equally long.
+    let count = match toc & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => u64::from(*packet.get(1)? & 0x3F),
     };
-    Some(total)
+    (count > 0).then_some(frame * count)
 }
 
 fn frame_samples(config: u8) -> Option<u64> {
@@ -454,8 +467,76 @@ mod tests {
         // TOC 0xF8: CELT, 20 ms frames; low bits pick how frames are packed.
         assert_eq!(packet_samples(&[0xF8]), Some(960));
         assert_eq!(packet_samples(&[0xF9]), Some(1920));
-        assert_eq!(packet_samples(&[0xFA, 0xF8]), Some(1920));
-        assert_eq!(packet_samples(&[0xFB, 3, 0xF8, 0xF8]), Some(2880));
-        assert_eq!(packet_samples(&[]), None);
+        // What follows are lengths and sound, not more frame sizes.
+        assert_eq!(packet_samples(&[0xFA, 0x01]), Some(1920));
+        assert_eq!(packet_samples(&[0xFB, 3]), Some(2880));
+        for odd in [&[][..], &[0xFB], &[0xFB, 0]] {
+            assert_eq!(packet_samples(odd), None);
+        }
+    }
+
+    /// An element, of unknown size when `known` is false.
+    fn elem(id: &[u8], body: &[u8], known: bool) -> Vec<u8> {
+        let size = if known {
+            body.len() as u64
+        } else {
+            (1 << 56) - 1
+        };
+        let mut size = size.to_be_bytes();
+        size[0] = 1;
+        [id, &size, body].concat()
+    }
+
+    /// Three clusters of ten packets.
+    fn webm(known: bool) -> Vec<u8> {
+        let track = [
+            elem(&[0xD7], &[1], true),
+            elem(&[0x83], &[2], true),
+            elem(&[0x86], b"A_OPUS", true),
+        ]
+        .concat();
+        let tracks = elem(
+            &[0x16, 0x54, 0xAE, 0x6B],
+            &elem(&[0xAE], &track, true),
+            true,
+        );
+        let packet = elem(&[0xA3], &[0x81, 0, 0, 0x80, 0xF8, 1, 2, 3], true);
+        let cluster = elem(&[0x1F, 0x43, 0xB6, 0x75], &packet.repeat(10), known);
+        let segment = [tracks, cluster.repeat(3)].concat();
+        [
+            elem(&[0x1A, 0x45, 0xDF, 0xA3], &[], true),
+            elem(&[0x18, 0x53, 0x80, 0x67], &segment, known),
+        ]
+        .concat()
+    }
+
+    fn pages(ogg: &[u8]) -> usize {
+        ogg.windows(4).filter(|w| w == b"OggS").count()
+    }
+
+    #[test]
+    fn no_packet_is_lost_without_a_word() {
+        for known in [true, false] {
+            let whole = webm(known);
+            assert_eq!(pages(&opus_to_ogg(&whole).unwrap()), 2 + 30, "{known}");
+            assert!(opus_to_ogg(&whole[..whole.len() - 5]).is_none(), "{known}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_as_it_was() {
+        let folder = crate::testing::TempDir::new("webm-damaged");
+        for name in ["song.webm", "song.ogg"] {
+            let path = folder.0.join(name);
+            let whole = webm(false);
+            let cut = &whole[..whole.len() - 5];
+            fs::write(&path, cut).unwrap();
+            assert_eq!(make_playable(&path), path);
+            assert_eq!(fs::read(&path).unwrap(), cut);
+            fs::write(&path, whole).unwrap();
+            let made = make_playable(&path);
+            assert!(made != path && made.is_file() && !path.exists());
+            fs::remove_file(made).unwrap();
+        }
     }
 }

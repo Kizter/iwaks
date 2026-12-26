@@ -26,6 +26,9 @@
     "this extension can only search in Iwaks, as its downloads need functions only Mornye has";
   const onlyMornye = (what) => `this needs ${what}, which only Mornye has`;
 
+  const ENCRYPTED = "this song only comes encrypted, and Iwaks does not decrypt songs";
+  const why = (error) => text(error?.message ?? error);
+
   let extension;
   // Many extensions catch every error and return nothing. The user should
   // still hear why nothing was found.
@@ -171,13 +174,16 @@
       },
       signedFetch(method, path, body, headers) {
         if (arguments.length < 2) return invokeSession("signedFetch", []);
+        let answer;
         try {
-          return invokeSession("signedFetch", [
+          answer = invokeSession("signedFetch", [
             text(method), text(path),
             body != null ? (typeof body === "string" ? body : JSON.stringify(body)) : "",
             isObject(headers) ? headers : {},
           ]);
-        } catch (e) { return { error: text(e) }; }
+        } catch (e) { answer = { error: why(e) }; }
+        if (answer.error) unanswered = text(answer.error);
+        return answer;
       },
     };
   } else {
@@ -599,8 +605,9 @@
     try {
       const answer = await extension.getTrack?.(id);
       return answer?.track ?? answer;
-    } catch {
+    } catch (error) {
       // The song can be downloaded without knowing its tags.
+      native.log("getTrack: " + why(error));
       return undefined;
     }
   };
@@ -610,20 +617,27 @@
     const byAddress = typeof extension.getDownloadUrl === "function";
     const byItself = typeof extension.download === "function";
     if (!byAddress && !byItself) throw new Error(CANNOT_DOWNLOAD);
-    let song;
-    try {
-      song = await songOf(id);
-    } catch {
-      song = undefined;
-    }
+    let song = await songOf(id);
     const choices = [];
     let problem;
     if (byAddress) {
       for (const { id: quality, label } of qualities) {
-        const answer = await extension.getDownloadUrl(id, quality, {
-          preparedContext: isObject(song) ? { track: song } : {},
-        });
+        let answer;
+        try {
+          answer = await extension.getDownloadUrl(id, quality, {
+            preparedContext: isObject(song) ? { track: song } : {},
+          });
+        } catch (error) {
+          // The other qualities may still be there.
+          native.log("getDownloadUrl " + quality + ": " + why(error));
+          problem ??= why(error);
+          continue;
+        }
         if (!isObject(answer)) continue;
+        if (answer.decryption || answer.decryption_key) {
+          problem ??= ENCRYPTED;
+          continue;
+        }
         if (answer.success === false || typeof answer.url !== "string") {
           problem ??= answer.error_message ?? answer.error;
           continue;
@@ -680,7 +694,7 @@
       throw new Error(text(answer.error_message ?? answer.error ?? logged ?? CANNOT_DOWNLOAD));
     }
     if (answer.decryption || answer.decryption_key) {
-      throw new Error("this song only comes encrypted, and Iwaks does not decrypt songs");
+      throw new Error(ENCRYPTED);
     }
     return {
       path: text(answer.file_path || answer.path || path),

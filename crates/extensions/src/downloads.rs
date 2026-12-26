@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use iwaks_core::track::TagEdits;
 use iwaks_library::db::{Library, LibraryError};
 use iwaks_library::downloads::{DownloadRow, DownloadState, NewDownload};
-use iwaks_library::scan::add_file;
+use iwaks_library::scan::{add_file, WORKSPACE_PREFIX};
 use iwaks_log::Level;
 use iwaks_tags::fill::fill_missing;
 use iwaks_tags::read::read_unnamed;
@@ -25,7 +25,7 @@ use serde::Serialize;
 use crate::net::{Download, NetError, Network, Request};
 use crate::place::{claim, place_for};
 use crate::runner::{self, Choice, Resolved, Runner};
-use crate::sandbox::{Received, Report};
+use crate::sandbox::{Received, Report, Storage};
 use crate::store;
 use crate::Manifest;
 
@@ -121,7 +121,16 @@ struct RemoveOnDrop(PathBuf);
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        remove_folder(&self.0);
+    }
+}
+
+fn remove_folder(folder: &Path) {
+    match fs::remove_dir_all(folder) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            iwaks_log::line(Level::Warn, &format!("download folder not removed: {e}"));
+        }
+        _ => {}
     }
 }
 
@@ -334,9 +343,16 @@ fn part_path(row: &DownloadRow) -> PathBuf {
     Path::new(&row.song.folder).join(format!("download-{}.part", row.id))
 }
 
+/// Where an extension made for Mornye saves the song. The scanner knows the
+/// name, so that an unfinished song does not get into the library.
+fn workspace_path(row: &DownloadRow) -> PathBuf {
+    Path::new(&row.song.folder).join(format!("{WORKSPACE_PREFIX}{}", row.id))
+}
+
 fn remove_part(row: Option<DownloadRow>) {
     if let Some(row) = row {
         let _ = fs::remove_file(part_path(&row));
+        remove_folder(&workspace_path(&row));
     }
 }
 
@@ -437,6 +453,8 @@ impl Inner {
         if let Some(target) = landed.filter(|t| t.is_file()) {
             return self.add_to_library(row.id, target);
         }
+        // Left behind when Iwaks was stopped in the middle; it cannot go on.
+        remove_folder(&workspace_path(row));
         let song = &row.song;
         let manifest = store::load(&self.open()?, &song.extension_id)
             .map_err(|e| Stop::Failed(e.to_string()))?
@@ -462,6 +480,11 @@ impl Inner {
             let _ = fs::remove_file(&part);
             Stop::Failed("What was downloaded is not a music file Iwaks can play.".into())
         };
+        if crate::fmp4::is_encrypted(&part) {
+            let _ = fs::remove_file(&part);
+            let why = "This song only comes encrypted, and Iwaks does not decrypt songs.";
+            return Err(Stop::Failed(why.into()));
+        }
         read_unnamed(&part).map_err(not_music)?;
 
         let cover = resolved.cover_url.and_then(|url| {
@@ -506,14 +529,14 @@ impl Inner {
             return Ok((part, None));
         }
         let song = &row.song;
-        let workspace = Path::new(&song.folder).join(format!("iwaks-download-{}", row.id));
-        let _ = fs::remove_dir_all(&workspace);
+        let workspace = workspace_path(row);
         fs::create_dir_all(&workspace)?;
         let guard = RemoveOnDrop(workspace.clone());
         let library = self.open().map_err(|e| Stop::Failed(e.to_string()))?;
         let extension =
             store::load(&library, &song.extension_id).map_err(|e| Stop::Failed(e.to_string()))?;
         drop(library);
+        let before = extension.storage.clone();
         let saved = self.runner.download(
             extension,
             &song.song_id,
@@ -523,7 +546,10 @@ impl Inner {
             self.report(row.id, job),
         );
         match saved {
-            Ok(path) => Ok((path, Some(guard))),
+            Ok((path, storage)) => {
+                self.keep_storage(&song.extension_id, &before, &storage);
+                Ok((path, Some(guard)))
+            }
             Err(e) => {
                 drop(guard);
                 if job.is_cancelled() {
@@ -579,16 +605,21 @@ impl Inner {
             .runner
             .resolve(extension, song_id)
             .map_err(|e| e.to_string())?;
-        if storage != before {
-            let saved = self
-                .open()
-                .map_err(Into::into)
-                .and_then(|l| store::save_storage(&l, extension_id, &storage));
-            if let Err(e) = saved {
-                iwaks_log::line(Level::Warn, &format!("extension storage: {e}"));
-            }
-        }
+        self.keep_storage(extension_id, &before, &storage);
         Ok(resolved)
+    }
+
+    fn keep_storage(&self, extension_id: &str, before: &Storage, storage: &Storage) {
+        if storage == before {
+            return;
+        }
+        let saved = self
+            .open()
+            .map_err(Into::into)
+            .and_then(|l| store::save_storage(&l, extension_id, storage));
+        if let Err(e) = saved {
+            iwaks_log::line(Level::Warn, &format!("extension storage: {e}"));
+        }
     }
 
     /// Write to the database, however long someone else is using it.
