@@ -236,6 +236,7 @@ pub enum TrackSort {
     /// Artist → album → track number → title (the historical order).
     #[default]
     ArtistAlbum,
+    Album,
     Title,
     /// Most recently added to the library first; files added together are
     /// ordered by their own date.
@@ -284,6 +285,13 @@ impl TrackSort {
                     )
                 }
             }
+            Self::Album => format!(
+                "{0} IS NULL, lower({0}), {1}, {2}, lower({3})",
+                col("album"),
+                col("disc_no"),
+                col("track_no"),
+                col("title")
+            ),
             Self::Title => format!("lower({})", col("title")),
             Self::Added => format!(
                 "{} DESC, {} DESC, lower({})",
@@ -546,6 +554,14 @@ impl Library {
             deleted += stmt.execute([p])?;
         }
         Ok(deleted)
+    }
+
+    /// Where the file of a track is, or `None` when it left the library.
+    pub fn track_path(&self, id: i64) -> Result<Option<String>, LibraryError> {
+        Ok(self
+            .conn
+            .query_row("SELECT path FROM tracks WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?)
     }
 
     pub fn track_count(&self) -> Result<i64, LibraryError> {

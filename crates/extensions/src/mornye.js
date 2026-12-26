@@ -600,6 +600,78 @@
     return { items, nextPage: null };
   };
 
+  // ---------- suggestions ----------
+
+  const KINDS = { track: "track", song: "track", album: "album", playlist: "playlist", artist: "artist" };
+  const readable = (value) =>
+    text(value ?? "")
+      .replace(/<[^>]*>/g, "")
+      .replace(/&amp;/g, "&")
+      .replace(/&#(39|x27);/g, "'")
+      .replace(/&quot;/g, '"');
+  // Albums and playlists name their picture and album once for all songs.
+  const card = (item, kind, parent = {}) => {
+    if (!isObject(item)) return null;
+    return {
+      kind: KINDS[item.item_type ?? item.type ?? kind],
+      id: text(item.id ?? item.spotify_id ?? ""),
+      title: item.name ?? item.title,
+      artist: names(item.artists ?? item.artist ?? item.owner),
+      album: item.album_name ?? parent.album,
+      durationMs: number(item.duration_ms),
+      coverUrl: picture(item) ?? item.cover ?? parent.coverUrl ?? null,
+      note: readable(item.description),
+    };
+  };
+  const cards = (list, kind, parent) =>
+    (Array.isArray(list) ? list : []).map((item) => card(item, kind, parent)).filter(Boolean);
+
+  const suggestions = async () => {
+    const home = await extension.getHomeFeed?.();
+    const genres = await extension.getBrowseCategories?.();
+    const shelves = (home?.sections ?? []).map((section) => ({
+      title: section?.title,
+      items: cards(section?.items, "track"),
+    }));
+    const categories = (genres?.categories ?? []).map((category) => ({
+      name: category?.name,
+      coverUrl: category?.image_url || null,
+    }));
+    const problem = home?.error ?? genres?.error;
+    if (shelves.length + categories.length === 0 && problem) throw new Error(problem);
+    return { shelves, categories };
+  };
+
+  const browse = async ({ kind, id }) => {
+    await start();
+    if (!kind) return suggestions();
+    let shelves = [];
+    if (kind === "category") {
+      const found = await extension.customSearch?.(id, { filter: "playlists", limit: 30, offset: 0 });
+      const list = Array.isArray(found) ? found : (found?.playlists ?? found?.items ?? []);
+      shelves = [{ items: cards(list, "playlist").filter((c) => c.kind === "playlist") }];
+    } else {
+      const open = { album: "getAlbum", playlist: "getPlaylist", artist: "getArtist" }[kind];
+      const answer = await extension[open]?.(id);
+      const inner = answer?.[kind];
+      const found = isObject(inner) ? { ...answer, ...inner } : (answer ?? {});
+      const parent =
+        kind === "album" ? { album: found.name ?? found.title, coverUrl: picture(found) } : {};
+      shelves = [
+        {
+          title: kind === "artist" ? "Popular" : undefined,
+          items: cards(found.tracks ?? found.track_list ?? found.top_tracks, "track", parent),
+        },
+        { title: "Albums", items: kind === "artist" ? cards(found.albums, "album") : [] },
+      ];
+    }
+    if (shelves.every((shelf) => shelf.items.length === 0)) {
+      const problem = logged ?? unanswered;
+      if (problem) throw new Error(problem);
+    }
+    return { shelves, categories: [] };
+  };
+
   const songOf = async (id) => {
     // `preparedContext`: the track Mornye would hand over from its own search.
     try {
@@ -716,6 +788,6 @@
     }
   };
 
-  const handlers = { search, resolve, download };
+  const handlers = { search, browse, resolve, download };
   return (action) => explained(handlers[action] ?? resolve);
 })

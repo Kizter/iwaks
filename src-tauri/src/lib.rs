@@ -6,6 +6,7 @@ use iwaks_core::track::{TagEdits, Track};
 use iwaks_extensions::downloads::Queue;
 use iwaks_extensions::runner::Runner;
 use iwaks_library::db::{Library, TrackFilter, TrackSort};
+use iwaks_library::home::Picks;
 use iwaks_library::persist::EqPreset;
 use iwaks_library::playlists::{Imported, Playlist};
 use iwaks_library::scan::{scan, scan_files, ScanOptions, ScanProgress};
@@ -22,6 +23,7 @@ mod downloads;
 mod extensions;
 pub mod history;
 pub mod persist;
+mod recycle;
 
 /// Shared application state. `Library` connections are opened per call,
 /// so this stays `Send + Sync`. The player is `None` when libmpv failed to
@@ -504,6 +506,58 @@ fn get_recently_added(limit: u32, state: State<'_, AppState>) -> Result<Vec<Trac
     open_lib(&state)?
         .recently_added(limit)
         .map_err(|e| e.to_string())
+}
+
+/// Quick play, mixes and recommendations for Home. Off the main thread, as it
+/// reads the whole library.
+#[tauri::command(async)]
+fn get_picks(state: State<'_, AppState>) -> Result<Picks, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    open_lib(&state)?.picks(now).map_err(|e| e.to_string())
+}
+
+/// Move a song's file to the Recycle Bin and take it out of the library, the
+/// playlists and the queue. When it is playing, the next one starts.
+#[tauri::command(async)]
+fn delete_track(app: AppHandle, id: i64, state: State<'_, AppState>) -> Result<(), String> {
+    let mut lib = open_lib(&state)?;
+    let Some(path) = lib.track_path(id).map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    // First of all, because Windows cannot move a file the player has open.
+    let mut was_queued = false;
+    if let Some(player) = player(&state) {
+        let queue = player.queue_tracks();
+        for (position, _) in queue
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, t)| t.path == path)
+        {
+            player.remove_queue_at(position);
+            was_queued = true;
+        }
+    }
+    if was_queued {
+        state.persist.touch();
+    }
+    recycle::delete_song(&mut lib, &path, |file| {
+        // The player lets go of the file a moment later.
+        let mut result = recycle::recycle(file);
+        for _ in 0..if was_queued { 5 } else { 0 } {
+            if result.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            result = recycle::recycle(file);
+        }
+        result
+    })?;
+    // A song that was downloaded can be downloaded again.
+    let _ = app.emit("downloads-changed", ());
+    Ok(())
 }
 
 /// Every genre in the library, for the filter chips.
@@ -1168,6 +1222,9 @@ pub fn run() {
             extensions::search_extension,
             extensions::verify_extension,
             extensions::get_extension_cover,
+            extensions::browse_extension,
+            get_picks,
+            delete_track,
             downloads::get_download_options,
             downloads::add_download,
             downloads::get_downloads,

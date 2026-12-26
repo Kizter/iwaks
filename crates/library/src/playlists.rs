@@ -17,7 +17,13 @@ pub struct Playlist {
     pub id: i64,
     pub name: String,
     pub track_count: i64,
+    /// File of its first track, whose cover stands for the playlist.
+    pub cover_path: Option<String>,
 }
+
+/// Goes with [`playlist_row`].
+const COVER_PATH: &str = "(SELECT t.path FROM playlist_tracks f JOIN tracks t ON t.id = f.track_id
+      WHERE f.playlist_id = p.id ORDER BY f.position LIMIT 1)";
 
 /// What came of an imported `.m3u` file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -121,26 +127,26 @@ impl Library {
 
     /// Every playlist with its track count, alphabetical (case-insensitive).
     pub fn list_playlists(&self) -> Result<Vec<Playlist>, LibraryError> {
-        let mut stmt = self.conn().prepare(
-            "SELECT p.id, p.name, count(pt.track_id)
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT p.id, p.name, count(pt.track_id), {COVER_PATH}
              FROM playlists p
              LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
              GROUP BY p.id
              ORDER BY lower(p.name)",
-        )?;
+        ))?;
         let rows = stmt.query_map([], playlist_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// One playlist with its track count, or `None` when it doesn't exist.
     pub fn get_playlist(&self, id: i64) -> Result<Option<Playlist>, LibraryError> {
-        let mut stmt = self.conn().prepare(
-            "SELECT p.id, p.name, count(pt.track_id)
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT p.id, p.name, count(pt.track_id), {COVER_PATH}
              FROM playlists p
              LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
              WHERE p.id = ?1
              GROUP BY p.id",
-        )?;
+        ))?;
         let mut rows = stmt.query_map([id], playlist_row)?;
         Ok(rows.next().transpose()?)
     }
@@ -335,5 +341,6 @@ fn playlist_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Playlist> {
         id: row.get(0)?,
         name: row.get(1)?,
         track_count: row.get(2)?,
+        cover_path: row.get(3)?,
     })
 }

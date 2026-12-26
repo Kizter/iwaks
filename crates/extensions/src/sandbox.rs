@@ -60,6 +60,8 @@ impl Default for Limits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Search,
+    /// Suggestions, or what is inside one. Extensions may leave it out.
+    Browse,
     Resolve,
     Download,
 }
@@ -68,6 +70,7 @@ impl Action {
     fn name(self) -> &'static str {
         match self {
             Action::Search => "search",
+            Action::Browse => "browse",
             Action::Resolve => "resolve",
             Action::Download => "download",
         }

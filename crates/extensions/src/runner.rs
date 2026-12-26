@@ -22,6 +22,8 @@ use crate::store::Runnable;
 use crate::Manifest;
 
 const MAX_SONGS: usize = 500;
+const MAX_SHELVES: usize = 30;
+const MAX_CATEGORIES: usize = 80;
 const MAX_TEXT_CHARS: usize = 300;
 const MAX_ID_BYTES: usize = 2000;
 const MAX_QUALITIES: usize = 8;
@@ -55,6 +57,48 @@ pub struct SearchPage {
     /// Nothing was searched: the user has to verify first, see
     /// [`Runner::verify`].
     pub needs_verification: bool,
+}
+
+/// What a [`Card`] stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Track,
+    Album,
+    Playlist,
+    Artist,
+}
+
+/// A song, or something with songs in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub kind: Kind,
+    #[serde(flatten)]
+    pub song: Song,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shelf {
+    pub title: Option<String>,
+    pub items: Vec<Card>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Category {
+    pub name: String,
+    pub cover_url: Option<String>,
+}
+
+/// What an extension suggests before anything is searched for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Feed {
+    pub shelves: Vec<Shelf>,
+    pub categories: Vec<Category>,
 }
 
 /// What can be downloaded for a song.
@@ -120,6 +164,35 @@ impl Runner {
                     needs_verification: true,
                 };
                 Ok((page, before))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Ask for suggestions, or for what is inside a card or category (its kind
+    /// and id). Empty when the extension has none. Like [`Self::search`]
+    /// otherwise.
+    pub fn browse(
+        &self,
+        extension: Runnable,
+        inside: Option<(&str, &str)>,
+    ) -> Result<(Feed, Storage), CallError> {
+        let sandbox = self.sandbox(extension.manifest, &extension.script);
+        let args = match inside {
+            Some((kind, id)) => json!({ "kind": kind, "id": id }),
+            None => json!({}),
+        };
+        let before = extension.storage.clone();
+        match sandbox.call(
+            Action::Browse,
+            &args,
+            &extension.settings,
+            extension.storage,
+        ) {
+            Ok(output) => Ok((feed(&output.value), output.storage)),
+            // Searching says so, with a button to do it.
+            Err(CallError::MissingFunction(_) | CallError::NeedsVerification) => {
+                Ok((Feed::default(), before))
             }
             Err(e) => Err(e),
         }
@@ -213,6 +286,50 @@ fn search_page(answer: &Value) -> Result<SearchPage, CallError> {
             .as_u64()
             .and_then(|n| u32::try_from(n).ok()),
         needs_verification: false,
+    })
+}
+
+fn feed(answer: &Value) -> Feed {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    Feed {
+        shelves: list(&answer["shelves"])
+            .iter()
+            .map(|shelf| Shelf {
+                title: text(&shelf["title"]),
+                items: list(&shelf["items"])
+                    .iter()
+                    .filter_map(card)
+                    .take(MAX_SONGS)
+                    .collect(),
+            })
+            .filter(|shelf| !shelf.items.is_empty())
+            .take(MAX_SHELVES)
+            .collect(),
+        categories: list(&answer["categories"])
+            .iter()
+            .filter_map(|c| {
+                Some(Category {
+                    name: text(&c["name"])?,
+                    cover_url: c["coverUrl"].as_str().map(str::to_string),
+                })
+            })
+            .take(MAX_CATEGORIES)
+            .collect(),
+    }
+}
+
+fn card(item: &Value) -> Option<Card> {
+    let kind = match item["kind"].as_str()? {
+        "track" => Kind::Track,
+        "album" => Kind::Album,
+        "playlist" => Kind::Playlist,
+        "artist" => Kind::Artist,
+        _ => return None,
+    };
+    Some(Card {
+        kind,
+        song: song(item)?,
+        note: text(&item["note"]),
     })
 }
 
@@ -415,6 +532,31 @@ mod tests {
         for odd in [json!(null), json!([]), json!({ "items": "none" })] {
             assert_eq!(search_page(&odd), Err(CallError::NotUnderstood));
         }
+    }
+
+    #[test]
+    fn suggestions_are_optional_and_checked() {
+        let runner = Runner::default();
+        let silent = runnable("function search() {}");
+        assert_eq!(runner.browse(silent, None).unwrap().0, Feed::default());
+
+        let script = "function browse({ kind, id }) {
+            const items = [{ kind: 'album', id: 'x', title: kind + id }, { kind: 'radio', id: 'y', title: 'Y' }, 5];
+            return { shelves: [{ title: 'New', items }, { title: 'None', items: [] }, null],
+                     categories: [{ name: 'Pop', coverUrl: 'https://a.org/p.jpg' }, {}] };
+        }";
+        let (feed, _) = runner
+            .browse(runnable(script), Some(("album", "7")))
+            .unwrap();
+        assert_eq!(feed.shelves.len(), 1);
+        assert_eq!(feed.shelves[0].items.len(), 1);
+        assert_eq!(feed.shelves[0].items[0].song.title, "album7");
+        assert_eq!(feed.categories.len(), 1);
+        let shown = serde_json::to_value(&feed.shelves[0].items[0]).unwrap();
+        assert_eq!(
+            (&shown["kind"], &shown["id"]),
+            (&json!("album"), &json!("x"))
+        );
     }
 
     #[test]
