@@ -130,6 +130,10 @@ export function SearchPage({
         <DownloadDialog
           source={wanted.source}
           song={wanted.song}
+          others={(sources ?? []).filter((s) => s.id !== wanted.source.id)}
+          onStandIn={(source, song) =>
+            downloads.standIn([wanted.source.id, wanted.song.id], [source.id, song.id])
+          }
           onClose={() => setWanted(null)}
         />
       )}

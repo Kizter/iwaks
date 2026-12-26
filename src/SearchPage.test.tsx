@@ -22,7 +22,7 @@ function Host({ shown = true }: { shown?: boolean }) {
   return (
     <SearchPage
       search={search}
-      downloads={{ items: [], stateOf: () => null }}
+      downloads={{ items: [], stateOf: () => null, standIn: () => {} }}
       refreshKey={0}
       onOpenRepo={onOpenRepo}
       onOpenLibrary={onOpenLibrary}

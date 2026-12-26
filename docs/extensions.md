@@ -220,6 +220,7 @@ same limits and the same rule that only listed domains can be reached. Only its
 | `customSearch`, `searchTracks` | Used to search. Only songs are shown, and one page of them. |
 | `getDownloadUrl` | Asked once for each of the `qualityOptions`, with the `preparedContext` of its `getTrack` result. With no `qualityOptions`, one `DEFAULT` quality is asked for. |
 | `download` | Asked when `getDownloadUrl` gave no address, inside a folder of its own for that download. Each quality can then download the song itself. |
+| Neither of the two | The extension can only search, like those for Spotify. Iwaks then looks for the same song (title, artist and length) in the other extensions that are switched on, and the user chooses from which one it comes. |
 | WebM/Opus output | Turned into Ogg/Opus, so the library can play it. |
 | `file` | Works only inside that download's folder: `download`, `exists`, `read`, `readBytes`, `write`, `writeBytes`, `copy`, `move`, `delete` and `getSize`. It reads at most 64 MB at once, and writes at most 16 GB in all. `downloadSegments` joins plain segments, one after another. |
 | `signedSession`, `session` | There: `signedFetch`, `status`, `clear` and `completeGrant`, for `GET` and `POST`. See below. Without `signedSession` in the manifest they fail with a message. |

@@ -188,6 +188,82 @@ describe("choosing a quality (issue #50)", () => {
   });
 });
 
+describe("a song from an extension that can only search", () => {
+  const extension = (id: string, name: string) => ({
+    manifest: { id, name, version: "1.0.0", domains: [], localNetwork: false, settings: [] },
+    repoUrl: "https://example.org/registry.json",
+    icon: null,
+    enabled: true,
+  });
+  const page = (items: FoundSong[], needsVerification = false) => ({
+    items,
+    nextPage: null,
+    needsVerification,
+  });
+  const twin: FoundSong = { ...found, id: "twin", durationMs: 62_000 };
+  const open = async (...others: Array<[string, string]>) => {
+    m.getExtensions.mockResolvedValue({
+      repos: [],
+      installed: [extension("one", "One"), ...others.map(([id, name]) => extension(id, name))],
+    });
+    await searchFor("dark");
+    await userEvent.click((await results()).getByRole("button", { name: "Download Dark Star" }));
+    return within(screen.getByRole("dialog"));
+  };
+
+  it("is downloaded from another one the user chooses", async () => {
+    m.searchExtension.mockImplementation(async (id) =>
+      page(id === "two" ? [{ ...twin, id: "live", title: "Dark Star (Live)" }, twin] : [found]),
+    );
+    m.getDownloadOptions.mockImplementation(async (id) => (id === "two" ? [option("flac")] : []));
+    m.addDownload.mockResolvedValue(1);
+    const dialog = await open(["two", "Two"]);
+    await userEvent.click(await dialog.findByRole("button", { name: "Choose Two" }));
+    expect(m.searchExtension).toHaveBeenLastCalledWith("two", "Dark Star Ann", 1);
+    expect(dialog.getByText(/From Two: Dark Star/)).toBeInTheDocument();
+
+    await userEvent.click(dialog.getByRole("button", { name: "Back" }));
+    await userEvent.click(dialog.getByRole("button", { name: "Choose Two" }));
+    await userEvent.click(await dialog.findByRole("button", { name: "Download" }));
+    expect(m.addDownload).toHaveBeenCalledWith(
+      expect.objectContaining({ extensionId: "two", songId: "twin", optionId: "flac" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await becomes([item(1, { extensionId: "two", songId: "twin" })]);
+    expect((await results()).getByText("Waiting")).toBeInTheDocument();
+  });
+
+  it("leaves out others that can only search, and says when none is left", async () => {
+    m.searchExtension.mockImplementation(async (id) => {
+      if (id === "three") throw "the server is down";
+      return page([id === "two" ? twin : found]);
+    });
+    m.getDownloadOptions.mockResolvedValue([]);
+    const dialog = await open(["two", "Two"], ["three", "Three"]);
+    await userEvent.click(await dialog.findByRole("button", { name: "Choose Two" }));
+    expect(await dialog.findByText(/^Two has nothing to download/)).toBeVisible();
+    expect(dialog.queryByRole("button", { name: "Choose Two" })).toBeNull();
+    expect(dialog.getByText(/No other extension was found/)).toBeVisible();
+    expect(dialog.getByText("Could not be searched: Three.")).toBeVisible();
+  });
+
+  it("lets the user verify, and says what to do without other extensions", async () => {
+    let verified = false;
+    m.searchExtension.mockImplementation(async (id) =>
+      id === "two" ? page(verified ? [twin] : [], !verified) : page([found]),
+    );
+    m.verifyExtension.mockImplementation(async () => {
+      verified = true;
+    });
+    m.getDownloadOptions.mockResolvedValue([]);
+    const dialog = await open(["two", "Two"]);
+    await userEvent.click(await dialog.findByRole("button", { name: "Verify Two in browser" }));
+    await userEvent.click(await dialog.findByRole("button", { name: "Choose Two" }));
+    expect(await dialog.findByText(/install an extension that can download/)).toBeVisible();
+  });
+});
+
 describe("the download list (issue #50)", () => {
   it("is not there without downloads", async () => {
     await searchFor("dark");

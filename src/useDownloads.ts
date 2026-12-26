@@ -7,7 +7,12 @@ export interface Downloads {
   items: DownloadItem[];
   /** Where a found song stands: on its way, in the library, or neither. */
   stateOf: (extensionId: string, songId: string) => DownloadPhase | null;
+  /** A found song is downloaded from another extension; its state is that one's. */
+  standIn: (wanted: SongKey, from: SongKey) => void;
 }
+
+/** Extension id and song id. */
+export type SongKey = [extensionId: string, songId: string];
 
 export const isActive = ({ phase }: DownloadItem) =>
   phase === "queued" || phase === "downloading" || phase === "checking";
@@ -22,6 +27,7 @@ const key = (extensionId: string, songId: string) => `${extensionId} ${songId}`;
 export function useDownloads(onSaved: () => void): Downloads {
   const [items, setItems] = useState<DownloadItem[]>([]);
   const [known, setKnown] = useState<ReadonlySet<string>>(new Set());
+  const [standIns, setStandIns] = useState<ReadonlyMap<string, SongKey>>(new Map());
   const saved = useRef<number | null>(null);
   const latest = useRef(0);
 
@@ -56,13 +62,18 @@ export function useDownloads(onSaved: () => void): Downloads {
 
   const stateOf = useCallback(
     (extensionId: string, songId: string) => {
+      const [extension, song] = standIns.get(key(extensionId, songId)) ?? [extensionId, songId];
       const active = items.find(
-        (i) => isActive(i) && i.extensionId === extensionId && i.songId === songId,
+        (i) => isActive(i) && i.extensionId === extension && i.songId === song,
       );
-      return active?.phase ?? (known.has(key(extensionId, songId)) ? "saved" : null);
+      return active?.phase ?? (known.has(key(extension, song)) ? "saved" : null);
     },
-    [items, known],
+    [items, known, standIns],
   );
 
-  return { items, stateOf };
+  const standIn = useCallback((wanted: SongKey, from: SongKey) => {
+    setStandIns((all) => new Map(all).set(key(...wanted), from));
+  }, []);
+
+  return { items, stateOf, standIn };
 }

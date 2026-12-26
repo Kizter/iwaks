@@ -1145,7 +1145,8 @@ mod tests {
             "registerExtension({ getDownloadUrl: function () { return null; } });",
             "registerExtension({ searchTracks: function () { return []; } });",
         ] {
-            assert!(message(script).contains("can only search"), "{script}");
+            let (found, _) = Runner::default().resolve(runnable(script), "1").unwrap();
+            assert!(found.options.is_empty(), "{script}");
         }
         let failing = r#"registerExtension({ getDownloadUrl: function () {
             return { success: false, error_message: "Track not found" };

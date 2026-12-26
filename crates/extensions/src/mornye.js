@@ -616,7 +616,9 @@
     await start();
     const byAddress = typeof extension.getDownloadUrl === "function";
     const byItself = typeof extension.download === "function";
-    if (!byAddress && !byItself) throw new Error(CANNOT_DOWNLOAD);
+    // Made to search only: there is nothing to choose, which is no failure.
+    // The page then looks for the song in other extensions.
+    if (!byAddress && !byItself) return { options: [], tags: {} };
     let song = await songOf(id);
     const choices = [];
     let problem;
@@ -661,7 +663,8 @@
         choices.push({ id: quality, label });
       }
     }
-    if (choices.length === 0) throw new Error(problem ?? CANNOT_DOWNLOAD);
+    problem ??= logged ?? unanswered;
+    if (choices.length === 0 && problem) throw new Error(problem);
 
     song ??= {};
     return {

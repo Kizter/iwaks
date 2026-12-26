@@ -3092,6 +3092,13 @@ input[type="range"]:disabled {
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
+.elsewhere-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 0;
+}
 .dialog-field {
   margin-top: 14px;
 }
