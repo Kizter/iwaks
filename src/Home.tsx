@@ -157,13 +157,15 @@ export function Home({
       </div>
       {messages}
       {error && !data ? (
-        <div className="error-state">
-          <h2>Couldn't load your music</h2>
-          <p>{error}</p>
-          <button className="btn-primary" onClick={() => void load()}>
-            Try again
-          </button>
-        </div>
+        <ScrollArea memoryKey="home">
+          <div className="error-state">
+            <h2>Couldn't load your music</h2>
+            <p>{error}</p>
+            <button className="btn-primary" onClick={() => void load()}>
+              Try again
+            </button>
+          </div>
+        </ScrollArea>
       ) : data === null ? (
         <div className="shelf-row home-wait" aria-hidden="true">
           {Array.from({ length: 6 }, (_, i) => (
@@ -171,7 +173,9 @@ export function Home({
           ))}
         </div>
       ) : data.added.length === 0 ? (
-        <OnboardingState scanning={scanning} onScan={onScan} />
+        <ScrollArea memoryKey="home">
+          <OnboardingState scanning={scanning} onScan={onScan} />
+        </ScrollArea>
       ) : (
         <ScrollArea memoryKey="home">
           <section className="quick" aria-label="Quick play">

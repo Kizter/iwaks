@@ -212,3 +212,11 @@ describe("v1.3.0 palette (issue #34)", () => {
     }
   });
 });
+
+it("keeps what fills a page inside it", () => {
+  // Without this, the empty Home and queue of 1.3.3 lay over the whole window and took every click.
+  for (const area of [".main", ".list-wrap", ".panel-body"]) {
+    const own = rules().filter((r) => r.selectors.includes(area));
+    expect(own.some((r) => /position:\s*relative/.test(r.body)), area).toBe(true);
+  }
+});
