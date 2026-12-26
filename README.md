@@ -1,92 +1,145 @@
+<div align="center">
 
-<h1 align="center">Iwaks</h1>
-<h1 align="center">
-<img src="src/assets/iwaks-mark.png" width="64" alt="Iwaks mark">
-</h1>
+<img src="src/assets/iwaks-mark.png" width="96" alt="Iwaks logo">
 
-<p align="center"> <b>Hi-res & lossless music player for Windows</b>, built with Tauri v2 (Rust) and React/TypeScript. The audio engine is libmpv over WASAPI in shared mode by default, with exclusive mode available as an opt-in. </p>
+# Iwaks
 
-![Main window](docs/screenshots/main.png)
+**A hi-res and lossless music player for Windows**
 
-## Features
+[![Latest release](https://img.shields.io/github/v/release/Kizter/iwaks?style=flat-square)](https://github.com/Kizter/iwaks/releases/latest)
+[![Build status](https://img.shields.io/github/actions/workflow/status/Kizter/iwaks/ci.yml?branch=main&style=flat-square)](https://github.com/Kizter/iwaks/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-- Scanner with metadata tags, FTS5 search, and an incremental re-scan that only picks up changed files
-- Playback for FLAC, WAV, ALAC, MP3, AAC, OGG, Opus, WavPack, AIFF, WMA Lossless, and DSD (DSF/DFF)
-- 10-band EQ with preamp, ReplayGain (track or album), sleep timer, and playback speed
-- Embedded lyrics plus `.lrc` sidecars with synced highlighting
-- Home page with quick play, daily mixes and recommendations made from your own library and play history
-- Library by song, album, artist, folder or playlist, each with its own sort order and a list or grid layout
-- Delete songs to the Recycle Bin
-- Playlists with `.m3u` import/export, and a session queue you can drag to reorder and save as a playlist
-- Folder browsing with breadcrumbs, a tag editor with `.bak` backup, and a draggable mini player
-- Search and download through extensions you choose, with the quality shown before you download.
-  Search one extension or all of them, and start from their suggestions
-- Discord shows what you listen to. For covers there, turn on **Album art on Discord** in
-  Settings; it is off by default, as it sends artist, album and title to Apple and YouTube Music
-- Light and dark theme
+[Install](#install) • [Features](#features) • [Extensions](#extensions) • [Privacy](#privacy) • [Development](#development)
 
-## Extensions
+![Home, with quick play, mixes and the Now playing panel](docs/screenshots/main.png)
 
-Iwaks plays your own files and needs no connection for that. To also find and download
-music, add a repo of extensions:
+</div>
 
-1. Open **Repo** and add `github.com/Kizter/iwaks-extensions`.
-2. Install *Internet Archive*. Iwaks shows which sites an extension may contact first.
-   Covers may also come from the picture servers of YouTube, Spotify and JioSaavn.
-3. Open **Search**, look for a song and press **Download**. It appears in your library.
-
-![Search with downloads](docs/screenshots/search.png)
-
-Opening Search asks the extensions you switched on for suggestions, and typing there sends
-them what you type. Choose **Library** there to keep it on your computer.
-
-No repo is added for you, and anyone can make one: see [Make an extension](docs/extensions.md).
-Extensions run in a sandbox without access to your files. Their authors decide what they
-offer, so add only repos you trust, and download only what you are allowed to.
+Iwaks plays the music files on your PC, and works without a connection. If you want to
+find and download more, you can add extensions.
 
 ## Install
 
-Download the latest installer from [Releases](https://github.com/Kizter/iwaks/releases), or build it yourself:
+1. Download `Iwaks_…_x64-setup.exe` from the [latest release](https://github.com/Kizter/iwaks/releases/latest) and run it.
+2. Press **Add music folder** and choose where your music is.
 
-```bash
-npm run tauri build
-```
-
-Each release ships a `*.sha256` file next to the installer to verify the download:
-
-```powershell
-Get-FileHash .\Iwaks_1.3.4_x64-setup.exe -Algorithm SHA256
-```
+Iwaks runs on 64-bit Windows and uses WebView2, which comes with Windows 11.
 
 > [!NOTE]
-> The installer is not code-signed. Windows SmartScreen will show "Windows protected your PC" on the first run. Click **More info**, then **Run anyway**. This should disappear once we sign releases.
+> The installer is not signed, so Windows SmartScreen may show "Windows protected your PC".
+> Click **More info**, then **Run anyway**. To check the file first, compare its hash with the
+> `.sha256` file of the release:
+>
+> ```powershell
+> Get-FileHash .\Iwaks_*_x64-setup.exe -Algorithm SHA256
+> ```
 
-For now the app targets Windows x64 with the WebView2 runtime bundled in Windows 11.
+> [!IMPORTANT]
+> To update, run the new installer over the old version. When uninstalling, leave the option to
+> delete application data off if you want to keep your library, playlists and extensions.
+
+## Features
+
+**Sound**
+
+- FLAC, WAV, ALAC, AIFF, WavPack, WMA Lossless, DSD (DSF/DFF), MP3, AAC, OGG and Opus
+- WASAPI output, shared by default, with an exclusive mode you can turn on
+- 10-band equalizer with preamp, ReplayGain by track or album, and crossfade
+- Playback speed and a sleep timer
+
+**Library**
+
+- Home page with quick play, mixes and recommendations from your own library and play history
+- Songs, albums, artists, folders and playlists, each with its own sort order, as a list or a grid
+- Playlists with `.m3u` import and export, and a queue you can reorder and save
+- Tag editor that keeps a `.bak` copy, and deleting songs to the Recycle Bin
+- Fast search, and re-scans that only read changed files
+
+**Around it**
+
+- Lyrics from tags or `.lrc` files, highlighted in time with the music
+- Mini player, light and dark theme, and Discord Rich Presence
+
+### Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| `Space` | Play or pause |
+| `←` / `→` | Back or forward 10 seconds |
+| `Shift` + `←` / `→` | Previous or next song |
+| `/` | Go to the search box |
+| `N` / `Esc` | Open or close the full Now Playing view |
+| `Alt` + `↑` / `↓` | Move the selected song in a playlist |
+
+## Extensions
+
+![Search results from an extension](docs/screenshots/search.png)
+
+1. Open **Repo** and add `github.com/Kizter/iwaks-extensions`.
+2. Install *Internet Archive*. Iwaks first shows which sites it can connect to.
+3. Open **Search**, look for a song and press **Download**. You choose the quality, and the song
+   appears in your library.
+
+You can search every extension at once or pick one. Repos made for Mornye can be added too,
+though not all of their extensions can download.
+
+Extensions run in a sandbox without access to your files. No repo is added for you, and the
+authors decide what their extensions offer, so add only repos you trust and download only what
+you are allowed to.
+
+To make your own, see [Make an extension](docs/extensions.md).
+
+## Privacy
+
+Until you add a repo, and with Discord covers off, Iwaks makes no internet connections.
+
+- **Search:** opening it asks the extensions that are on for suggestions, and they receive what
+  you type. Choose **Library** there to keep it on your computer.
+- **Extension covers** come from the sites listed for that extension, or from the picture servers
+  of YouTube, Spotify and JioSaavn.
+- **Album art on Discord** is off by default. When on, it sends artist, album and title to Apple
+  and YouTube Music to find a cover.
 
 ## Development
 
-Prerequisites: Rust stable (MSVC toolchain), VS 2022 Build Tools with the "Desktop development with C++" workload, Node.js 22+, and the libmpv DLL fetched once:
+Iwaks is built with [Tauri v2](https://v2.tauri.app), Rust, React and TypeScript, and plays
+through [libmpv](https://mpv.io).
+
+You need:
+
+- Rust stable with the MSVC toolchain
+- Visual Studio 2022 Build Tools with **Desktop development with C++**
+- Node.js 22 or newer
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/fetch-libmpv.ps1
-```
-
-Then:
-
-```bash
 npm install
+powershell -ExecutionPolicy Bypass -File scripts/fetch-libmpv.ps1   # once
 npm run tauri dev
 ```
 
-## Tests & quality
+Build the installer with `npx tauri build --bundles nsis`. It ends up in
+`target/release/bundle/nsis`.
 
-```bash
-npm run build          # type-check (tsc) + production bundle (vite)
-cd src-tauri && cargo test && cargo clippy && cargo fmt --check
+These are the checks CI runs on every pull request:
+
+```powershell
+npm run build
+npm test
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-CI runs the same checks on every push to `main`. Build and CI timings are tracked in `.ecc/benchmarks/build.json` (see `scripts/benchmark.ps1`).
+| Folder | Contents |
+|---|---|
+| `src/` | The interface, in React |
+| `src-tauri/` | The app: windows, commands and settings |
+| `crates/player` | Playback and the queue |
+| `crates/library` | Database, search and scanner |
+| `crates/tags` | Reading and writing tags, covers and lyrics |
+| `crates/extensions` | Repos, the sandbox and downloads |
+| `crates/cover`, `crates/presence` | Discord covers and Rich Presence |
+| `crates/core`, `crates/log` | Shared logic and the log file |
 
-The full design and decision log live in [`docs/design.md`](docs/design.md).
-
-License: [MIT](LICENSE)
+Design decisions are recorded in [docs/design.md](docs/design.md), in Indonesian.
