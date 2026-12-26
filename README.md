@@ -35,7 +35,7 @@ music, add a repo of extensions:
 ![Search with downloads](docs/screenshots/search.png)
 
 Opening Search asks the extensions you switched on for suggestions, and typing there sends
-them what you type.
+them what you type. Choose **Library** there to keep it on your computer.
 
 No repo is added for you, and anyone can make one: see [Make an extension](docs/extensions.md).
 Extensions run in a sandbox without access to your files. Their authors decide what they

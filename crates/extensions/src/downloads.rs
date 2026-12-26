@@ -873,6 +873,9 @@ mod tests {
     use std::io::Read;
     use std::net::{TcpListener, TcpStream};
 
+    /// The start of a picture of 1 × 1.
+    const JPEG: &[u8] = b"\xff\xd8\xff\xc0\0\x0b\x08\0\x01\0\x01 picture";
+
     use iwaks_library::extensions::ExtensionRow;
 
     use crate::testing::{manifest_json, silent_wav, TempDir};
@@ -1072,7 +1075,7 @@ mod tests {
     #[test]
     fn a_song_is_saved_tagged_and_in_the_library() {
         let w = World::new("saved", |path, request, stream| match path {
-            "/cover" => send(stream, "200 OK", b"\xff\xd8\xff picture"),
+            "/cover" => send(stream, "200 OK", JPEG),
             _ => send_file(stream, request, "v1", &silent_wav(100_000)),
         });
         fs::create_dir_all(w.music().join("AC-DC/Album")).unwrap();
@@ -1093,7 +1096,7 @@ mod tests {
         assert_eq!(tracks[0].artist.as_deref(), Some("AC/DC"));
         assert_eq!(tracks[0].album.as_deref(), Some("Album"), "from the search");
         let cover = iwaks_tags::cover::read_cover(Path::new(&tracks[0].path)).unwrap();
-        assert_eq!(cover.unwrap().data, b"\xff\xd8\xff picture");
+        assert_eq!(cover.unwrap().data, JPEG);
         assert_eq!(w.library().downloaded_songs().unwrap().len(), 1);
         let events = w.events.lock().unwrap();
         assert!(events.contains(&Event::Changed));
@@ -1104,7 +1107,7 @@ mod tests {
     fn a_mornye_extension_saves_the_song_itself() {
         let folder = TempDir::new("queue-mornye-download");
         let port = serve(Arc::new(|path, request, stream| match path {
-            "/cover" => send(stream, "200 OK", b"\xff\xd8\xff picture"),
+            "/cover" => send(stream, "200 OK", JPEG),
             "/a" => send_file(stream, request, "v1", &silent_wav(100_000)),
             _ => send(stream, "404 Not Found", b""),
         }));
@@ -1191,7 +1194,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .data,
-            b"\xff\xd8\xff picture"
+            JPEG
         );
         // The extension's own folder is gone once the song has been placed.
         assert!(!music.read_dir().unwrap().flatten().any(|entry| entry

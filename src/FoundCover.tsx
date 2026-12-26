@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getExtensionCover } from "./api";
-import { NoteIcon } from "./Cover";
+import { NoteIcon, shrink } from "./Cover";
 import { useNear } from "./useNear";
 
 const MAX_COVERS = 600;
@@ -11,10 +11,12 @@ function load(extension: string, url: string): Promise<string | null> {
   const key = `${extension} ${url}`;
   const cover =
     covers.get(key) ??
-    getExtensionCover(extension, url).catch(() => {
-      covers.delete(key); // It may work the next time it is shown.
-      return null;
-    });
+    getExtensionCover(extension, url)
+      .then((full) => full && shrink(full).catch(() => full))
+      .catch(() => {
+        covers.delete(key); // It may work the next time it is shown.
+        return null;
+      });
   covers.delete(key);
   covers.set(key, cover);
   if (covers.size > MAX_COVERS) covers.delete(covers.keys().next().value!);

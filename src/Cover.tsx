@@ -20,7 +20,7 @@ function remember(path: string, thumb: string | null) {
 }
 
 /** A smaller copy of a picture, or the picture itself when that is not needed. */
-async function shrink(url: string): Promise<string> {
+export async function shrink(url: string): Promise<string> {
   const image = new Image();
   image.src = url;
   await image.decode();

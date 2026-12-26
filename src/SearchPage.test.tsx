@@ -134,6 +134,17 @@ describe("search page (issue #47)", () => {
     expect(await screen.findByRole("button", { name: "Two" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("asks no extension when only the library is chosen", async () => {
+    m.searchTracks.mockResolvedValue(tracks);
+    localStorage.setItem("iwaks.search-source", JSON.stringify("*library"));
+    render(<Host />);
+    expect(await screen.findByRole("button", { name: "Library" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.type(box(), "blue{Enter}");
+    await group("In your library");
+    expect(m.browseExtension).not.toHaveBeenCalled();
+    expect(m.searchExtension).not.toHaveBeenCalled();
+  });
+
   it("asks a slow extension for the last thing typed, not for each one", async () => {
     m.getExtensions.mockResolvedValue(installed("One"));
     const slow = later<SearchAnswer>();

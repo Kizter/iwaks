@@ -79,6 +79,13 @@ const PUBLIC_HOSTS: [&str; 10] = [
 /// The cover a song was downloaded with, if Discord may be told about it.
 pub fn public_cover(url: &str) -> Option<String> {
     let host = url.strip_prefix("https://")?.split('/').next()?;
+    // Anything else ends the name earlier than the first slash: `evil.org?.scdn.co`.
+    if !host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
     let known = PUBLIC_HOSTS.iter().any(|public| {
         host.strip_suffix(public)
             .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
@@ -222,6 +229,11 @@ mod tests {
             "https://user@evil.org/scdn.co/a.jpg",
             "https://scdn.co:8443/a.jpg",
             "http://i.scdn.co/a.jpg",
+            "https://evil.org?x=.scdn.co",
+            "https://evil.org#.scdn.co/a.jpg",
+            "https://evil.org\\.scdn.co/a.jpg",
+            "https://home.example?api_key=secret&x=.scdn.co/a.jpg",
+            "https://user:pw@i.scdn.co/a.jpg",
             "nonsense",
         ] {
             assert_eq!(public_cover(private), None, "{private}");

@@ -8,11 +8,33 @@ const FRESH_MS = 30 * 60 * 1000;
 const MAX_FEEDS = 60;
 const feeds = new Map<string, { at: number; feed: Promise<Feed> }>();
 
+/** Calls to one extension at a time, as each may take half a minute. */
+const AT_ONCE = 2;
+const running = new Map<string, number>();
+const waiting = new Map<string, Array<() => void>>();
+
+async function browse(source: string, kind: string | null, id: string | null): Promise<Feed> {
+  if ((running.get(source) ?? 0) >= AT_ONCE) {
+    // The one that ends hands over its place.
+    await new Promise<void>((go) => waiting.set(source, [...(waiting.get(source) ?? []), go]));
+  } else {
+    running.set(source, (running.get(source) ?? 0) + 1);
+  }
+  try {
+    return await browseExtension(source, kind, id);
+  } finally {
+    const [next, ...rest] = waiting.get(source) ?? [];
+    waiting.set(source, rest);
+    if (next) next();
+    else running.set(source, running.get(source)! - 1);
+  }
+}
+
 function load(source: string, kind: string | null, id: string | null): Promise<Feed> {
   const key = JSON.stringify([source, kind, id]);
   const known = feeds.get(key);
   if (known && Date.now() - known.at < FRESH_MS) return known.feed;
-  const feed = browseExtension(source, kind, id);
+  const feed = browse(source, kind, id);
   feeds.delete(key);
   feeds.set(key, { at: Date.now(), feed });
   if (feeds.size > MAX_FEEDS) feeds.delete(feeds.keys().next().value!);

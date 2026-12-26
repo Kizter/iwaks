@@ -13,7 +13,7 @@ import { ScrollArea } from "./scrollMemory";
 import { SearchBrowse } from "./SearchBrowse";
 import type { ExtensionManifest, FoundSong, Track } from "./types";
 import type { Downloads } from "./useDownloads";
-import { AUTO, type Search, type SourceResults } from "./useSearch";
+import { AUTO, LIBRARY, type Search, type SourceResults } from "./useSearch";
 
 /** Library songs shown here; the Library itself shows them all. */
 const LOCAL = 5;
@@ -65,10 +65,11 @@ export function SearchPage({
 
   // One that was switched off or removed meanwhile is no choice any more.
   const active = useMemo(() => {
+    if (chosen === LIBRARY) return [];
     const one = sources?.filter((s) => s.id === chosen) ?? [];
     return one.length > 0 ? one : (sources ?? []);
   }, [sources, chosen]);
-  const auto = active.length !== 1 || active[0].id !== chosen;
+  const auto = chosen !== LIBRARY && (active.length !== 1 || active[0].id !== chosen);
 
   // Also when coming back with one more extension switched on.
   useEffect(() => {
@@ -170,6 +171,15 @@ export function SearchPage({
             onClick={() => choose(AUTO)}
           >
             Auto
+          </button>
+          <button
+            type="button"
+            className={`chip${chosen === LIBRARY ? " on" : ""}`}
+            aria-pressed={chosen === LIBRARY}
+            title="Nothing you type leaves this computer"
+            onClick={() => choose(LIBRARY)}
+          >
+            Library
           </button>
           {sources.map((s) => {
             const on = !auto && s.id === chosen;

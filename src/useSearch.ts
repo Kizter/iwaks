@@ -28,12 +28,14 @@ export interface Opened {
 
 /** Every extension that is on. */
 export const AUTO = "auto";
+/** No extension at all; the star keeps it apart from their ids. */
+export const LIBRARY = "*library";
 
 export interface Search {
   /** What is in the box. */
   text: string;
   setText: (text: string) => void;
-  /** The extension to search, or `AUTO`. */
+  /** The extension to search, `AUTO` or `LIBRARY`. */
   chosen: string;
   choose: (id: string) => void;
   /** What extensions were last asked for. */

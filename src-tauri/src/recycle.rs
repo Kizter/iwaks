@@ -1,7 +1,7 @@
 //! Deleting a song: its file goes to the Recycle Bin, then it leaves the
 //! library, with its playlist entries and its history.
 
-use std::path::Path;
+use std::path::{Component, Path};
 
 use iwaks_library::db::Library;
 
@@ -57,8 +57,17 @@ pub fn recycle(file: &Path) -> Result<(), Kept> {
         SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
         FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW,
     };
-    // A relative path would be deleted without the Recycle Bin.
-    if !file.is_absolute() {
+    // The shell reads some names differently than the rest of Windows does, and
+    // would find another file or several: "Album \1.wav" is "Album\1.wav" to
+    // it. A relative path would be deleted without the Recycle Bin.
+    let odd = file.components().any(|part| match part {
+        Component::Normal(name) => {
+            let name = name.to_string_lossy();
+            name.ends_with([' ', '.']) || name.contains(['*', '?', '\0'])
+        }
+        _ => false,
+    });
+    if odd || !file.is_absolute() || !file.is_file() {
         return Err(Kept::Failed);
     }
     let mut from: Vec<u16> = file
@@ -161,6 +170,31 @@ mod tests {
         for ending in ["db", "db-wal", "db-shm", "flac"] {
             let _ = std::fs::remove_file(db.with_extension(ending));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_file_itself_is_ever_moved() {
+        let root = std::env::temp_dir().join(format!("iwaks-odd-{}", std::process::id()));
+        // Only this form can have a folder that ends with a space.
+        let spaced = std::path::PathBuf::from(format!(r"\\?\{}\Album ", root.display()));
+        std::fs::create_dir_all(root.join("Album")).unwrap();
+        std::fs::create_dir_all(&spaced).unwrap();
+        std::fs::write(root.join(r"Album\1.wav"), "x").unwrap();
+        std::fs::write(spaced.join("1.wav"), "x").unwrap();
+        for odd in [
+            r"Album \1.wav",
+            r"Album\*.wav",
+            r"Album\?.wav",
+            "Album",
+            "none.wav",
+        ] {
+            assert_eq!(recycle(&root.join(odd)), Err(Kept::Failed), "{odd}");
+        }
+        assert_eq!(recycle(Path::new("1.wav")), Err(Kept::Failed));
+        assert!(root.join(r"Album\1.wav").exists() && spaced.join("1.wav").exists());
+        std::fs::remove_dir_all(&spaced).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(windows)]
