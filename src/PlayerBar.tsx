@@ -92,7 +92,7 @@ export default function PlayerBar({
   useEffect(() => {
     if (!panel) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || document.querySelector('[aria-modal="true"]')) return;
+      if (e.key !== "Escape" || document.querySelector("dialog[open], .song-menu")) return;
       if ((e.target as Element).closest?.("input:not([type='range']), textarea, select")) return;
       e.stopPropagation();
       closePanel();
@@ -126,7 +126,6 @@ export default function PlayerBar({
                 className="pb-open"
                 onClick={onToggleNowPlaying}
                 aria-label={nowPlaying ? "Close Now Playing" : "Open Now Playing"}
-                aria-pressed={nowPlaying}
                 title={nowPlaying ? "Close Now Playing" : "Open Now Playing"}
               >
                 <span className="pb-art">
@@ -202,7 +201,6 @@ export default function PlayerBar({
               disabled={!state}
               title={REPEAT_TITLE[repeat]}
               aria-label={REPEAT_TITLE[repeat]}
-              aria-pressed={repeat !== "off"}
             >
               {repeat === "one" ? (
                 <RepeatOnce size={18} aria-hidden="true" />

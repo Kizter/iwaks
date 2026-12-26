@@ -7,9 +7,10 @@ import {
   type DragEventHandler,
   type ReactNode,
 } from "react";
-import { DotsThree, Plus, X } from "@phosphor-icons/react";
+import { DotsThree, Plus, SpeakerHigh, X } from "@phosphor-icons/react";
 import type { MenuHandler } from "./Card";
 import { Cover } from "./Cover";
+import { catchFocus } from "./focus";
 import { formatBadge, formatDuration } from "./format";
 import { useScrollMemory } from "./scrollMemory";
 import type { Track } from "./types";
@@ -37,6 +38,7 @@ interface RowDrag {
 
 function TrackRow({
   track,
+  index,
   top,
   isPlaying,
   onPlay,
@@ -47,6 +49,7 @@ function TrackRow({
   drag,
 }: {
   track: Track;
+  index: number;
   top: number;
   isPlaying: boolean;
   onPlay: () => void;
@@ -80,21 +83,6 @@ function TrackRow({
         onPlay();
       }}
       onContextMenu={(e) => onMenu?.(track, e)}
-      onKeyDown={(e) => {
-        // A button in the row has the focus.
-        if (e.target !== e.currentTarget) return;
-        if (reorder && e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-          e.preventDefault();
-          reorder.move(reorder.index, reorder.index + (e.key === "ArrowUp" ? -1 : 1));
-          return;
-        }
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onPlay();
-        }
-      }}
-      tabIndex={0}
-      role="button"
       draggable={drag ? true : undefined}
       onDragStart={
         drag
@@ -108,17 +96,32 @@ function TrackRow({
       onDragLeave={drag?.leave}
       onDrop={drag?.drop}
       onDragEnd={drag?.end}
-      data-track-index={reorder ? reorder.index : undefined}
-      aria-label={
-        reorder
-          ? `${track.title}${artist ? ` — ${artist}` : ""}, position ${reorder.index + 1} of ${reorder.total}${isPlaying ? ", now playing" : ""}. Alt+Up or Alt+Down to reorder.`
-          : undefined
-      }
-      aria-keyshortcuts={reorder ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
     >
+      {/* For the keyboard and screen readers. The mouse goes through it to the
+          row, which can be dragged; its click ends up there too. */}
+      <button
+        type="button"
+        className="track-open"
+        data-row={index}
+        data-track-index={reorder?.index}
+        aria-label={`Play ${track.title}, ${artist}${reorder ? `, position ${reorder.index + 1} of ${reorder.total}. Alt+Up or Alt+Down to reorder.` : ""}`}
+        aria-current={isPlaying || undefined}
+        aria-keyshortcuts={reorder ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+        onKeyDown={(e) => {
+          if (reorder && e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+            e.preventDefault();
+            reorder.move(reorder.index, reorder.index + (e.key === "ArrowUp" ? -1 : 1));
+          }
+        }}
+      />
       <Cover track={track} />
       <span className="track-main">
-        <span className="track-title">{track.title}</span>
+        <span className="track-title">
+          {isPlaying && (
+            <SpeakerHigh className="playing-ico" size={14} weight="fill" aria-hidden="true" />
+          )}
+          {track.title}
+        </span>
         <span className="track-sub">
           {artist}
           {album && <span className="sub-album"> · {album}</span>}
@@ -240,6 +243,14 @@ export function TrackList({
     el?.focus();
   }, [tracks, scrollRef]);
 
+  // The row that had the focus is gone: go on with the one in its place.
+  const focusedRow = useRef<number | null>(null);
+  useEffect(() => {
+    if (focusedRow.current === null || document.activeElement !== document.body) return;
+    const at = Math.min(focusedRow.current, tracks.length - 1);
+    catchFocus(scrollRef.current?.querySelector<HTMLElement>(`[data-row="${at}"]`));
+  }, [tracks, scrollRef]);
+
   const moveRow = useCallback(
     (from: number, to: number) => {
       if (!onReorder || to < 0 || to >= tracks.length || to === from) return;
@@ -259,6 +270,7 @@ export function TrackList({
       <TrackRow
         key={t.id === 0 ? t.path : t.id}
         track={t}
+        index={i}
         top={i * ROW_HEIGHT}
         isPlaying={t.path === playingPath}
         onPlay={() => onPlay(i)}
@@ -301,6 +313,10 @@ export function TrackList({
       className="track-scroll"
       ref={scrollRef}
       onScroll={onScroll}
+      onFocus={(e) => {
+        const row = e.target.closest("li")?.querySelector<HTMLElement>("[data-row]");
+        focusedRow.current = row ? Number(row.dataset.row) : null;
+      }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();

@@ -18,6 +18,8 @@ export function Card({
   round = false,
   layout = "grid",
   playing = false,
+  label,
+  mark,
   onOpen,
   onPlay,
   onMenu,
@@ -30,6 +32,10 @@ export function Card({
   round?: boolean;
   layout?: Layout;
   playing?: boolean;
+  /** What a click does, when it does not simply open it. */
+  label?: string;
+  /** A small icon on the picture for the same. */
+  mark?: ReactNode;
   onOpen: () => void;
   /** Adds a button to play it without opening it. */
   onPlay?: () => void;
@@ -40,8 +46,18 @@ export function Card({
       className={`card${layout === "list" ? " card-row" : ""}${playing ? " is-playing" : ""}`}
       onContextMenu={onMenu}
     >
-      <button type="button" className="group-card" title={hint ?? title} onClick={onOpen}>
-        <span className={`card-art${round ? " round" : ""}`}>{art}</span>
+      <button
+        type="button"
+        className="group-card"
+        title={hint ?? title}
+        aria-label={label}
+        aria-current={playing || undefined}
+        onClick={onOpen}
+      >
+        <span className={`card-art${round ? " round" : ""}`}>
+          {art}
+          {mark && <span className="card-mark">{mark}</span>}
+        </span>
         <span className="card-text">
           <span className="group-name">{title}</span>
           {sub && <span className="group-sub">{sub}</span>}
@@ -155,11 +171,10 @@ export function Shelf({
   children: ReactNode;
 }) {
   return (
-    <section className="shelf" aria-label={title}>
+    <section className="shelf" aria-label={from ? `${title}, ${from}` : title}>
       <div className="shelf-head">
         <h2>
-          {title}
-          {from && <span className="shelf-from">{from}</span>}
+          {title} {from && <span className="shelf-from">{from}</span>}
         </h2>
         {all && (
           <button type="button" className="btn-ghost" onClick={onAll}>

@@ -157,8 +157,10 @@ body {
 
 /* Focus inside the virtualized lists / cards: pull the outline inside so the
    scroll edge and neighbouring rows cannot clip it. */
-.track-row:focus-visible,
+.track-open:focus-visible,
 .queue-row:focus-visible,
+.side-item:focus-visible,
+.picker-item:focus-visible,
 .group-card:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: -2px;
@@ -647,7 +649,7 @@ body {
   line-height: 1.5;
 }
 .shelf-from {
-  margin-left: 10px;
+  margin-left: 4px;
   font-family: var(--family-ui);
   font-size: var(--font-sm);
   color: var(--text-dim);
@@ -755,9 +757,10 @@ body {
 .layout-switch button:hover {
   color: var(--text);
 }
-.layout-switch .on {
-  background: var(--surface);
-  color: var(--ink-strong);
+.layout-switch .on,
+.layout-switch .on:hover {
+  background: var(--ink);
+  color: var(--on-ink);
 }
 
 /* ---------- segmented control (theme picker) ---------- */
@@ -976,6 +979,7 @@ kbd {
   cursor: pointer;
 }
 .card-art {
+  position: relative;
   flex: none;
   display: block;
   width: 100%;
@@ -991,6 +995,18 @@ kbd {
   width: 100%;
   height: 100%;
   border-radius: inherit;
+}
+.card-mark {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-circle);
+  background: var(--ink);
+  color: var(--on-ink);
 }
 .card-text {
   display: flex;
@@ -1013,6 +1029,11 @@ kbd {
   top: calc(10px + (100cqw - 20px) - 48px);
   right: 18px;
   box-shadow: 0 6px 14px var(--shadow-float);
+}
+/* On top of a picture of any colour. */
+.card-play:focus-visible {
+  outline-color: var(--on-ink);
+  outline-offset: -5px;
 }
 .card:not(.card-row) {
   container-type: inline-size;
@@ -1160,8 +1181,10 @@ kbd {
 }
 .song-menu button:hover,
 .song-menu button:focus-visible {
-  outline: none;
   background: var(--mint);
+}
+.song-menu button:focus-visible {
+  outline-offset: -2px;
 }
 .song-menu .danger {
   color: var(--danger);
@@ -1382,6 +1405,19 @@ kbd {
 
 .track-row:hover {
   background: var(--mint);
+}
+.track-open {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: none;
+  border-radius: inherit;
+  background: none;
+  pointer-events: none;
+}
+.playing-ico {
+  margin-right: 6px;
+  vertical-align: -2px;
 }
 
 .track-row {
@@ -1715,8 +1751,20 @@ kbd {
 }
 
 .icon-btn.repeat-on {
+  position: relative;
   background: var(--ice);
   color: var(--ink);
+}
+/* On or off is not told by colour alone. */
+.icon-btn.repeat-on::after {
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 4px;
+  border-radius: var(--radius-circle);
+  background: var(--ink);
 }
 
 .flip {
@@ -2617,9 +2665,12 @@ input[type="range"].seek,
 input[type="range"].vol {
   appearance: none;
   -webkit-appearance: none;
-  height: 4px;
+  /* A thin line, but not a thin target. */
+  height: 24px;
+  margin-block: -4px;
+  padding-block: 10px;
   border-radius: var(--radius-pill);
-  background: var(--line);
+  background: var(--line) content-box;
   cursor: pointer;
 }
 
@@ -2756,45 +2807,12 @@ input[type="range"]:disabled {
   background: var(--sk-base);
 }
 
-.picker-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: var(--scrim);
-  backdrop-filter: blur(2px);
-}
-
-.picker {
-  width: min(380px, 88vw);
-  max-height: 60vh;
-  overflow-y: auto;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  box-shadow: 0 18px 48px var(--shadow-float);
-}
-
-.picker-title {
-  margin: 0 0 10px;
-  font-size: var(--font-base);
-  font-weight: 600;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .picker-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
   margin-bottom: 10px;
-  max-height: 34vh;
+  max-height: 40vh;
   overflow-y: auto;
 }
 
@@ -2831,22 +2849,6 @@ input[type="range"]:disabled {
   padding-top: 10px;
   border-top: 1px solid var(--line);
 }
-.picker-new input {
-  flex: 1;
-  min-width: 0;
-  padding: 7px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-}
-.picker-new input:focus-visible {
-  outline: none;
-  border-color: var(--ink);
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink);
-}
-
 /* ---------- session queue (M4 slice 2) ---------- */
 
 .queue-row {
@@ -2984,15 +2986,6 @@ input[type="range"]:disabled {
 
 /* ---------- tag editor (M4 slice 4) ---------- */
 
-.tag-editor {
-  width: min(440px, 90vw);
-}
-.tag-editor-title {
-  margin: 0 0 2px;
-  font-size: var(--font-xl);
-  font-weight: 700;
-  color: var(--text);
-}
 .tag-editor-path {
   margin: 0 0 14px;
   font-size: var(--font-sm);
@@ -3027,7 +3020,7 @@ input[type="range"]:disabled {
   padding: 7px 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--ice);
+  background: var(--surface);
   color: var(--text);
   font: inherit;
   font-size: var(--font-base);
@@ -3368,7 +3361,9 @@ input[type="range"]:disabled {
   font-size: var(--font-md);
 }
 .btn-ghost:disabled,
-.btn-danger:disabled {
+.btn-ghost[aria-disabled="true"],
+.btn-danger:disabled,
+.btn-danger[aria-disabled="true"] {
   opacity: 0.55;
   cursor: default;
 }
@@ -3462,7 +3457,8 @@ input[type="range"]:disabled {
   padding-right: 14px; /* clear of the scrollbar */
   margin-bottom: 28px;
 }
-.search-group h2 {
+.search-group h2,
+.search-group h3 {
   margin: 0;
   font-family: var(--family-display);
   font-weight: 400;
@@ -3507,6 +3503,14 @@ input[type="range"]:disabled {
 .found-state {
   font-size: var(--font-md);
   color: var(--text-dim);
+}
+.btn-ghost.found-busy {
+  padding-right: 0;
+  background: none;
+  opacity: 1;
+  color: var(--text-dim);
+  font-weight: 400;
+  font-size: var(--font-md);
 }
 .download-progress {
   display: flex;
@@ -3692,6 +3696,31 @@ input[type="range"]:disabled {
 /* A shelf only shows its scrollbar while it is pointed at. */
 .shelf-row:not(:hover)::-webkit-scrollbar-thumb {
   background: transparent;
+}
+
+/* ---------- touch, and Windows contrast themes ---------- */
+
+@media (hover: none) {
+  .card .card-play,
+  .card .card-more,
+  .track-row .row-btn:not(.row-more) {
+    opacity: 1;
+  }
+}
+
+@media (forced-colors: active) {
+  [aria-pressed="true"],
+  [aria-current] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .track-open[aria-current] {
+    background: none;
+  }
+  input:focus-visible {
+    outline: 2px solid Highlight !important;
+  }
 }
 
 /* ---------- reduced motion (unified) ---------- */

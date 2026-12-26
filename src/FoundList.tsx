@@ -63,39 +63,31 @@ function DownloadState({
   state: DownloadPhase | null;
   onDownload: () => void;
 }) {
-  if (state === null) {
-    return (
-      <span className="found-action">
-        <button
-          type="button"
-          className="btn-ghost"
-          aria-label={`Download ${song.title}`}
-          onClick={onDownload}
-        >
-          Download
-        </button>
-      </span>
-    );
-  }
-  if (state === "saved") {
-    return (
-      <span className="found-action">
-        <span className="found-state">In library</span>
-        <button
-          type="button"
-          className="icon-btn"
-          title="Download again"
-          aria-label={`Download ${song.title} again`}
-          onClick={onDownload}
-        >
-          <DownloadSimple size={17} aria-hidden="true" />
-        </button>
-      </span>
-    );
-  }
+  const saved = state === "saved";
+  const busy = state !== null && !saved;
+  const label = !busy ? "Download" : state === "queued" ? "Waiting" : "Downloading";
+  // One button in every state, so that it keeps the focus.
   return (
     <span className="found-action">
-      <span className="found-state">{state === "queued" ? "Waiting" : "Downloading"}</span>
+      {saved && <span className="found-state">In library</span>}
+      <button
+        type="button"
+        className={saved ? "icon-btn" : busy ? "btn-ghost found-busy" : "btn-ghost"}
+        title={saved ? "Download again" : undefined}
+        aria-disabled={busy || undefined}
+        aria-label={
+          busy
+            ? `${song.title}: ${label}`
+            : saved
+              ? `Download ${song.title} again`
+              : `Download ${song.title}`
+        }
+        onClick={() => {
+          if (!busy) onDownload();
+        }}
+      >
+        {saved ? <DownloadSimple size={17} aria-hidden="true" /> : label}
+      </button>
     </span>
   );
 }

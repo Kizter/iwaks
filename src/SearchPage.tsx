@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import { getExtensions, playTracks, searchTracks } from "./api";
 import type { MenuHandler } from "./Card";
 import { Cover } from "./Cover";
 import { DownloadDialog } from "./DownloadDialog";
 import { DownloadList } from "./DownloadList";
+import { catchFocus } from "./focus";
 import { byLine, extensionError, formatBadge, formatDuration, friendlyError } from "./format";
 import { FoundList, type FoundActions } from "./FoundList";
 import { ScrollArea } from "./scrollMemory";
@@ -20,6 +21,7 @@ const FEW = 6;
 
 /** One box for the library and every extension (issue #47). */
 export function SearchPage({
+  messages,
   search,
   downloads,
   refreshKey,
@@ -28,6 +30,8 @@ export function SearchPage({
   onOpenGenre,
   onMenu,
 }: {
+  /** Banners shared with the other pages. */
+  messages?: ReactNode;
   search: Search;
   downloads: Downloads;
   /** Changes when the library does. */
@@ -87,13 +91,54 @@ export function SearchPage({
     search.setTrail([]);
   };
 
+  // Opening or leaving a suggestion, and picking a recent search, replaces what
+  // was clicked.
+  const input = useRef<HTMLInputElement>(null);
+  const blank = query === "";
+  useEffect(() => {
+    catchFocus(document.querySelector<HTMLElement>(".detail-title") ?? input.current);
+  }, [search.trail, search.recent, blank, chosen]);
+
+  // One summary for screen readers, instead of every part speaking for itself.
+  const [local, setLocal] = useState<number | null>(null);
+  const songs = (n: number) => `${n.toLocaleString()} ${n === 1 ? "song" : "songs"}`;
+  const summary = blank
+    ? ""
+    : [
+        local === null ? "" : `Library: ${songs(local)}.`,
+        ...active.map((s) => {
+          const found = submitted && search.results[s.id];
+          if (!found) return "";
+          const { loading, error: failed, verify, songs: list } = found;
+          const state = loading
+            ? "searching"
+            : verify
+              ? "needs verification"
+              : failed
+                ? "failed"
+                : songs(list.length);
+          return `${s.name}: ${state}.`;
+        }),
+      ]
+        .filter(Boolean)
+        .join(" ");
+  const [spoken, setSpoken] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setSpoken(summary), 500);
+    return () => clearTimeout(timer);
+  }, [summary]);
+
   return (
     <>
+      <p className="visually-hidden" role="status">
+        {spoken}
+      </p>
       <div className="toolbar">
         <div className="toolbar-title">
           <h1>Search</h1>
         </div>
       </div>
+      {messages}
       <form
         className="search search-page"
         role="search"
@@ -104,6 +149,7 @@ export function SearchPage({
       >
         <MagnifyingGlass className="search-ico" size={18} aria-hidden="true" />
         <input
+          ref={input}
           type="search"
           aria-label="Search your library and extensions"
           placeholder="What do you want to listen to?"
@@ -162,6 +208,7 @@ export function SearchPage({
           query={query}
           refreshKey={refreshKey}
           onOpenLibrary={onOpenLibrary}
+          onFound={setLocal}
           onPlay={() => remember(query)}
           onMenu={onMenu}
         />
@@ -214,12 +261,14 @@ function LocalResults({
   query,
   refreshKey,
   onOpenLibrary,
+  onFound,
   onPlay,
   onMenu,
 }: {
   query: string;
   refreshKey: number;
   onOpenLibrary: (query: string) => void;
+  onFound: (songs: number) => void;
   onPlay: () => void;
   onMenu: MenuHandler;
 }) {
@@ -234,6 +283,7 @@ function LocalResults({
         .then((tracks) => {
           if (!alive) return;
           setFound({ query, tracks });
+          onFound(tracks.length);
           setError(null);
         })
         .catch((e: unknown) => {
@@ -244,7 +294,7 @@ function LocalResults({
       alive = false;
       clearTimeout(timer);
     };
-  }, [query, refreshKey]);
+  }, [query, refreshKey, onFound]);
 
   if (query === "" || (!found && !error)) return null;
   const tracks = found?.tracks ?? [];
@@ -271,7 +321,7 @@ function LocalResults({
               <button
                 type="button"
                 className="home-row result-row"
-                aria-label={`Play ${t.title}`}
+                aria-label={`Play ${t.title}, ${t.artist ?? "Unknown artist"}`}
                 onClick={() => {
                   onPlay();
                   void playTracks(tracks, i);
@@ -331,9 +381,7 @@ function SourceSection({
   return (
     <section className="search-group" aria-label={source.name}>
       <h2>{source.name}</h2>
-      <p className="set-note" role="status">
-        {status}
-      </p>
+      <p className="set-note">{status}</p>
       {songs.length > 0 && (
         <FoundList songs={songs.slice(0, limit)} source={source} actions={actions} />
       )}
@@ -350,6 +398,11 @@ function SourceSection({
       {songs.length > limit && (
         <button type="button" className="btn-ghost search-more" onClick={onAll}>
           Show all from {source.name}
+        </button>
+      )}
+      {loading && songs.length > 0 && (
+        <button type="button" className="btn-ghost search-more" aria-disabled="true">
+          Loading…
         </button>
       )}
       {!loading && !verify && (error || (nextPage !== null && songs.length <= limit)) && (

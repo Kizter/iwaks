@@ -1,20 +1,26 @@
 import { useState } from "react";
 import { Dialog } from "./Dialog";
+import { friendlyError } from "./format";
 
 export function NewPlaylistDialog({
   onCreate,
   onClose,
 }: {
-  onCreate: (name: string) => void;
+  onCreate: (name: string) => Promise<void>;
   onClose: () => void;
 }) {
   const [name, setName] = useState("");
+  const [error, setError] = useState<string | null>(null);
   return (
     <Dialog title="New playlist" onClose={onClose}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (name.trim()) onCreate(name.trim());
+          if (!name.trim()) return;
+          setError(null);
+          onCreate(name.trim()).catch((e: unknown) =>
+            setError(`Couldn't create the playlist — ${friendlyError(e)}`),
+          );
         }}
       >
         <input
@@ -24,6 +30,11 @@ export function NewPlaylistDialog({
           placeholder="Playlist name"
           onChange={(e) => setName(e.target.value)}
         />
+        {error && (
+          <p className="set-error" role="alert">
+            {error}
+          </p>
+        )}
         <div className="dialog-actions">
           <button type="button" className="btn-ghost" onClick={onClose}>
             Cancel

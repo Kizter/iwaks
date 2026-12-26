@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CaretLeft, ClockCounterClockwise } from "@phosphor-icons/react";
+import { CaretLeft, ClockCounterClockwise, DownloadSimple } from "@phosphor-icons/react";
 import { getPicks, listGenres, playTracks } from "./api";
 import { Card, Shelf, type MenuHandler } from "./Card";
 import { Cover } from "./Cover";
@@ -213,6 +213,12 @@ function FoundCards({
       title={card.title}
       sub={line(card)}
       hint={card.kind === "track" ? `Download ${card.title}` : card.title}
+      label={
+        card.kind === "track"
+          ? ["Download " + card.title, line(card)].filter(Boolean).join(", ")
+          : undefined
+      }
+      mark={card.kind === "track" && <DownloadSimple size={15} weight="bold" aria-hidden="true" />}
       round={card.kind === "artist"}
       art={<FoundCover extension={source.id} url={card.coverUrl} />}
       onOpen={() => {
@@ -372,7 +378,7 @@ function GenrePlaylists({
   }
   return (
     <div className="search-group">
-      <h2>{source.name}</h2>
+      <h3>{source.name}</h3>
       <div className="group-grid">
         <FoundCards cards={cards} source={source} actions={actions} onOpen={onOpen} />
       </div>
@@ -444,7 +450,7 @@ function Inside({
           const others = shelf.items.filter((c) => c.kind !== "track");
           return (
             <div key={i} className="search-group">
-              {shelf.title && <h2>{shelf.title}</h2>}
+              {shelf.title && <h3>{shelf.title}</h3>}
               {songs.length > 0 && <FoundList songs={songs} source={source} actions={actions} />}
               {others.length > 0 && (
                 <div className="group-grid">

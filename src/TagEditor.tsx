@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { writeTags } from "./api";
+import { Dialog } from "./Dialog";
 import { friendlyError } from "./format";
 import type { Track } from "./types";
 
@@ -73,15 +74,8 @@ export function TagEditor({
   };
 
   return (
-    <div className="picker-backdrop" onClick={onCancel}>
-      <div
-        className="picker tag-editor"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Edit tags"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2 className="tag-editor-title">Edit tags</h2>
+    <Dialog title="Edit tags" onClose={() => !saving && onCancel()}>
+      <div className="tag-editor">
         <p className="tag-editor-path" title={track.path}>
           {track.path}
         </p>
@@ -90,7 +84,6 @@ export function TagEditor({
             <label className="tag-field tag-field-wide">
               <span>Title</span>
               <input
-                autoFocus
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 aria-label="Title"
@@ -161,6 +154,6 @@ export function TagEditor({
           </div>
         </form>
       </div>
-    </div>
+    </Dialog>
   );
 }

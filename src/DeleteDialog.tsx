@@ -39,11 +39,19 @@ export function DeleteDialog({
           {error}
         </p>
       )}
+      <p className="visually-hidden" role="status">
+        {busy ? "Deleting…" : ""}
+      </p>
       <div className="dialog-actions">
-        <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>
+        <button type="button" className="btn-ghost" aria-disabled={busy} onClick={() => !busy && onClose()}>
           Cancel
         </button>
-        <button type="button" className="btn-danger" disabled={busy} onClick={() => void remove()}>
+        <button
+          type="button"
+          className="btn-danger"
+          aria-disabled={busy}
+          onClick={() => !busy && void remove()}
+        >
           {busy ? "Deleting…" : "Move to Recycle Bin"}
         </button>
       </div>

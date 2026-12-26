@@ -51,11 +51,14 @@ import {
   type Arrangements,
   type SortId,
 } from "./arrange";
+import { AddToPlaylistDialog } from "./AddToPlaylistDialog";
 import { Card, Cards, Mosaic } from "./Card";
 import { Cover } from "./Cover";
 import { DeleteDialog } from "./DeleteDialog";
 import { DetailHead } from "./DetailHead";
+import { Dialog } from "./Dialog";
 import { NoResultsState, OnboardingState } from "./EmptyStates";
+import { catchFocus, ownsKeys } from "./focus";
 import { FolderCrumb, FolderDetail } from "./FolderViews";
 import { Home } from "./Home";
 import { InlineName } from "./InlineName";
@@ -218,7 +221,6 @@ function App() {
   const [songMenu, setSongMenu] = useState<{ track: Track; x: number; y: number } | null>(null);
   // Song whose file is about to go to the Recycle Bin.
   const [deleteSong, setDeleteSong] = useState<Track | null>(null);
-  const [plDraft, setPlDraft] = useState("");
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState(false);
 
@@ -316,16 +318,7 @@ function App() {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (!el) return;
-      const tag = el.tagName;
-      if (
-        tag === "INPUT" ||
-        tag === "TEXTAREA" ||
-        tag === "BUTTON" ||
-        el.isContentEditable ||
-        el.closest("[role='button']")
-      ) {
-        return;
-      }
+      if (ownsKeys(el) || el.tagName === "BUTTON") return;
       if (e.code === "Space") {
         e.preventDefault();
         void playerTogglePlay();
@@ -340,10 +333,7 @@ function App() {
   // text field, and never with Ctrl/Alt held — those stay with the queue reorder.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) {
-        return;
-      }
+      if (ownsKeys(e.target as HTMLElement | null)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       switch (e.code) {
         case "ArrowLeft":
@@ -373,10 +363,7 @@ function App() {
   // while typing so a stray key never hijacks a text field.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) {
-        return;
-      }
+      if (ownsKeys(e.target as HTMLElement | null)) return;
       if (e.key === "Escape") {
         setNowPlaying(false);
         return;
@@ -390,7 +377,7 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // ---- playlists: list load, detail load on entry, picker Esc handler ----
+  // ---- playlists: list load, detail load on entry, ----
   useEffect(() => {
     let alive = true;
     listPlaylists()
@@ -434,23 +421,19 @@ function App() {
     };
   }, [view]);
 
+  // A new page or a removed row can take the focus with it, which would send
+  // the keyboard back to the start of the window. Lists look after their rows.
+  const refocus = useRef(false);
+  const page = `${viewKey(view)} ${nowPlaying}`;
+  const focused = useRef(page);
   useEffect(() => {
-    if (!addTarget) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setAddTarget(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [addTarget]);
-
-  useEffect(() => {
-    if (!editTarget) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setEditTarget(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [editTarget]);
+    const turned = focused.current !== page;
+    focused.current = page;
+    if (turned) refocus.current = false;
+    else if (!refocus.current || document.activeElement !== document.body) return;
+    refocus.current = false;
+    catchFocus(document.querySelector<HTMLElement>(".main h1, .main h2"));
+  }, [page, tracks, plDetail]);
 
   const refreshPlaylists = useCallback(async () => {
     try {
@@ -472,14 +455,10 @@ function App() {
 
   const createNew = useCallback(
     async (name: string) => {
-      try {
-        const id = await createPlaylist(name);
-        setCreating(false);
-        await refreshPlaylists();
-        setView({ kind: "playlist", id });
-      } catch (e) {
-        setBanner(`Couldn't create playlist — ${friendlyError(e)}`);
-      }
+      const id = await createPlaylist(name);
+      setCreating(false);
+      await refreshPlaylists();
+      setView({ kind: "playlist", id });
     },
     [refreshPlaylists],
   );
@@ -556,6 +535,7 @@ function App() {
     async (track: Track) => {
       if (view.kind !== "playlist") return;
       try {
+        refocus.current = true;
         await removeFromPlaylist(view.id, track.id);
         await refreshPlaylists();
       } catch (e) {
@@ -598,14 +578,10 @@ function App() {
     async (playlistId: number) => {
       const t = addTarget;
       if (!t) return;
-      try {
-        await addToPlaylist(playlistId, t.id);
-        setNotice(`Added “${t.title}” to playlist`);
-        setAddTarget(null);
-        await refreshPlaylists();
-      } catch (e) {
-        setBanner(`Couldn't add track — ${friendlyError(e)}`);
-      }
+      await addToPlaylist(playlistId, t.id);
+      setNotice(`Added “${t.title}” to playlist`);
+      setAddTarget(null);
+      await refreshPlaylists();
     },
     [addTarget, refreshPlaylists],
   );
@@ -614,16 +590,12 @@ function App() {
     async (name: string) => {
       const t = addTarget;
       if (!t) return;
-      try {
-        const id = await createPlaylist(name);
-        await addToPlaylist(id, t.id);
-        setNotice(`Created playlist with “${t.title}”`);
-        setAddTarget(null);
-        await refreshPlaylists();
-        setView({ kind: "playlist", id });
-      } catch (e) {
-        setBanner(`Couldn't add track — ${friendlyError(e)}`);
-      }
+      const id = await createPlaylist(name);
+      await addToPlaylist(id, t.id);
+      setNotice(`Created playlist with “${t.title}”`);
+      setAddTarget(null);
+      await refreshPlaylists();
+      setView({ kind: "playlist", id });
     },
     [addTarget, refreshPlaylists],
   );
@@ -907,6 +879,7 @@ function App() {
   );
   const onSongDeleted = useCallback(
     (track: Track) => {
+      refocus.current = true;
       setDeleteSong(null);
       setNotice(`“${track.title}” is in the Recycle Bin`);
       setRefreshKey((k) => k + 1);
@@ -962,7 +935,7 @@ function App() {
   const dialogs = (
     <>
       {creating && (
-        <NewPlaylistDialog onCreate={(n) => void createNew(n)} onClose={() => setCreating(false)} />
+        <NewPlaylistDialog onCreate={createNew} onClose={() => setCreating(false)} />
       )}
       {songMenu && (
         <SongMenu
@@ -981,84 +954,35 @@ function App() {
         />
       )}
       {addTarget && (
-        <div className="picker-backdrop" onClick={() => setAddTarget(null)}>
-          <div
-            className="picker"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Add to playlist"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <p className="picker-title">
-              Add “{addTarget.title}” to…
-            </p>
-            <div className="picker-list">
-              {(playlists ?? []).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="picker-item"
-                  onClick={() => void addTrackToPlaylist(p.id)}
-                >
-                  <span>{p.name}</span>
-                  <span className="count">{p.trackCount}</span>
-                </button>
-              ))}
-              {(playlists?.length ?? 0) === 0 && (
-                <p className="picker-empty">No playlists yet — create one below.</p>
-              )}
-            </div>
-            <form
-              className="picker-new"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (plDraft.trim()) void addTrackNewPlaylist(plDraft.trim());
-              }}
-            >
-              <input
-                autoFocus
-                value={plDraft}
-                placeholder="New playlist name…"
-                aria-label="New playlist name"
-                onChange={(e) => setPlDraft(e.target.value)}
-              />
-              <button type="submit" className="btn-primary" disabled={!plDraft.trim()}>
-                Create &amp; add
-              </button>
-            </form>
-          </div>
-        </div>
+        <AddToPlaylistDialog
+          track={addTarget}
+          playlists={playlists ?? []}
+          onAdd={addTrackToPlaylist}
+          onCreate={addTrackNewPlaylist}
+          onClose={() => setAddTarget(null)}
+        />
       )}
 
       {deleteTarget && (
-        <div className="picker-backdrop" onClick={() => setDeleteTarget(null)}>
-          <div
-            className="picker"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Delete playlist"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <p className="picker-title">Delete “{deleteTarget.name}”?</p>
-            <p className="picker-empty">
-              {deleteTarget.trackCount === 1
-                ? "Its 1 track stays in your library — only the playlist entry is removed."
-                : `Its ${deleteTarget.trackCount.toLocaleString()} tracks stay in your library — only the playlist entries are removed.`}
-            </p>
-            <div className="picker-new">
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={() => setDeleteTarget(null)}
-              >
-                Cancel
-              </button>
-              <button type="button" className="btn-danger" onClick={() => void confirmDelete()}>
-                Delete playlist
-              </button>
-            </div>
+        <Dialog
+          title={`Delete “${deleteTarget.name}”?`}
+          onClose={() => setDeleteTarget(null)}
+          closedby="any"
+        >
+          <p className="dialog-note">
+            {deleteTarget.trackCount === 1
+              ? "Its 1 song stays in your library."
+              : `Its ${deleteTarget.trackCount.toLocaleString()} songs stay in your library.`}
+          </p>
+          <div className="dialog-actions">
+            <button type="button" className="btn-ghost" onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </button>
+            <button type="button" className="btn-danger" onClick={() => void confirmDelete()}>
+              Delete playlist
+            </button>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {editTarget && (
@@ -1074,7 +998,7 @@ function App() {
       )}
     </>
   );
-  const shell = (page: ReactNode) => (
+  const shell = (content: ReactNode) => (
     <Shell
       playerState={playerState}
       view={view}
@@ -1091,7 +1015,10 @@ function App() {
       onToggleNowPlaying={toggleNowPlaying}
       onQueueSaved={refreshPlaylists}
     >
-      {page}
+      {content}
+      <p className="visually-hidden" role="status">
+        {notice ?? (scanNote && `Scan finished — ${scanNote}`)}
+      </p>
       {dialogs}
     </Shell>
   );
@@ -1104,8 +1031,13 @@ function App() {
   const messages = (
     <>
       {scanning && scanProg && (
-        <div className="progress" role="status" aria-label="Scanning your music folder">
-          <div className="progress-bar">
+        <div className="progress">
+          <div
+            className="progress-bar"
+            role="progressbar"
+            aria-label="Scanning your music folder"
+            aria-valuenow={scanProg.totalFiles > 0 ? progressPct : undefined}
+          >
             <div className="progress-fill" style={{ transform: `scaleX(${progressPct / 100})` }} />
           </div>
           <span className="progress-label">
@@ -1140,7 +1072,7 @@ function App() {
         </div>
       )}
       {notice && (
-        <div className="banner notice" role="status">
+        <div className="banner notice">
           <span>{notice}</span>
         </div>
       )}
@@ -1173,9 +1105,10 @@ function App() {
             onScan={() => void onScan()}
           />
         ) : view.kind === "repo" ? (
-          <RepoPage />
+          <RepoPage messages={messages} />
         ) : (
           <SearchPage
+            messages={messages}
             search={search}
             downloads={downloads}
             refreshKey={refreshKey}

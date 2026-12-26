@@ -587,6 +587,63 @@ describe("deleting a song", () => {
   });
 });
 
+describe("keyboard and screen readers", () => {
+  it("leaves keys to the lists that use them", async () => {
+    vi.mocked(api).playerSeekRelative.mockClear();
+    vi.mocked(api).playerTogglePlay.mockClear();
+    await open();
+    for (const key of [" ", "ArrowRight", "n"]) {
+      fireEvent.keyDown(screen.getByLabelText("Sort by"), { key, code: key === " " ? "Space" : key });
+    }
+    expect(api.playerSeekRelative).not.toHaveBeenCalled();
+    expect(api.playerTogglePlay).not.toHaveBeenCalled();
+    await heading("Library");
+  });
+
+  it("moves the focus to the title of a page that replaced what was clicked", async () => {
+    await open();
+    await tab("Albums");
+    await userEvent.click(await screen.findByText("Red", { selector: ".group-name" }));
+    expect(await heading("Red")).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "Back to Albums" }));
+    expect(await heading("Library")).toHaveFocus();
+  });
+
+  it("plays a row from the keyboard, and says which one is playing", async () => {
+    vi.mocked(api).playTracks.mockClear();
+    await open();
+    const row = screen.getByRole("button", { name: "Play Song 0, Ann" });
+    expect(row).toHaveAttribute("aria-current", "true");
+    screen.getByRole("button", { name: "Play Song 2, Ann" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(api.playTracks).toHaveBeenCalledTimes(1);
+    expect(api.playTracks).toHaveBeenCalledWith(tracks, 2);
+  });
+
+  it("goes on with the next row after deleting one", async () => {
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "More for Song 3" }));
+    await userEvent.keyboard("{End}{Enter}");
+    vi.mocked(api).getTracks.mockResolvedValue(tracks.filter((t) => t.id !== 4));
+    await userEvent.click(await screen.findByRole("button", { name: "Move to Recycle Bin" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Play Song 4, Ann" })).toHaveFocus(),
+    );
+    expect(document.querySelector(".main > [role='status']")).toHaveTextContent(
+      "“Song 3” is in the Recycle Bin",
+    );
+  });
+
+  it("says inside the dialog why a playlist could not be created", async () => {
+    vi.mocked(api).createPlaylist.mockRejectedValueOnce("database is locked");
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Create a playlist" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "New playlist" }));
+    await userEvent.type(dialog.getByRole("textbox"), "Mine{Enter}");
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Couldn't create the playlist");
+  });
+});
+
 describe("downloads outside the Search page (issue #50)", () => {
   it("counts them in the sidebar, and brings a saved song into the library", async () => {
     const m = vi.mocked(api);

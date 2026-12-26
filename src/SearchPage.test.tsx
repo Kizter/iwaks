@@ -101,7 +101,7 @@ describe("search page (issue #47)", () => {
     const local = await group("In your library");
     expect(local.getAllByRole("listitem")).toHaveLength(5);
 
-    await userEvent.click(local.getByRole("button", { name: "Play Local 1" }));
+    await userEvent.click(local.getByRole("button", { name: "Play Local 1, Ann" }));
     expect(m.playTracks).toHaveBeenCalledWith(tracks, 1);
     await userEvent.click(local.getByRole("button", { name: "Show all 7" }));
     expect(onOpenLibrary).toHaveBeenCalledWith("blue");
@@ -161,7 +161,7 @@ describe("search page (issue #47)", () => {
     m.getPicks.mockResolvedValue({ quick: [], mixes: [], recommended: tracks.slice(0, 2) });
     render(<Host />);
     expect(await (await group("From your library")).findByText("Local 0")).toBeInTheDocument();
-    await userEvent.click(await (await group("New today")).findByText("Big album"));
+    await userEvent.click(await (await group("New today, Feed")).findByText("Big album"));
     const album = await group("Big album");
     expect(await album.findByRole("button", { name: "Download Inside song" })).toBeInTheDocument();
     await userEvent.click(album.getByRole("button", { name: "Back" }));
@@ -182,7 +182,7 @@ describe("search page (issue #47)", () => {
       categories: [],
     });
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await group("Back again");
+    await group("Back again, Broken");
   });
 
   it("keeps searches that were meant, and forgets them on request", async () => {
@@ -224,7 +224,13 @@ describe("search page (issue #47)", () => {
     }
     await waitFor(() => expect(document.querySelector("img.cover-art")).toHaveAttribute("src", "data:image/png;base64,AAAA"));
     const one = await group("One");
-    expect(one.getByRole("status")).toHaveTextContent("Searching for “a”");
+    expect(one.getByText(/^Searching for “a”/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByText("Library: 0 songs. One: searching. Two: 1 song.")).toHaveAttribute(
+        "role",
+        "status",
+      ),
+    );
 
     await act(async () => slow.reject("The extension took too long to answer."));
     expect(one.getByRole("alert")).toHaveTextContent("took too long");
@@ -288,7 +294,7 @@ describe("search page (issue #47)", () => {
     m.verifyExtension.mockReturnValueOnce(browser.promise);
     m.searchExtension.mockResolvedValueOnce(answer(null, song("A")));
     await userEvent.click(one.getByRole("button", { name: "Verify in browser" }));
-    expect(one.getByRole("status")).toHaveTextContent("Finish the verification in your browser");
+    expect(one.getByText(/^Finish the verification in your browser/)).toBeInTheDocument();
     expect(one.queryByRole("alert")).toBeNull();
     await act(async () => browser.resolve());
     expect(await one.findByText("A")).toBeInTheDocument();

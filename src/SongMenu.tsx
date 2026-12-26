@@ -34,12 +34,12 @@ export function SongMenu({
     });
   }, [x, y]);
 
+  const opener = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
+    opener.current ??= document.activeElement as HTMLElement | null;
     ref.current?.querySelector("button")?.focus();
     return () => {
-      // An item may have opened a dialog, which has the focus by now.
-      if (document.activeElement === document.body) before?.focus();
+      if (document.activeElement === document.body) opener.current?.focus();
     };
   }, []);
 
@@ -76,6 +76,10 @@ export function SongMenu({
         if (e.key === "Escape" || e.key === "Tab") onClose();
         else if (e.key === "ArrowDown") move(1);
         else if (e.key === "ArrowUp") move(-1);
+        else if (e.key === "Home" || e.key === "End") {
+          const buttons = ref.current!.querySelectorAll("button");
+          buttons[e.key === "Home" ? 0 : buttons.length - 1].focus();
+        }
         else return;
         e.preventDefault();
       }}
@@ -87,6 +91,8 @@ export function SongMenu({
           role="menuitem"
           className={danger ? "danger" : undefined}
           onClick={() => {
+            // Back first: a dialog returns the focus to whatever had it.
+            opener.current?.focus({ preventScroll: true });
             onClose();
             run();
           }}

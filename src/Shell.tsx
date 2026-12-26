@@ -49,6 +49,7 @@ function Menu({
   label,
   className,
   active,
+  slim,
   downloading = 0,
   onNavigate,
 }: {
@@ -56,6 +57,8 @@ function Menu({
   label: string;
   className: string;
   active: MenuId;
+  /** Only the icons are shown. */
+  slim: boolean;
   downloading?: number;
   onNavigate: (menu: MenuId) => void;
 }) {
@@ -75,6 +78,7 @@ function Menu({
                 ? `${item.label}, ${count} ${count === 1 ? "download" : "downloads"} in progress`
                 : undefined
             }
+            title={slim ? item.label : undefined}
             onClick={() => onNavigate(item.id)}
           >
             <item.icon
@@ -131,7 +135,10 @@ export function Shell({
     window.innerWidth >= ROOM_FOR_PANEL,
     isFlag,
   );
-  const hidePanel = useCallback(() => setPanel(false), [setPanel]);
+  const hidePanel = useCallback(() => {
+    setPanel(false);
+    document.querySelector<HTMLElement>("[aria-label='Now playing panel']")?.focus();
+  }, [setPanel]);
   // The full view shows the same, only larger.
   const panelShown = panel && !nowPlaying;
   const slim = useSyncExternalStore(
@@ -142,7 +149,7 @@ export function Shell({
     ? `${playerState.index}|${playerState.listLen}|${playerState.shuffle}|${playerState.queueVersion}`
     : "";
   return (
-    <main className={`app${panelShown ? " with-now" : ""}${slim ? " slim" : ""}`}>
+    <div className={`app${panelShown ? " with-now" : ""}${slim ? " slim" : ""}`}>
       <aside className="sidebar">
         <div className="brand-row">
           <img className="brand-mark" src={iwaksMark} alt="" />
@@ -153,6 +160,7 @@ export function Shell({
           label="Main"
           className="nav"
           active={menu}
+          slim={slim}
           downloading={downloading}
           onNavigate={onNavigate}
         />
@@ -195,10 +203,11 @@ export function Shell({
           label="Application"
           className="nav nav-foot"
           active={menu}
+          slim={slim}
           onNavigate={onNavigate}
         />
       </aside>
-      <section className="main" aria-label="Content">
+      <main className="main">
         {failure && failure !== dismissed && (
           <div className="banner error" role="alert">
             <span>{failure}</span>
@@ -208,7 +217,7 @@ export function Shell({
           </div>
         )}
         {children}
-      </section>
+      </main>
       {panelShown && (
         <NowPanel
           track={playerState?.current ?? null}
@@ -228,6 +237,6 @@ export function Shell({
           setPanel(!panelShown);
         }}
       />
-    </main>
+    </div>
   );
 }
