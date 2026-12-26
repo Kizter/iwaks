@@ -5,7 +5,7 @@
 //! extensions call.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -326,6 +326,8 @@ struct Transfer {
     report: Option<Report>,
 }
 
+/// The most a script may read at once; it could not hold more anyway.
+const MAX_READ: u64 = 64 * 1024 * 1024;
 /// The largest song Iwaks downloads.
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
@@ -400,24 +402,16 @@ fn file_call(
             .len()
             .to_string()),
         "read" => {
-            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            let bytes = read_part(&path, 0, 0)?;
             Ok(String::from_utf8_lossy(&bytes).into_owned())
         }
         "readBytes" => {
-            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-            let offset = args.get(1).and_then(Value::as_u64).unwrap_or(0) as usize;
-            let length = args.get(2).and_then(Value::as_u64).unwrap_or(0) as usize;
-            let start = offset.min(bytes.len());
-            let end = if length == 0 {
-                bytes.len()
-            } else {
-                start.saturating_add(length).min(bytes.len())
-            };
-            let part = &bytes[start..end];
+            let number = |index: usize| args.get(index).and_then(Value::as_u64).unwrap_or(0);
+            let part = read_part(&path, number(1), number(2))?;
             Ok(match args.get(3).and_then(Value::as_str) {
-                Some("hex") => hex(part),
-                Some("base64") => base64(part),
-                _ => String::from_utf8_lossy(part).into_owned(),
+                Some("hex") => hex(&part),
+                Some("base64") => base64(&part),
+                _ => String::from_utf8_lossy(&part).into_owned(),
             })
         }
         "write" | "writeBytes" => {
@@ -459,6 +453,24 @@ fn file_call(
         }
         other => Err(format!("file.{other} is not available")),
     }
+}
+
+/// `length` bytes from `offset` on, or all that follow when it is 0. Songs are
+/// read bit by bit this way, so only that part is read from the disk.
+fn read_part(path: &Path, offset: u64, length: u64) -> Result<Vec<u8>, String> {
+    let read = || {
+        let mut file = fs::File::open(path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let most = if length == 0 { u64::MAX } else { length };
+        let mut part = Vec::new();
+        file.take(most.min(MAX_READ + 1)).read_to_end(&mut part)?;
+        Ok(part)
+    };
+    let part = read().map_err(|e: std::io::Error| e.to_string())?;
+    if part.len() as u64 > MAX_READ {
+        return Err("that is too much to read at once".into());
+    }
+    Ok(part)
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -1226,6 +1238,29 @@ mod tests {
         assert!(page.needs_verification);
         let plain = runnable("registerExtension({})").manifest;
         assert!(Runner::verify(&plain).is_err());
+    }
+
+    #[test]
+    fn reads_the_part_that_was_asked_for() {
+        let folder = crate::testing::TempDir::new("mornye-read");
+        let path = folder.0.join("a");
+        fs::write(&path, b"0123456789").unwrap();
+        for (offset, length, expected) in [
+            (0, 0, "0123456789"),
+            (2, 3, "234"),
+            (8, 0, "89"),
+            (8, 50, "89"),
+            (50, 5, ""),
+        ] {
+            let part = read_part(&path, offset, length).unwrap();
+            assert_eq!(part, expected.as_bytes(), "{offset} {length}");
+        }
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_READ + 1)
+            .unwrap();
+        assert!(read_part(&path, 0, 0).is_err());
+        assert_eq!(read_part(&path, MAX_READ - 1, 0).unwrap().len(), 2);
     }
 
     #[test]
