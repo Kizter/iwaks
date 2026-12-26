@@ -7,7 +7,8 @@ import {
   type DragEventHandler,
   type ReactNode,
 } from "react";
-import { PencilSimple, Plus, X } from "@phosphor-icons/react";
+import { DotsThree, Plus, X } from "@phosphor-icons/react";
+import type { MenuHandler } from "./Card";
 import { Cover } from "./Cover";
 import { formatBadge, formatDuration } from "./format";
 import { useScrollMemory } from "./scrollMemory";
@@ -21,10 +22,6 @@ function PlusIcon() {
 
 function CloseIcon() {
   return <X size={11} aria-hidden="true" />;
-}
-
-function EditIcon() {
-  return <PencilSimple size={12} aria-hidden="true" />;
 }
 
 /** Per-index HTML5 drag handlers, present only when the list is reorderable. */
@@ -45,7 +42,7 @@ function TrackRow({
   onPlay,
   onAdd,
   onRemove,
-  onEdit,
+  onMenu,
   reorder,
   drag,
 }: {
@@ -55,7 +52,7 @@ function TrackRow({
   onPlay: () => void;
   onAdd?: (t: Track) => void;
   onRemove?: (t: Track) => void;
-  onEdit?: (t: Track) => void;
+  onMenu?: MenuHandler;
   /** Row index and list length, set only when the list can be reordered. */
   reorder?: { index: number; total: number; move: (from: number, to: number) => void };
   drag?: RowDrag;
@@ -82,7 +79,10 @@ function TrackRow({
         }
         onPlay();
       }}
+      onContextMenu={(e) => onMenu?.(track, e)}
       onKeyDown={(e) => {
+        // A button in the row has the focus.
+        if (e.target !== e.currentTarget) return;
         if (reorder && e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
           e.preventDefault();
           reorder.move(reorder.index, reorder.index + (e.key === "ArrowUp" ? -1 : 1));
@@ -121,9 +121,10 @@ function TrackRow({
         <span className="track-title">{track.title}</span>
         <span className="track-sub">
           {artist}
-          {album ? ` · ${album}` : ""}
+          {album && <span className="sub-album"> · {album}</span>}
         </span>
       </span>
+      <span className="track-album">{album}</span>
       <span className="track-meta">
         {onAdd && (
           <button
@@ -153,22 +154,20 @@ function TrackRow({
             <CloseIcon />
           </button>
         )}
-        {onEdit && (
-          <button
-            type="button"
-            className="row-btn"
-            title="Edit tags"
-            aria-label={`Edit tags for ${track.title}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onEdit(track);
-            }}
-          >
-            <EditIcon />
-          </button>
-        )}
         <span className="track-badge">{formatBadge(track.format)}</span>
         <span className="track-dur">{formatDuration(track.durationMs)}</span>
+        {onMenu && (
+          <button
+            type="button"
+            className="row-btn row-more"
+            title="More"
+            aria-label={`More for ${track.title}`}
+            aria-haspopup="menu"
+            onClick={(e) => onMenu(track, e)}
+          >
+            <DotsThree size={18} weight="bold" aria-hidden="true" />
+          </button>
+        )}
       </span>
     </li>
   );
@@ -187,7 +186,7 @@ export function TrackList({
   onPlay,
   onAdd,
   onRemove,
-  onEdit,
+  onMenu,
   onReorder,
 }: {
   tracks: Track[];
@@ -197,7 +196,7 @@ export function TrackList({
   onPlay: (index: number) => void;
   onAdd?: (t: Track) => void;
   onRemove?: (t: Track) => void;
-  onEdit?: (t: Track) => void;
+  onMenu?: MenuHandler;
   onReorder?: (from: number, to: number) => void;
 }) {
   const { ref: scrollRef, remember } = useScrollMemory(scrollKey);
@@ -265,7 +264,7 @@ export function TrackList({
         onPlay={() => onPlay(i)}
         onAdd={onAdd}
         onRemove={onRemove}
-        onEdit={onEdit}
+        onMenu={onMenu}
         reorder={onReorder ? { index: i, total: tracks.length, move: moveRow } : undefined}
         drag={
           onReorder

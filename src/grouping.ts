@@ -39,17 +39,15 @@ export function folderSegments(path: string): Array<{ part: string; dir: string 
   return segs;
 }
 
-/** Case-insensitive sort of folder paths by display name. */
-export function folderNameCompare(a: string, b: string): number {
-  return nameOfDir(a).localeCompare(nameOfDir(b), undefined, { sensitivity: "base" });
-}
-
-/** Group key a track belongs to — must match `groupBy` exactly. */
+/** Name of the group a track belongs to; compare it with `sameGroup`. */
 export function groupKeyOf(track: Track, kind: GroupKind): string {
   if (kind === "album") return track.album ?? "(Unknown album)";
   if (kind === "artist") return track.artist ?? "Unknown artist";
   return dirOf(track.path);
 }
+
+/** Files spell the same artist or album in different ways, such as "ADO". */
+export const sameGroup = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** Case-insensitive title/artist/album filter (playlist detail search). */
 export function matches(track: Track, query: string): boolean {
@@ -65,77 +63,58 @@ export function matches(track: Track, query: string): boolean {
 export interface Group {
   key: string;
   label: string;
+  /** Second line of its card. */
   sub: string;
+  /** The latest one among its tracks. */
+  year: number | null;
+  count: number;
   tracks: Track[];
 }
 
-/** Group tracks by album / artist / containing folder (case-insensitive alpha). */
+const countOf = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
+
+/** Group tracks by album, artist or folder, in the order they first appear. */
 export function groupBy(tracks: Track[], kind: GroupKind): Group[] {
   const index = new Map<string, Track[]>();
   for (const t of tracks) {
-    const key = groupKeyOf(t, kind);
+    const key = groupKeyOf(t, kind).toLowerCase();
     const list = index.get(key);
     if (list) list.push(t);
     else index.set(key, [t]);
   }
-  const groups: Group[] = [];
-  for (const [key, list] of index) {
-    const count = `${list.length} ${list.length === 1 ? "track" : "tracks"}`;
-    groups.push({
+  const inside = new Map<string, number>();
+  if (kind === "folder") {
+    for (const dir of index.keys()) {
+      const parent = parentOf(dir);
+      if (parent !== null) inside.set(parent, (inside.get(parent) ?? 0) + 1);
+    }
+  }
+  return [...index].map(([lower, list]) => {
+    const key = groupKeyOf(list[0], kind);
+    const songs = countOf(list.length, "song");
+    const folders = inside.get(lower) ?? 0;
+    return {
       key,
       label: kind === "folder" ? nameOfDir(key) : key,
-      sub: kind === "album" ? (list[0].albumArtist ?? list[0].artist ?? "Unknown artist") : count,
+      sub:
+        kind === "album"
+          ? (list[0].albumArtist ?? list[0].artist ?? "Unknown artist")
+          : folders > 0
+            ? `${songs} · ${countOf(folders, "subfolder")}`
+            : songs,
+      year: list.reduce<number | null>((y, t) => (t.year ? Math.max(y ?? 0, t.year) : y), null),
+      count: list.length,
       tracks: list,
-    });
-  }
-  return groups.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+    };
+  });
 }
 
-// ---- folder browse tree (M4 slice 3) — hierarchy derived client-side ----
-
-/** Stats of one directory node in the folder browse tree. */
-export interface FolderStat {
-  /** Tracks directly inside this folder (not its subfolders). */
-  direct: number;
-  /** Direct subfolders that also contain tracks. */
-  subfolder: number;
-  /** First track for card art and ordering. */
-  cover: Track;
+/** Folders whose parent has no songs of its own: where browsing starts. */
+export function rootFolders(folders: Group[]): Group[] {
+  const known = new Set(folders.map((f) => f.key.toLowerCase()));
+  return folders.filter(({ key }) => !known.has((parentOf(key) ?? "").toLowerCase()));
 }
 
-export interface FolderTree {
-  /** All library directories, keyed by path → stats. */
-  stats: Map<string, FolderStat>;
-  /** Top-level roots: directories whose parent has no tracks of its own. */
-  roots: string[];
-}
-
-/**
- * Build the folder hierarchy from the library: every distinct directory is a
- * node; a directory is a *root* when its parent holds no tracks itself, and a
- * node's children are the directories whose parent is exactly that node.
- */
-export function buildFolderTree(tracks: Track[]): FolderTree {
-  const direct = new Map<string, { n: number; cover: Track }>();
-  for (const t of tracks) {
-    const dir = dirOf(t.path);
-    const cur = direct.get(dir);
-    direct.set(dir, { n: (cur?.n ?? 0) + 1, cover: cur?.cover ?? t });
-  }
-  const sub = new Map<string, number>();
-  for (const dir of direct.keys()) {
-    const p = parentOf(dir);
-    if (p !== null && direct.has(p)) sub.set(p, (sub.get(p) ?? 0) + 1);
-  }
-  const stats = new Map<string, FolderStat>();
-  for (const [dir, { n, cover }] of direct) {
-    stats.set(dir, { direct: n, subfolder: sub.get(dir) ?? 0, cover });
-  }
-  const roots = [...direct.keys()]
-    .filter((d) => {
-      const p = parentOf(d);
-      return p === null || !direct.has(p);
-    })
-    .sort(folderNameCompare);
-  return { stats, roots };
+export function subfolders(folders: Group[], dir: string): Group[] {
+  return folders.filter(({ key }) => sameGroup(parentOf(key) ?? "", dir));
 }

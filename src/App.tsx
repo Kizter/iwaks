@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import {
   addFiles,
   addToPlaylist,
@@ -31,52 +39,80 @@ import {
 } from "./api";
 import "./App.css";
 import { friendlyError, scanSummary } from "./format";
+import {
+  arrangementOf,
+  isArrangements,
+  sortGroups,
+  sortInside,
+  sortTracks,
+  SORTS,
+  trackSortOf,
+  type Arrangement,
+  type Arrangements,
+  type SortId,
+} from "./arrange";
+import { Card, Cards, Mosaic } from "./Card";
 import { Cover } from "./Cover";
+import { DeleteDialog } from "./DeleteDialog";
+import { DetailHead } from "./DetailHead";
 import { NoResultsState, OnboardingState } from "./EmptyStates";
 import { FolderCrumb, FolderDetail } from "./FolderViews";
 import { Home } from "./Home";
 import { InlineName } from "./InlineName";
+import { NewPlaylistDialog } from "./NewPlaylistDialog";
 import { NowPlaying } from "./NowPlaying";
+import { PlaylistArt } from "./PlaylistArt";
 import { RepoPage } from "./RepoPage";
 import { ScrollArea } from "./scrollMemory";
 import { SearchPage } from "./SearchPage";
 import Settings from "./Settings";
 import { Shell } from "./Shell";
+import { SongMenu, type MenuItem } from "./SongMenu";
 import { TagEditor } from "./TagEditor";
 import { Skeleton, TrackList } from "./TrackList";
 import {
-  buildFolderTree,
-  folderNameCompare,
   groupBy,
   groupKeyOf,
   matches,
   nameOfDir,
-  parentOf,
+  rootFolders,
+  sameGroup,
+  subfolders,
+  type Group,
   type GroupKind,
 } from "./grouping";
 import { isActive, useDownloads } from "./useDownloads";
 import { useSearch } from "./useSearch";
-import { LIBRARY_TABS, menuOf, tabOf, viewKey, type MenuId, type View } from "./views";
+import { useStored } from "./useStored";
 import {
-  ArrowsDownUp,
+  LIBRARY_TABS,
+  menuOf,
+  tabOf,
+  viewKey,
+  type LibraryTab,
+  type MenuId,
+  type View,
+} from "./views";
+import {
   CaretLeft,
   FunnelSimple,
   ListBullets,
   MagnifyingGlass,
+  MicrophoneStage,
+  PencilSimple,
+  Plus,
+  SortAscending,
+  SortDescending,
+  SquaresFour,
+  Trash,
+  VinylRecord,
+  X,
 } from "@phosphor-icons/react";
 import type { Playlist, PlayerState, ScanProgress, Track, TrackFilter, TrackSort } from "./types";
 import iwaksMark from "./assets/iwaks-mark.png";
 
 /** Seconds moved by the ← / → seek shortcuts. */
 const SEEK_STEP = 10;
-
-/** Sort choices offered by the filter bar (issue #21). */
-const SORT_OPTIONS: Array<{ value: TrackSort; label: string }> = [
-  { value: "artistAlbum", label: "Artist → Album" },
-  { value: "title", label: "Title" },
-  { value: "added", label: "Newest first" },
-  { value: "longest", label: "Longest first" },
-];
 
 /** Debounced search-as-you-type hook, narrowed by the filter bar. A blank
  *  query returns the whole (filtered, sorted) library. */
@@ -91,9 +127,13 @@ function useTracks(
     error: string | null;
     loading: boolean;
   }>({ tracks: null, error: null, loading: true });
+  // Only typing is waited for; another order is wanted at once.
+  const typed = useRef(query);
   useEffect(() => {
     let alive = true;
     setState((s) => ({ ...s, error: null, loading: true }));
+    const pause = typed.current === query ? 0 : 180;
+    typed.current = query;
     const timer = setTimeout(() => {
       const run = query.trim() === "" ? getTracks(filter, sort) : searchTracks(query, filter, sort);
       run
@@ -105,7 +145,7 @@ function useTracks(
         .catch((e) => {
           if (alive) setState((s) => ({ ...s, error: friendlyError(e), loading: false }));
         });
-    }, 180);
+    }, pause);
     return () => {
       alive = false;
       clearTimeout(timer);
@@ -146,7 +186,19 @@ function App() {
   // memoised so the query hook only refetches when a value really changes.
   const [genre, setGenre] = useState<string | null>(null);
   const [decade, setDecade] = useState<number | null>(null);
-  const [sort, setSort] = useState<TrackSort>("artistAlbum");
+  const [arranged, setArranged] = useStored<Arrangements>("iwaks.library", {}, isArrangements);
+  const tab = tabOf(view);
+  // The other menus keep the order, so that coming back changes nothing.
+  const lastTab = useRef<LibraryTab>("songs");
+  if (tab) lastTab.current = tab;
+  const place = view.kind === "playlist" ? "playlist" : lastTab.current;
+  const { sort, reversed, layout } = arrangementOf(arranged, place);
+  const arrange = (change: Partial<Arrangement>) =>
+    setArranged({ ...arranged, [place]: { sort, reversed, layout, ...change } });
+  const trackSort = trackSortOf(
+    lastTab.current,
+    arrangementOf(arranged, lastTab.current).sort,
+  );
   const filter = useMemo<TrackFilter>(() => ({ genre, decade }), [genre, decade]);
   const [genres, setGenres] = useState<string[]>([]);
   const [decades, setDecades] = useState<number[]>([]);
@@ -154,7 +206,7 @@ function App() {
     tracks,
     error: loadError,
     loading,
-  } = useTracks(query, filter, sort, refreshKey);
+  } = useTracks(query, filter, trackSort, refreshKey);
 
   // ---- playlists (M4 slice 1) ----
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
@@ -163,6 +215,9 @@ function App() {
   const [addTarget, setAddTarget] = useState<Track | null>(null);
   // Track whose tags are being edited (the pencil button on a row).
   const [editTarget, setEditTarget] = useState<Track | null>(null);
+  const [songMenu, setSongMenu] = useState<{ track: Track; x: number; y: number } | null>(null);
+  // Song whose file is about to go to the Recycle Bin.
+  const [deleteSong, setDeleteSong] = useState<Track | null>(null);
   const [plDraft, setPlDraft] = useState("");
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -192,6 +247,12 @@ function App() {
     const t = setTimeout(() => setNotice(null), 4000);
     return () => clearTimeout(t);
   }, [notice]);
+
+  useEffect(() => {
+    if (!scanNote) return;
+    const t = setTimeout(() => setScanNote(null), 10_000);
+    return () => clearTimeout(t);
+  }, [scanNote]);
 
   useEffect(() => {
     let disposed = false;
@@ -606,7 +667,10 @@ function App() {
 
   const retryLoad = useCallback(() => setRefreshKey((k) => k + 1), []);
 
-  const showing = tracks ?? [];
+  const showing = useMemo(() => {
+    const all = tracks ?? [];
+    return view.kind === "songs" && reversed ? [...all].reverse() : all;
+  }, [tracks, view.kind, reversed]);
   const progressPct =
     scanProg && scanProg.totalFiles > 0
       ? Math.min(100, Math.round((scanProg.scanned / scanProg.totalFiles) * 100))
@@ -620,95 +684,135 @@ function App() {
   const groupKind: GroupKind | null =
     view.kind === "album" || view.kind === "artist" || view.kind === "folder" ? view.kind : null;
   const groupKey: string | null = groupKind ? (view as { key: string }).key : null;
-  const groups = useMemo(
-    () =>
-      gridKind
-        ? groupBy(showing, gridKind === "albums" ? "album" : gridKind === "artists" ? "artist" : "folder")
-        : [],
-    [gridKind, showing],
-  );
+  const groups = useMemo(() => {
+    if (!gridKind) return [];
+    const kind: GroupKind =
+      gridKind === "albums" ? "album" : gridKind === "artists" ? "artist" : "folder";
+    const all = groupBy(showing, kind);
+    return sortGroups(kind === "folder" ? rootFolders(all) : all, sort, reversed);
+  }, [gridKind, showing, sort, reversed]);
   const groupTracks = useMemo(
     () =>
-      groupKind && groupKey ? showing.filter((t) => groupKeyOf(t, groupKind) === groupKey) : null,
+      groupKind && groupKey
+        ? sortInside(
+            showing.filter((t) => sameGroup(groupKeyOf(t, groupKind), groupKey)),
+            groupKind,
+          )
+        : null,
     [groupKind, groupKey, showing],
-  );
-  // Folder browse tree (M4 slice 3). Derived from `showing` (search-filtered)
-  // for consistency with the other browse grids.
-  const folderTree = useMemo(
-    () => (gridKind === "folders" || groupKind === "folder" ? buildFolderTree(showing) : null),
-    [gridKind, groupKind, showing],
   );
   const folderChildren = useMemo(
     () =>
-      folderTree && groupKind === "folder" && groupKey
-        ? [...folderTree.stats.keys()]
-            .filter((d) => d !== groupKey && parentOf(d) === groupKey)
-            .sort(folderNameCompare)
-        : null,
-    [folderTree, groupKind, groupKey],
+      groupKind === "folder" && groupKey
+        ? sortGroups(subfolders(groupBy(showing, "folder"), groupKey), "name", false)
+        : [],
+    [groupKind, groupKey, showing],
   );
+  const shownPlaylists = useMemo(() => {
+    const name = query.trim().toLowerCase();
+    const found = (playlists ?? [])
+      .filter((p) => p.name.toLowerCase().includes(name))
+      .sort((a, b) => b.id - a.id)
+      .map((p) => ({ ...p, label: p.name, sub: "", year: null, count: p.trackCount }));
+    return sortGroups(found, sort, reversed);
+  }, [playlists, query, sort, reversed]);
+
+  const openSongMenu = useCallback((track: Track, e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const button = e.type === "contextmenu" ? null : e.currentTarget.getBoundingClientRect();
+    setSongMenu({
+      track,
+      x: button ? button.right : e.clientX,
+      y: button ? button.bottom : e.clientY,
+    });
+  }, []);
+  const closeSongMenu = useCallback(() => setSongMenu(null), []);
 
   // Up to thousands of cards, and the player state changes ten times a second:
   // built only when what they show changes.
+  const playingNow =
+    playerState && !playerState.paused && !playerState.stopped
+      ? (playerState.current?.path ?? null)
+      : null;
+  const loadedPath = playerState && !playerState.stopped ? playerState.current?.path : null;
+  const songCards = useCallback(
+    (list: Track[], key: string) => (
+      <Cards count={list.length} layout="grid" memoryKey={key}>
+        {(i) => {
+          const t = list[i];
+          const play = () =>
+            void (t.path === loadedPath ? playerTogglePlay() : playTracks(list, i));
+          return (
+            <Card
+              key={t.id}
+              title={t.title}
+              sub={t.artist ?? "Unknown artist"}
+              art={<Cover track={t} />}
+              playing={t.path === playingNow}
+              onOpen={play}
+              onPlay={play}
+              onMenu={(e) => openSongMenu(t, e)}
+            />
+          );
+        }}
+      </Cards>
+    ),
+    [loadedPath, playingNow, openSongMenu],
+  );
   const grid = useMemo(() => {
-    if (gridKind === "folders" && folderTree) {
+    if (view.kind === "playlists") {
       return (
-        <div className="group-grid">
-          {folderTree.roots.map((dir) => {
-            const s = folderTree.stats.get(dir)!;
+        <Cards count={shownPlaylists.length} layout={layout} memoryKey="playlists">
+          {(i) => {
+            const p = shownPlaylists[i];
             return (
-              <button
-                key={dir}
-                type="button"
-                className="group-card"
-                title={dir}
-                onClick={() => setView({ kind: "folder", key: dir })}
-              >
-                <Cover track={s.cover} />
-                <span className="group-name">{nameOfDir(dir)}</span>
-                <span className="group-sub">
-                  {s.direct} {s.direct === 1 ? "song" : "songs"}
-                  {s.subfolder > 0
-                    ? ` · ${s.subfolder} ${s.subfolder === 1 ? "subfolder" : "subfolders"}`
-                    : ""}
-                </span>
-              </button>
+              <Card
+                key={p.id}
+                title={p.name}
+                sub={`${p.trackCount.toLocaleString()} ${p.trackCount === 1 ? "song" : "songs"}`}
+                art={<PlaylistArt playlist={p} />}
+                layout={layout}
+                onOpen={() => setView({ kind: "playlist", id: p.id })}
+                onPlay={
+                  p.trackCount > 0
+                    ? () =>
+                        void getPlaylistTracks(p.id).then((list) => {
+                          if (list?.length) void playTracks(list, 0);
+                        })
+                    : undefined
+                }
+              />
             );
-          })}
-        </div>
+          }}
+        </Cards>
       );
     }
+    if (view.kind === "songs" && layout === "grid") return songCards(showing, "songs");
     if (!gridKind) return null;
+    const kind: GroupKind =
+      gridKind === "albums" ? "album" : gridKind === "artists" ? "artist" : "folder";
     return (
-      <div className="group-grid">
-        {groups.map((g) => (
-          <button
-            key={`${gridKind}-${g.key}`}
-            type="button"
-            className="group-card"
-            title={g.key}
-            onClick={() =>
-              setView(
-                gridKind === "albums"
-                  ? { kind: "album", key: g.key }
-                  : gridKind === "artists"
-                    ? { kind: "artist", key: g.key }
-                    : { kind: "folder", key: g.key },
-              )
-            }
-          >
-            <Cover track={g.tracks[0]} />
-            <span className="group-name">{g.label}</span>
-            <span className="group-sub">
-              {g.sub}
-              {" · "}
-              {g.tracks.length.toLocaleString()} {g.tracks.length === 1 ? "song" : "songs"}
-            </span>
-          </button>
-        ))}
-      </div>
+      <Cards key={gridKind} count={groups.length} layout={layout} memoryKey={gridKind}>
+        {(i) => {
+          const g: Group = groups[i];
+          return (
+            <Card
+              key={g.key}
+              title={g.label}
+              sub={kind === "album" && g.year ? `${g.year} · ${g.sub}` : g.sub}
+              hint={g.key}
+              round={kind === "artist"}
+              art={<Cover track={g.tracks[0]} />}
+              layout={layout}
+              onOpen={() => setView({ kind, key: g.key })}
+              onPlay={() => void playTracks(sortInside(g.tracks, kind), 0)}
+            />
+          );
+        }}
+      </Cards>
     );
-  }, [gridKind, folderTree, groups]);
+  }, [view.kind, gridKind, groups, layout, shownPlaylists, showing, songCards]);
 
   const isGrid = gridKind !== null;
   const isPlaylists = view.kind === "playlists";
@@ -717,15 +821,27 @@ function App() {
     ? (playlists ?? []).find((p) => p.id === (view as { id: number }).id) ?? null
     : null;
   const plName = currentPlaylist?.name ?? plDetail?.name ?? "Playlist";
-  const filteredPlTracks =
-    isPlaylistDetail && plDetail ? plDetail.tracks.filter((t) => matches(t, query)) : null;
+  const filteredPlTracks = useMemo(
+    () =>
+      isPlaylistDetail && plDetail
+        ? sortTracks(
+            plDetail.tracks.filter((t) => matches(t, query)),
+            sort,
+            reversed,
+          )
+        : null,
+    [isPlaylistDetail, plDetail, query, sort, reversed],
+  );
+  const mix = view.kind === "mix" ? view : null;
   // Playlists do not come from the track list, so its state does not matter.
-  const needsTracks = !isPlaylists && !isPlaylistDetail;
+  const needsTracks = !isPlaylists && !isPlaylistDetail && !mix;
   const ready = !needsTracks || tracks !== null;
   const hasQuery = query.trim() !== "";
   // Onboarding ("Your music lives here") is only for a genuinely empty
   // library — never for a search that returned nothing.
-  const isEmpty = ready
+  const isEmpty = mix
+    ? false
+    : ready
     ? isPlaylists
       ? playlists !== null && playlists.length === 0
       : isPlaylistDetail
@@ -743,15 +859,13 @@ function App() {
   // state and an empty playlist.
   const noResults =
     ready &&
-    (hasQuery || hasFilter) &&
+    !mix &&
     (isPlaylistDetail
-      ? (filteredPlTracks?.length ?? 0) === 0
-      : !isPlaylists && (isGrid ? groups.length === 0 : showing.length === 0));
-  const activeTracks = filteredPlTracks ?? groupTracks ?? showing;
-  // The playlists grid ignores the query, so the box is hidden there instead of
-  // typing into nothing (issue #16).
-  const searchApplies = !isPlaylists;
-
+      ? hasQuery && plDetail !== null && filteredPlTracks?.length === 0
+      : isPlaylists
+        ? hasQuery && playlists !== null && shownPlaylists.length === 0
+        : (hasQuery || hasFilter) && (isGrid ? groups.length === 0 : showing.length === 0));
+  const activeTracks = mix?.tracks ?? filteredPlTracks ?? groupTracks ?? showing;
   const onPlay = useCallback(
     (index: number) => {
       if (index < 0 || index >= activeTracks.length) return;
@@ -762,7 +876,6 @@ function App() {
 
   // ---- menus (issue #36) ----
   const menu = menuOf(view);
-  const tab = tabOf(view);
   // Where the Library menu goes back to after visiting another one.
   const lastLibrary = useRef<View>({ kind: "songs" });
   useEffect(() => {
@@ -792,6 +905,49 @@ function App() {
     },
     [clearFilters],
   );
+  const onSongDeleted = useCallback(
+    (track: Track) => {
+      setDeleteSong(null);
+      setNotice(`“${track.title}” is in the Recycle Bin`);
+      setRefreshKey((k) => k + 1);
+      setView((v) =>
+        v.kind === "mix" ? { ...v, tracks: v.tracks.filter((t) => t.id !== track.id) } : v,
+      );
+      if (view.kind !== "mix") void refreshPlaylists();
+    },
+    [view.kind, refreshPlaylists],
+  );
+  const menuItems = (track: Track): MenuItem[] => {
+    const items: MenuItem[] = [
+      { label: "Add to playlist", icon: Plus, run: () => setAddTarget(track) },
+    ];
+    if (view.kind === "playlist") {
+      items.push({
+        label: "Remove from this playlist",
+        icon: X,
+        run: () => void onRemoveFromDetail(track),
+      });
+    }
+    if (track.album && view.kind !== "album") {
+      items.push({
+        label: "Go to album",
+        icon: VinylRecord,
+        run: () => openFromHome({ kind: "album", key: groupKeyOf(track, "album") }),
+      });
+    }
+    if (track.artist && view.kind !== "artist") {
+      items.push({
+        label: "Go to artist",
+        icon: MicrophoneStage,
+        run: () => openFromHome({ kind: "artist", key: groupKeyOf(track, "artist") }),
+      });
+    }
+    items.push(
+      { label: "Edit tags", icon: PencilSimple, run: () => setEditTarget(track) },
+      { label: "Delete song", icon: Trash, danger: true, run: () => setDeleteSong(track) },
+    );
+    return items;
+  };
   const search = useSearch();
   const downloads = useDownloads(useCallback(() => setRefreshKey((k) => k + 1), []));
   const downloading = downloads.items.filter(isActive).length;
@@ -802,458 +958,28 @@ function App() {
   const listKey = `${scrollKey} list`;
   const detailTitle =
     groupKind === "folder" && groupKey ? nameOfDir(groupKey) : (groupKey ?? "");
-  // Now Playing is a full content surface of its own (issue #10): big art and
-  // lyrics, no search box. The sidebar and player bar stay put around it.
-  if (nowPlaying) {
-    return (
-      <Shell
-        playerState={playerState}
-        menu={menu}
-        downloading={downloading}
-        onNavigate={navigate}
-        nowPlaying={nowPlaying}
-        onToggleNowPlaying={toggleNowPlaying}
-        onQueueSaved={refreshPlaylists}
-      >
-        <NowPlaying state={playerState} onClose={() => setNowPlaying(false)} />
-      </Shell>
-    );
-  }
-  // Scan progress and banners, for the pages a scan can be started from.
-  const messages = (
+  // Questions about a song or playlist, asked from any page.
+  const dialogs = (
     <>
-      {scanning && scanProg && (
-        <div className="progress" role="status" aria-label="Scanning your music folder">
-          <div className="progress-bar">
-            <div className="progress-fill" style={{ transform: `scaleX(${progressPct / 100})` }} />
-          </div>
-          <span className="progress-label">
-            Scanning… {scanProg.scanned.toLocaleString()}
-            {scanProg.totalFiles > 0
-              ? ` of ${scanProg.totalFiles.toLocaleString()} files`
-              : " files"}
-          </span>
-        </div>
+      {creating && (
+        <NewPlaylistDialog onCreate={(n) => void createNew(n)} onClose={() => setCreating(false)} />
       )}
-
-      {scanNote && (
-        <p className="scan-note">
-          Scan finished — {scanNote}
-          {query.trim() !== "" && " · showing results for “" + query.trim() + "”"}
-        </p>
+      {songMenu && (
+        <SongMenu
+          title={songMenu.track.title}
+          x={songMenu.x}
+          y={songMenu.y}
+          items={menuItems(songMenu.track)}
+          onClose={closeSongMenu}
+        />
       )}
-      {playerError && (
-        <div className="banner error" role="alert">
-          <span>{playerError}</span>
-          <button className="btn-ghost" onClick={() => setPlayerError(null)}>
-            Dismiss
-          </button>
-        </div>
+      {deleteSong && (
+        <DeleteDialog
+          track={deleteSong}
+          onDeleted={() => onSongDeleted(deleteSong)}
+          onClose={() => setDeleteSong(null)}
+        />
       )}
-      {banner && (
-        <div className="banner error" role="alert">
-          <span>{banner}</span>
-          <button className="btn-ghost" onClick={() => setBanner(null)}>
-            Dismiss
-          </button>
-        </div>
-      )}
-      {notice && (
-        <div className="banner notice" role="status">
-          <span>{notice}</span>
-        </div>
-      )}
-    </>
-  );
-  // The other menus are surfaces of their own: no library toolbar, no list.
-  if (
-    view.kind === "home" ||
-    view.kind === "repo" ||
-    view.kind === "search" ||
-    view.kind === "settings"
-  ) {
-    return (
-      <Shell
-        playerState={playerState}
-        menu={menu}
-        downloading={downloading}
-        onNavigate={navigate}
-        nowPlaying={nowPlaying}
-        onToggleNowPlaying={toggleNowPlaying}
-        onQueueSaved={refreshPlaylists}
-      >
-        {view.kind === "home" ? (
-          <Home
-            playerState={playerState}
-            playlists={playlists ?? []}
-            refreshKey={refreshKey}
-            scanning={scanning}
-            messages={messages}
-            onScan={() => void onScan()}
-            onOpen={openFromHome}
-          />
-        ) : view.kind === "settings" ? (
-          <Settings
-            scanning={scanning || adding}
-            messages={messages}
-            onScan={() => void onScan()}
-          />
-        ) : view.kind === "repo" ? (
-          <RepoPage />
-        ) : (
-          <SearchPage
-            search={search}
-            downloads={downloads}
-            refreshKey={refreshKey}
-            onOpenRepo={() => setView({ kind: "repo" })}
-            onOpenLibrary={(q) => {
-              clearFilters();
-              setQuery(q);
-              setView({ kind: "songs" });
-            }}
-          />
-        )}
-      </Shell>
-    );
-  }
-  const pageTitle = isPlaylistDetail ? plName : groupKind ? detailTitle : "Library";
-  const count = isGrid
-    ? groups.length
-    : isPlaylists
-      ? playlists?.length ?? 0
-      : isPlaylistDetail
-        ? filteredPlTracks?.length ?? 0
-        : groupKind && groupTracks
-          ? groupTracks.length
-          : showing.length;
-
-  return (
-    <Shell
-      playerState={playerState}
-      menu={menu}
-      downloading={downloading}
-      onNavigate={navigate}
-      nowPlaying={nowPlaying}
-      onToggleNowPlaying={toggleNowPlaying}
-      onQueueSaved={refreshPlaylists}
-    >
-      <div className="toolbar">
-        <div className="toolbar-title">
-          {(groupKind || isPlaylistDetail) && (
-            <button
-              type="button"
-              className="back-btn"
-              aria-label={
-                isPlaylistDetail
-                  ? "Back to Playlists"
-                  : `Back to ${groupKind === "album" ? "Albums" : groupKind === "artist" ? "Artists" : "Folders"}`
-              }
-              title="Back"
-              onClick={() =>
-                isPlaylistDetail
-                  ? setView({ kind: "playlists" })
-                  : setView({ kind: groupKind === "album" ? "albums" : groupKind === "artist" ? "artists" : "folders" })
-              }
-            >
-              <BackIcon />
-            </button>
-          )}
-          {groupKind === "folder" && groupKey ? (
-            <>
-              <h1 className="visually-hidden">{pageTitle}</h1>
-              <FolderCrumb
-                path={groupKey}
-                onNavigate={(dir) => setView({ kind: "folder", key: dir })}
-              />
-            </>
-          ) : (
-            <h1>{pageTitle}</h1>
-          )}
-          {(tracks !== null || isPlaylists || isPlaylistDetail) && !isEmpty && (
-            <span className="count">{count.toLocaleString()}</span>
-          )}
-        </div>
-        <div className="toolbar-actions">
-          {searchApplies && (
-            <label className="search">
-              <span className="visually-hidden">Search your library</span>
-              <MagnifyingGlass className="search-ico" size={16} aria-hidden="true" />
-              <input
-                type="search"
-                placeholder="Search songs, artists, albums…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </label>
-          )}
-          <button
-            className="btn-ghost"
-            onClick={() => void onAddFiles()}
-            disabled={scanning || adding}
-          >
-            {adding ? "Adding…" : "Add files"}
-          </button>
-          <button className="btn-primary" onClick={onScan} disabled={scanning || adding}>
-            {scanning ? "Scanning…" : "Add folder"}
-          </button>
-          {isPlaylists && (
-            <>
-              {creating ? (
-                <InlineName
-                  initial=""
-                  placeholder="Playlist name…"
-                  onSave={(n) => void createNew(n)}
-                  onCancel={() => setCreating(false)}
-                />
-              ) : (
-                <button
-                  className="btn-ghost"
-                  onClick={() => setCreating(true)}
-                  disabled={scanning || adding}
-                >
-                  New playlist
-                </button>
-              )}
-              <button
-                className="btn-ghost"
-                onClick={() => void onImportM3u()}
-                disabled={scanning || adding}
-              >
-                Import .m3u
-              </button>
-            </>
-          )}
-          {isPlaylistDetail && currentPlaylist && (
-            <>
-              {renaming ? (
-                <InlineName
-                  initial={currentPlaylist.name}
-                  onSave={(n) => void onRename(n)}
-                  onCancel={() => setRenaming(false)}
-                />
-              ) : (
-                <button
-                  className="btn-ghost"
-                  onClick={() => setRenaming(true)}
-                  disabled={scanning || adding}
-                >
-                  Rename
-                </button>
-              )}
-              <button className="btn-ghost" onClick={() => void onExport()}>
-                Export
-              </button>
-              <button className="btn-danger" onClick={() => void onDelete()}>
-                Delete
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      <div className="library-bar">
-        {view.kind === tab && (
-          <nav className="tabs" aria-label="Library sections">
-            {LIBRARY_TABS.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                className={`tab${t.id === tab ? " on" : ""}`}
-                aria-current={t.id === tab ? "page" : undefined}
-                onClick={() => setView({ kind: t.id })}
-              >
-                {t.label}
-              </button>
-            ))}
-          </nav>
-        )}
-        {searchApplies && (genres.length > 0 || decades.length > 0) && (
-          <div className="filter-bar" role="group" aria-label="Filter and sort the library">
-            {genres.length > 0 && (
-              <label className="filter-ctl">
-                <FunnelSimple size={14} aria-hidden="true" />
-                <span className="visually-hidden">Filter by genre</span>
-                <select
-                  value={genre ?? ""}
-                  aria-label="Filter by genre"
-                  onChange={(e) => setGenre(e.target.value || null)}
-                >
-                  <option value="">All genres</option>
-                  {genres.map((g) => (
-                    <option key={g} value={g}>
-                      {g}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {decades.length > 0 && (
-              <label className="filter-ctl">
-                <span className="visually-hidden">Filter by decade</span>
-                <select
-                  value={decade ?? ""}
-                  aria-label="Filter by decade"
-                  onChange={(e) => setDecade(e.target.value ? Number(e.target.value) : null)}
-                >
-                  <option value="">All years</option>
-                  {decades.map((d) => (
-                    <option key={d} value={d}>
-                      {d}s
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <label className="filter-ctl">
-              <ArrowsDownUp size={14} aria-hidden="true" />
-              <span className="visually-hidden">Sort tracks by</span>
-              <select
-                value={sort}
-                aria-label="Sort tracks by"
-                onChange={(e) => setSort(e.target.value as TrackSort)}
-              >
-                {SORT_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {hasFilter && (
-              <button className="btn-ghost" onClick={clearFilters}>
-                Clear filters
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-
-      {messages}
-      {needsTracks && loadError && tracks !== null && (
-        <div className="banner error" role="alert">
-          <span>Couldn't refresh this list — {loadError}</span>
-          <button className="btn-ghost" onClick={retryLoad}>
-            Try again
-          </button>
-        </div>
-      )}
-
-      {!isGrid && !isPlaylists && !(groupKind === "folder" && (folderChildren?.length ?? 0) > 0) &&
-        (
-          <div className="track-head">
-            <span aria-hidden="true" />
-            <span>Title</span>
-            <span className="track-head-dur">Time</span>
-          </div>
-        )}
-
-      <ScrollArea key={scrollKey} memoryKey={scrollKey}>
-        {needsTracks && loading && tracks === null ? (
-          <Skeleton count={16} />
-        ) : (isPlaylists && playlists === null) || (isPlaylistDetail && plDetail === null) ? (
-          <Skeleton count={12} />
-        ) : isEmpty && isPlaylists ? (
-          <div className="empty">
-            <img className="empty-mark" src={iwaksMark} alt="" />
-            <h2>No playlists yet</h2>
-            <p>Create a playlist, or import an .m3u file from disk.</p>
-            <div className="empty-actions">
-              <button className="btn-primary" onClick={() => setCreating(true)}>
-                New playlist
-              </button>
-              <button className="btn-ghost" onClick={() => void onImportM3u()}>
-                Import .m3u
-              </button>
-            </div>
-          </div>
-        ) : isEmpty && isPlaylistDetail ? (
-          <div className="empty">
-            <h2>This playlist is empty</h2>
-            <p>Use the “+” button next to any song to add it here.</p>
-          </div>
-        ) : noResults ? (
-          <NoResultsState
-            query={query}
-            filtered={hasFilter}
-            onClearQuery={() => setQuery("")}
-            onClearFilters={clearFilters}
-          />
-        ) : isEmpty ? (
-          <OnboardingState scanning={scanning} onScan={onScan} />
-        ) : needsTracks && tracks === null ? (
-          <div className="error-state">
-            <h2>Couldn't load your library</h2>
-            <p>{loadError}</p>
-            <button className="btn-primary" onClick={retryLoad}>
-              Try again
-            </button>
-          </div>
-        ) : isPlaylists ? (
-          <div className="group-grid">
-            {(playlists ?? []).map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className="group-card playlist-card"
-                onClick={() => setView({ kind: "playlist", id: p.id })}
-              >
-                <span className="playlist-art" aria-hidden="true">
-                  <ListBullets size={30} aria-hidden="true" />
-                </span>
-                <span className="group-name">{p.name}</span>
-                <span className="group-sub">
-                  {p.trackCount.toLocaleString()} {p.trackCount === 1 ? "song" : "songs"}
-                </span>
-              </button>
-            ))}
-          </div>
-        ) : isPlaylistDetail && filteredPlTracks ? (
-          <TrackList
-            key={listKey}
-            scrollKey={listKey}
-            tracks={filteredPlTracks}
-            playingPath={playerState?.current?.path ?? null}
-            onPlay={onPlay}
-            onEdit={(t) => setEditTarget(t)}
-            onRemove={(t) => void onRemoveFromDetail(t)}
-            onReorder={(from, to) => void onReorderPlaylist(from, to)}
-          />
-        ) : grid ? (
-          grid
-        ) : groupKind === "folder" && groupKey && folderTree ? (
-          <FolderDetail
-            children={folderChildren ?? []}
-            stats={folderTree.stats}
-            scrollKey={listKey}
-            tracks={groupTracks ?? []}
-            playingPath={playerState?.current?.path ?? null}
-            noTracksNote={
-              query.trim() === ""
-                ? (folderChildren?.length ?? 0) > 0
-                  ? "No tracks directly in this folder — music lives in the subfolders below."
-                  : "No tracks in this folder."
-                : "No tracks in this folder match your search."
-            }
-            onOpen={(dir) => setView({ kind: "folder", key: dir })}
-            onPlay={onPlay}
-            onAdd={(t) => setAddTarget(t)}
-            onEdit={(t) => setEditTarget(t)}
-          />
-        ) : groupKind && groupTracks && groupTracks.length === 0 ? (
-          <p className="scan-note">No tracks in this {groupKind} match your search.</p>
-        ) : (
-          <TrackList
-            key={listKey}
-            scrollKey={listKey}
-            tracks={groupTracks ?? showing}
-            playingPath={playerState?.current?.path ?? null}
-            onPlay={onPlay}
-            onAdd={(t) => setAddTarget(t)}
-            onEdit={(t) => setEditTarget(t)}
-          />
-        )}
-      </ScrollArea>
-
       {addTarget && (
         <div className="picker-backdrop" onClick={() => setAddTarget(null)}>
           <div
@@ -1346,7 +1072,489 @@ function App() {
           }}
         />
       )}
+    </>
+  );
+  const shell = (page: ReactNode) => (
+    <Shell
+      playerState={playerState}
+      view={view}
+      menu={menu}
+      playlists={playlists ?? []}
+      downloading={downloading}
+      onNavigate={navigate}
+      onOpen={(to) => {
+        setNowPlaying(false);
+        openFromHome(to);
+      }}
+      onNewPlaylist={() => setCreating(true)}
+      nowPlaying={nowPlaying}
+      onToggleNowPlaying={toggleNowPlaying}
+      onQueueSaved={refreshPlaylists}
+    >
+      {page}
+      {dialogs}
     </Shell>
+  );
+  // Now Playing is a full content surface of its own (issue #10): big art and
+  // lyrics, no search box. The sidebar and player bar stay put around it.
+  if (nowPlaying) {
+    return shell(<NowPlaying state={playerState} onClose={() => setNowPlaying(false)} />);
+  }
+  // Scan progress and banners, for the pages a scan can be started from.
+  const messages = (
+    <>
+      {scanning && scanProg && (
+        <div className="progress" role="status" aria-label="Scanning your music folder">
+          <div className="progress-bar">
+            <div className="progress-fill" style={{ transform: `scaleX(${progressPct / 100})` }} />
+          </div>
+          <span className="progress-label">
+            Scanning… {scanProg.scanned.toLocaleString()}
+            {scanProg.totalFiles > 0
+              ? ` of ${scanProg.totalFiles.toLocaleString()} files`
+              : " files"}
+          </span>
+        </div>
+      )}
+
+      {scanNote && (
+        <p className="scan-note">
+          Scan finished — {scanNote}
+          {query.trim() !== "" && " · showing results for “" + query.trim() + "”"}
+        </p>
+      )}
+      {playerError && (
+        <div className="banner error" role="alert">
+          <span>{playerError}</span>
+          <button className="btn-ghost" onClick={() => setPlayerError(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {banner && (
+        <div className="banner error" role="alert">
+          <span>{banner}</span>
+          <button className="btn-ghost" onClick={() => setBanner(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div className="banner notice" role="status">
+          <span>{notice}</span>
+        </div>
+      )}
+    </>
+  );
+  // The other menus are surfaces of their own: no library toolbar, no list.
+  if (
+    view.kind === "home" ||
+    view.kind === "repo" ||
+    view.kind === "search" ||
+    view.kind === "settings"
+  ) {
+    return shell(
+      <>
+        {view.kind === "home" ? (
+          <Home
+            playerState={playerState}
+            playlists={playlists ?? []}
+            refreshKey={refreshKey}
+            scanning={scanning}
+            messages={messages}
+            onScan={() => void onScan()}
+            onOpen={openFromHome}
+            onMenu={openSongMenu}
+          />
+        ) : view.kind === "settings" ? (
+          <Settings
+            scanning={scanning || adding}
+            messages={messages}
+            onScan={() => void onScan()}
+          />
+        ) : view.kind === "repo" ? (
+          <RepoPage />
+        ) : (
+          <SearchPage
+            search={search}
+            downloads={downloads}
+            refreshKey={refreshKey}
+            onOpenRepo={() => setView({ kind: "repo" })}
+            onOpenLibrary={(q) => {
+              clearFilters();
+              setQuery(q);
+              setView({ kind: "songs" });
+            }}
+            onOpenGenre={(g) => {
+              setQuery("");
+              setDecade(null);
+              setGenre(g);
+              setView({ kind: "songs" });
+            }}
+            onMenu={openSongMenu}
+          />
+        )}
+      </>,
+    );
+  }
+  const count = isGrid
+    ? groups.length
+    : isPlaylists
+      ? shownPlaylists.length
+      : isPlaylistDetail
+        ? (filteredPlTracks?.length ?? 0)
+        : showing.length;
+  const onTab = view.kind === tab;
+  const up: View = mix ? { kind: "home" } : { kind: tab ?? "songs" };
+  const upName = mix ? "Home" : (LIBRARY_TABS.find((t) => t.id === tab)?.label ?? "Songs");
+  const first = groupTracks?.[0];
+  const reorderable = sort === "custom" && !reversed;
+
+  return shell(
+    <>
+      <div className="toolbar">
+        <div className="toolbar-title">
+          {!onTab && (
+            <button
+              type="button"
+              className="back-btn"
+              aria-label={`Back to ${upName}`}
+              title="Back"
+              onClick={() => setView(up)}
+            >
+              <BackIcon />
+            </button>
+          )}
+          {groupKind === "folder" && groupKey ? (
+            <FolderCrumb
+              path={groupKey}
+              onNavigate={(dir) => setView({ kind: "folder", key: dir })}
+            />
+          ) : (
+            onTab && <h1>Library</h1>
+          )}
+          {onTab && ready && !isEmpty && <span className="count">{count.toLocaleString()}</span>}
+        </div>
+        <div className="toolbar-actions">
+          {!mix && (
+            <label className="search">
+              <span className="visually-hidden">Search your library</span>
+              <MagnifyingGlass className="search-ico" size={16} aria-hidden="true" />
+              <input
+                type="search"
+                placeholder={isPlaylists ? "Search playlists…" : "Search library…"}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+          )}
+          {onTab && isPlaylists && (
+            <>
+              <button className="btn-ghost" onClick={() => void onImportM3u()}>
+                Import .m3u
+              </button>
+              <button className="btn-primary" onClick={() => setCreating(true)}>
+                New playlist
+              </button>
+            </>
+          )}
+          {onTab && !isPlaylists && (
+            <>
+              <button
+                className="btn-ghost"
+                onClick={() => void onAddFiles()}
+                disabled={scanning || adding}
+              >
+                {adding ? "Adding…" : "Add files"}
+              </button>
+              <button className="btn-primary" onClick={onScan} disabled={scanning || adding}>
+                {scanning ? "Scanning…" : "Add folder"}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {mix ? (
+        <DetailHead
+          kind="Mix for you"
+          title={`${mix.name} mix`}
+          art={<Mosaic tracks={mix.tracks} />}
+          tracks={mix.tracks}
+        />
+      ) : isPlaylistDetail ? (
+        <DetailHead
+          kind="Playlist"
+          title={plName}
+          art={
+            currentPlaylist && <PlaylistArt playlist={currentPlaylist} size={44} />
+          }
+          tracks={filteredPlTracks ?? []}
+        >
+          {currentPlaylist &&
+            (renaming ? (
+              <InlineName
+                initial={currentPlaylist.name}
+                onSave={(n) => void onRename(n)}
+                onCancel={() => setRenaming(false)}
+              />
+            ) : (
+              <button className="btn-ghost" onClick={() => setRenaming(true)}>
+                Rename
+              </button>
+            ))}
+          <button className="btn-ghost" onClick={() => void onExport()}>
+            Export
+          </button>
+          <button className="btn-danger" onClick={() => void onDelete()}>
+            Delete
+          </button>
+        </DetailHead>
+      ) : groupKind && groupKey && (groupKind !== "folder" || first) ? (
+        <DetailHead
+          kind={groupKind === "album" ? "Album" : groupKind === "artist" ? "Artist" : "Folder"}
+          title={detailTitle}
+          sub={
+            groupKind === "album" && first
+              ? [first.albumArtist ?? first.artist, first.year].filter(Boolean).join(" · ")
+              : null
+          }
+          round={groupKind === "artist"}
+          art={first && <Cover track={first} />}
+          tracks={groupTracks ?? []}
+        />
+      ) : groupKind ? (
+        <h1 className="visually-hidden">{detailTitle}</h1>
+      ) : null}
+
+      {(onTab || isPlaylistDetail || (groupKind && hasFilter)) && (
+        <div className="library-bar">
+          {onTab && (
+            <nav className="tabs" aria-label="Library sections">
+              {LIBRARY_TABS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`tab${t.id === tab ? " on" : ""}`}
+                  aria-current={t.id === tab ? "page" : undefined}
+                  onClick={() => setView({ kind: t.id })}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </nav>
+          )}
+          <div className="filter-bar" role="group" aria-label="Filter and sort">
+            {onTab && !isPlaylists && genres.length > 0 && (
+              <label className="filter-ctl">
+                <FunnelSimple size={14} aria-hidden="true" />
+                <select
+                  value={genre ?? ""}
+                  aria-label="Filter by genre"
+                  onChange={(e) => setGenre(e.target.value || null)}
+                >
+                  <option value="">All genres</option>
+                  {genres.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {onTab && !isPlaylists && decades.length > 0 && (
+              <label className="filter-ctl">
+                <select
+                  value={decade ?? ""}
+                  aria-label="Filter by decade"
+                  onChange={(e) => setDecade(e.target.value ? Number(e.target.value) : null)}
+                >
+                  <option value="">All years</option>
+                  {decades.map((d) => (
+                    <option key={d} value={d}>
+                      {d}s
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {hasFilter && !isPlaylists && !isPlaylistDetail && (
+              <button className="btn-ghost" onClick={clearFilters}>
+                Clear filters
+              </button>
+            )}
+            {!groupKind && (
+              <>
+                <label className="filter-ctl">
+                  <select
+                    value={sort}
+                    aria-label="Sort by"
+                    onChange={(e) => arrange({ sort: e.target.value as SortId, reversed: false })}
+                  >
+                    {SORTS[place].map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className={`icon-btn${reversed ? " repeat-on" : ""}`}
+                  aria-label="Reverse the order"
+                  title="Reverse the order"
+                  aria-pressed={reversed}
+                  onClick={() => arrange({ reversed: !reversed })}
+                >
+                  {reversed ? (
+                    <SortDescending size={18} aria-hidden="true" />
+                  ) : (
+                    <SortAscending size={18} aria-hidden="true" />
+                  )}
+                </button>
+                <div className="layout-switch" role="group" aria-label="Layout">
+                  {(
+                    [
+                      ["list", "List", ListBullets],
+                      ["grid", "Grid", SquaresFour],
+                    ] as const
+                  ).map(([id, label, LayoutIcon]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={layout === id ? "on" : undefined}
+                      aria-label={label}
+                      title={label}
+                      aria-pressed={layout === id}
+                      onClick={() => arrange({ layout: id })}
+                    >
+                      <LayoutIcon size={17} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {messages}
+      {needsTracks && loadError && tracks !== null && (
+        <div className="banner error" role="alert">
+          <span>Couldn't refresh this list — {loadError}</span>
+          <button className="btn-ghost" onClick={retryLoad}>
+            Try again
+          </button>
+        </div>
+      )}
+
+      {!grid &&
+        !(isPlaylistDetail && layout === "grid") &&
+        activeTracks.length > 0 &&
+        folderChildren.length === 0 && (
+          <div className="track-head">
+            <span aria-hidden="true" />
+            <span>Title</span>
+            <span className="track-album">Album</span>
+            <span className="track-head-dur">Time</span>
+          </div>
+        )}
+
+      <ScrollArea key={scrollKey} memoryKey={scrollKey}>
+        {needsTracks && loading && tracks === null ? (
+          <Skeleton count={16} />
+        ) : (isPlaylists && playlists === null) || (isPlaylistDetail && plDetail === null) ? (
+          <Skeleton count={12} />
+        ) : isEmpty && isPlaylists ? (
+          <div className="empty">
+            <img className="empty-mark" src={iwaksMark} alt="" />
+            <h2>No playlists yet</h2>
+            <p>Create a playlist, or import an .m3u file from disk.</p>
+            <div className="empty-actions">
+              <button className="btn-primary" onClick={() => setCreating(true)}>
+                New playlist
+              </button>
+              <button className="btn-ghost" onClick={() => void onImportM3u()}>
+                Import .m3u
+              </button>
+            </div>
+          </div>
+        ) : isEmpty && isPlaylistDetail ? (
+          <div className="empty">
+            <h2>This playlist is empty</h2>
+            <p>Use the “+” button next to any song to add it here.</p>
+          </div>
+        ) : noResults ? (
+          <NoResultsState
+            query={query}
+            filtered={hasFilter}
+            onClearQuery={() => setQuery("")}
+            onClearFilters={clearFilters}
+          />
+        ) : isEmpty ? (
+          <OnboardingState scanning={scanning} onScan={onScan} />
+        ) : needsTracks && tracks === null ? (
+          <div className="error-state">
+            <h2>Couldn't load your library</h2>
+            <p>{loadError}</p>
+            <button className="btn-primary" onClick={retryLoad}>
+              Try again
+            </button>
+          </div>
+        ) : isPlaylistDetail && filteredPlTracks && layout === "grid" ? (
+          songCards(filteredPlTracks, scrollKey)
+        ) : isPlaylistDetail && filteredPlTracks ? (
+          <TrackList
+            key={listKey}
+            scrollKey={listKey}
+            tracks={filteredPlTracks}
+            playingPath={playerState?.current?.path ?? null}
+            onPlay={onPlay}
+            onMenu={openSongMenu}
+            onRemove={(t) => void onRemoveFromDetail(t)}
+            onReorder={
+              reorderable ? (from, to) => void onReorderPlaylist(from, to) : undefined
+            }
+          />
+        ) : grid ? (
+          grid
+        ) : groupKind === "folder" && groupKey ? (
+          <FolderDetail
+            folders={folderChildren}
+            scrollKey={listKey}
+            tracks={groupTracks ?? []}
+            playingPath={playerState?.current?.path ?? null}
+            noTracksNote={
+              query.trim() === ""
+                ? folderChildren.length > 0
+                  ? "No tracks directly in this folder — music lives in the subfolders below."
+                  : "No tracks in this folder."
+                : "No tracks in this folder match your search."
+            }
+            onOpen={(dir) => setView({ kind: "folder", key: dir })}
+            onPlay={onPlay}
+            onAdd={(t) => setAddTarget(t)}
+            onMenu={openSongMenu}
+          />
+        ) : groupKind && groupTracks && groupTracks.length === 0 ? (
+          <p className="scan-note">
+            No tracks in this {groupKind}
+            {hasQuery || hasFilter ? " match your search" : ""}.
+          </p>
+        ) : (
+          <TrackList
+            key={listKey}
+            scrollKey={listKey}
+            tracks={activeTracks}
+            playingPath={playerState?.current?.path ?? null}
+            onPlay={onPlay}
+            onAdd={(t) => setAddTarget(t)}
+            onMenu={openSongMenu}
+          />
+        )}
+      </ScrollArea>
+
+    </>,
   );
 }
 

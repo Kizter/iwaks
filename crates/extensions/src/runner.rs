@@ -442,12 +442,39 @@ fn text(value: &Value) -> Option<String> {
     (!line.is_empty()).then(|| line.to_string())
 }
 
-/// Download a cover from a place the extension may reach. `None` when there is
-/// no picture. Returns its media type and bytes.
+/// Where the services keep their artwork. Extensions often forget to list these.
+/// They are added for covers only, which the script never sees, and which are
+/// pictures from the service itself.
+const ARTWORK_HOSTS: [&str; 8] = [
+    "yt3.googleusercontent.com",
+    "yt3.ggpht.com",
+    "lh3.googleusercontent.com",
+    "i.ytimg.com",
+    "i.scdn.co",
+    "mosaic.scdn.co",
+    "pickasso.spotifycdn.com",
+    "c.saavncdn.com",
+];
+
+/// The manifest to fetch this cover with.
+fn with_artwork(manifest: &Manifest, url: &Url) -> Manifest {
+    let mut manifest = manifest.clone();
+    let host = url.host_str().unwrap_or_default();
+    if url.scheme() == "https" && ARTWORK_HOSTS.contains(&host) {
+        manifest.domains.extend(host.to_string().try_into());
+    }
+    manifest
+}
+
+/// Download a cover from a place the extension may reach, or from an artwork
+/// server. `None` when there is no picture. Returns its media type and bytes.
 pub fn cover(manifest: &Manifest, url: &Url) -> Result<Option<(&'static str, Vec<u8>)>, NetError> {
     let deadline = Instant::now() + COVER_TIME;
-    let answer =
-        Network::of(manifest).fetch(Request::get(url.clone()), MAX_COVER_BYTES, deadline)?;
+    let answer = Network::of(&with_artwork(manifest, url)).fetch(
+        Request::get(url.clone()),
+        MAX_COVER_BYTES,
+        deadline,
+    )?;
     if answer.status != 200 {
         return Ok(None);
     }
@@ -615,5 +642,19 @@ mod tests {
             cover(&other, &server.url("/gif")),
             Err(NetError::HostNotAllowed("127.0.0.1".into()))
         );
+    }
+
+    #[test]
+    fn artwork_servers_are_allowed_for_covers_only_when_encrypted() {
+        let own = manifest(&["example.org"], false);
+        let allowed = |url: &str| {
+            let url = Url::parse(url).unwrap();
+            with_artwork(&own, &url).allows_host(url.host_str().unwrap())
+        };
+        assert!(allowed("https://yt3.googleusercontent.com/a"));
+        assert!(!allowed("http://yt3.googleusercontent.com/a"));
+        assert!(!allowed("https://evil.googleusercontent.com/a"));
+        assert!(!allowed("https://yt3.googleusercontent.com.evil.org/a"));
+        assert!(!own.allows_host("yt3.googleusercontent.com"));
     }
 }

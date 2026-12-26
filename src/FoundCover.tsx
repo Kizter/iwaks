@@ -1,35 +1,44 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getExtensionCover } from "./api";
 import { NoteIcon } from "./Cover";
+import { useNear } from "./useNear";
 
-/** Songs of one album share a cover, so each is fetched once per session. */
+const MAX_COVERS = 600;
+/** Songs of one album share a cover. The least recently used one is first. */
 const covers = new Map<string, Promise<string | null>>();
 
-/** The cover of a song that is not in the library, through its extension. */
+function load(extension: string, url: string): Promise<string | null> {
+  const key = `${extension} ${url}`;
+  const cover =
+    covers.get(key) ??
+    getExtensionCover(extension, url).catch(() => {
+      covers.delete(key); // It may work the next time it is shown.
+      return null;
+    });
+  covers.delete(key);
+  covers.set(key, cover);
+  if (covers.size > MAX_COVERS) covers.delete(covers.keys().next().value!);
+  return cover;
+}
+
+/** The cover of something that is not in the library, through its extension. */
 export function FoundCover({ extension, url }: { extension: string; url: string | null }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const near = useNear(ref);
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     setSrc(null);
-    if (!url) return;
+    if (!url || !near) return;
     let alive = true;
-    const key = `${extension} ${url}`;
-    let cover = covers.get(key);
-    if (!cover) {
-      cover = getExtensionCover(extension, url).catch(() => {
-        covers.delete(key); // It may work the next time it is shown.
-        return null;
-      });
-      covers.set(key, cover);
-    }
-    void cover.then((c) => {
+    void load(extension, url).then((c) => {
       if (alive) setSrc(c);
     });
     return () => {
       alive = false;
     };
-  }, [extension, url]);
+  }, [extension, url, near]);
   return (
-    <span className="cover" aria-hidden="true">
+    <span ref={ref} className="cover" aria-hidden="true">
       {src ? <img className="cover-art" src={src} alt="" /> : <NoteIcon />}
     </span>
   );

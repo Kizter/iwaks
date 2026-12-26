@@ -14,9 +14,13 @@
 - Playback for FLAC, WAV, ALAC, MP3, AAC, OGG, Opus, WavPack, AIFF, WMA Lossless, and DSD (DSF/DFF)
 - 10-band EQ with preamp, ReplayGain (track or album), sleep timer, and playback speed
 - Embedded lyrics plus `.lrc` sidecars with synced highlighting
+- Home page with quick play, daily mixes and recommendations made from your own library and play history
+- Library by song, album, artist, folder or playlist, each with its own sort order and a list or grid layout
+- Delete songs to the Recycle Bin
 - Playlists with `.m3u` import/export, and a session queue you can drag to reorder and save as a playlist
 - Folder browsing with breadcrumbs, a tag editor with `.bak` backup, and a draggable mini player
-- Search and download through extensions you choose, with the quality shown before you download
+- Search and download through extensions you choose, with the quality shown before you download.
+  Search one extension or all of them, and start from their suggestions
 - Light and dark theme
 
 ## Extensions
@@ -29,6 +33,9 @@ music, add a repo of extensions:
 3. Open **Search**, look for a song and press **Download**. It appears in your library.
 
 ![Search with downloads](docs/screenshots/search.png)
+
+Opening Search asks the extensions you switched on for suggestions, and typing there sends
+them what you type.
 
 No repo is added for you, and anyone can make one: see [Make an extension](docs/extensions.md).
 Extensions run in a sandbox without access to your files. Their authors decide what they
@@ -45,7 +52,7 @@ npm run tauri build
 Each release ships a `*.sha256` file next to the installer to verify the download:
 
 ```powershell
-Get-FileHash .\Iwaks_1.3.2_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Iwaks_1.3.3_x64-setup.exe -Algorithm SHA256
 ```
 
 > [!NOTE]

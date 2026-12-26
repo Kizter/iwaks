@@ -9,6 +9,15 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+/** "12 songs · 48 min", for an album or playlist. */
+export function songsAndLength(tracks: ReadonlyArray<{ durationMs: number }>): string {
+  const songs = `${tracks.length.toLocaleString()} ${tracks.length === 1 ? "song" : "songs"}`;
+  const minutes = Math.round(tracks.reduce((sum, t) => sum + (t.durationMs || 0), 0) / 60_000);
+  if (minutes < 1) return songs;
+  const hours = Math.floor(minutes / 60);
+  return `${songs} · ${hours > 0 ? `${hours} hr ` : ""}${minutes % 60} min`;
+}
+
 /** Short human summary of a finished scan, e.g. "4 added · 1 updated". */
 export function scanSummary(p: {
   added: number;
@@ -109,7 +118,7 @@ export function friendlyError(e: unknown): string {
   const raw = e instanceof Error ? e.message : String(e);
   console.error(e);
   // Says where the user's file is, and is written for them already.
-  if (raw.includes("The original is safe in")) return raw;
+  if (raw.includes("The original is safe in") || raw.includes("the Recycle Bin")) return raw;
   const s = raw.toLowerCase();
   if (s.includes("already exists")) return "That name is already taken.";
   if (s.includes("libmpv") || s.includes("playback is unavailable")) {

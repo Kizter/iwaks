@@ -1,17 +1,21 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   GearSix,
   House,
   MagnifyingGlass,
+  Plus,
   PuzzlePiece,
   VinylRecord,
   type Icon,
 } from "@phosphor-icons/react";
 import iwaksMark from "./assets/iwaks-mark.png";
 import { playFailure } from "./format";
+import { NowPanel } from "./NowPanel";
 import PlayerBar from "./PlayerBar";
-import type { PlayerState } from "./types";
-import type { MenuId } from "./views";
+import { PlaylistArt } from "./PlaylistArt";
+import type { Playlist, PlayerState } from "./types";
+import { isFlag, useStored } from "./useStored";
+import type { MenuId, View } from "./views";
 
 interface MenuItem {
   id: MenuId;
@@ -21,13 +25,24 @@ interface MenuItem {
 
 const MAIN_MENU: MenuItem[] = [
   { id: "home", label: "Home", icon: House },
+  { id: "search", label: "Search", icon: MagnifyingGlass },
   { id: "library", label: "Library", icon: VinylRecord },
   { id: "repo", label: "Repo", icon: PuzzlePiece },
-  { id: "search", label: "Search", icon: MagnifyingGlass },
 ];
 
 /** Pinned to the bottom of the sidebar. */
 const FOOT_MENU: MenuItem[] = [{ id: "settings", label: "Settings", icon: GearSix }];
+
+/** Narrower windows start without the panel on the right. */
+const ROOM_FOR_PANEL = 1040;
+/** Below these the sidebar only shows icons, without and with that panel. */
+const SLIM = 960;
+const SLIM_WITH_PANEL = 1280;
+
+const onResize = (changed: () => void) => {
+  window.addEventListener("resize", changed);
+  return () => window.removeEventListener("resize", changed);
+};
 
 function Menu({
   items,
@@ -64,7 +79,7 @@ function Menu({
           >
             <item.icon
               className="nav-ico"
-              size={18}
+              size={20}
               weight={on ? "fill" : "regular"}
               aria-hidden="true"
             />
@@ -77,23 +92,31 @@ function Menu({
   );
 }
 
-/** Sidebar and player bar around whatever the main area shows. */
+/** Sidebar, Now playing and player bar around whatever the main area shows. */
 export function Shell({
   children,
   playerState,
+  view,
   menu,
+  playlists,
   downloading,
   onNavigate,
+  onOpen,
+  onNewPlaylist,
   nowPlaying,
   onToggleNowPlaying,
   onQueueSaved,
 }: {
   children: ReactNode;
   playerState: PlayerState | null;
+  view: View;
   menu: MenuId;
+  playlists: Playlist[];
   /** Songs in the download queue. */
   downloading: number;
   onNavigate: (menu: MenuId) => void;
+  onOpen: (view: View) => void;
+  onNewPlaylist: () => void;
   nowPlaying: boolean;
   onToggleNowPlaying: () => void;
   onQueueSaved: () => void;
@@ -102,8 +125,24 @@ export function Shell({
   const failure = playerState?.failure ? playFailure(playerState.failure) : null;
   const [dismissed, setDismissed] = useState<string | null>(null);
   if (failure === null && dismissed !== null) setDismissed(null);
+
+  const [panel, setPanel] = useStored(
+    "iwaks.now-panel",
+    window.innerWidth >= ROOM_FOR_PANEL,
+    isFlag,
+  );
+  const hidePanel = useCallback(() => setPanel(false), [setPanel]);
+  // The full view shows the same, only larger.
+  const panelShown = panel && !nowPlaying;
+  const slim = useSyncExternalStore(
+    onResize,
+    () => window.innerWidth < (panelShown ? SLIM_WITH_PANEL : SLIM),
+  );
+  const queue = playerState
+    ? `${playerState.index}|${playerState.listLen}|${playerState.shuffle}|${playerState.queueVersion}`
+    : "";
   return (
-    <main className="app">
+    <main className={`app${panelShown ? " with-now" : ""}${slim ? " slim" : ""}`}>
       <aside className="sidebar">
         <div className="brand-row">
           <img className="brand-mark" src={iwaksMark} alt="" />
@@ -117,6 +156,40 @@ export function Shell({
           downloading={downloading}
           onNavigate={onNavigate}
         />
+        <section className="side-lists" aria-label="Your playlists">
+          <div className="side-head">
+            <h2>Playlists</h2>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Create a playlist"
+              title="Create a playlist"
+              onClick={onNewPlaylist}
+            >
+              <Plus size={16} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="side-scroll">
+            {playlists.map((p) => {
+              const on = !nowPlaying && view.kind === "playlist" && view.id === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`side-item${on ? " active" : ""}`}
+                  aria-current={on ? "page" : undefined}
+                  title={p.name}
+                  onClick={() => onOpen({ kind: "playlist", id: p.id })}
+                >
+                  <PlaylistArt playlist={p} size={16} />
+                  <span className="side-name">{p.name}</span>
+                  <span className="side-count">{p.trackCount.toLocaleString()}</span>
+                </button>
+              );
+            })}
+            {playlists.length === 0 && <p className="side-empty">Your playlists show up here.</p>}
+          </div>
+        </section>
         <Menu
           items={FOOT_MENU}
           label="Application"
@@ -136,11 +209,24 @@ export function Shell({
         )}
         {children}
       </section>
+      {panelShown && (
+        <NowPanel
+          track={playerState?.current ?? null}
+          queue={queue}
+          onExpand={onToggleNowPlaying}
+          onClose={hidePanel}
+        />
+      )}
       <PlayerBar
         state={playerState}
         nowPlaying={nowPlaying}
         onToggleNowPlaying={onToggleNowPlaying}
         onQueueSaved={onQueueSaved}
+        nowPanel={panelShown}
+        onToggleNowPanel={() => {
+          if (nowPlaying) onToggleNowPlaying();
+          setPanel(!panelShown);
+        }}
       />
     </main>
   );

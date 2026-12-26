@@ -98,6 +98,36 @@ Results are songs. If your source finds albums, open them and return their songs
 Leave out what you do not know, or make it `null`. A song without `id` or `title`
 is not shown.
 
+## browse({ kind, id })
+
+Optional. Without it, the Search page has no suggestions from your extension.
+
+Called without `kind` when Search opens and nothing is typed. When the user
+opens something from the answer, it is called again with its `kind` and `id`:
+`album`, `playlist` or `artist`. For a genre, `kind` is `category` and `id` is
+its name; answer with playlists.
+
+```js
+return {
+  shelves: [{
+    title: "New this week",
+    items: [{
+      kind: "album",        // required: track, album, playlist or artist
+      id: "album/7",        // required
+      title: "First Album", // required
+      artist: "My Band",
+      coverUrl: "https://example.org/cover.jpg",
+      note: "2026",         // shown when there is no artist
+    }],
+  }],
+  categories: [{ name: "Jazz", coverUrl: null }],
+};
+```
+
+An item of the kind `track` takes everything a song in `search` does, and is
+downloaded by its `id`. At most 30 shelves are shown. The answer is kept for
+half an hour.
+
 ## resolve({ id })
 
 Called with the `id` of a song when the user presses **Download**, and again when
@@ -130,7 +160,8 @@ return {
 - The address must give the music file itself: FLAC, WAV, AIFF, WavPack, ALAC,
   AAC, MP3, Ogg Vorbis or Opus. Iwaks reads the quality from the file, and
   refuses anything else, such as an archive or an encrypted file.
-- Covers are JPEG, PNG, GIF or WebP, at most 5 MB.
+- Covers are JPEG, PNG, GIF or WebP, at most 5 MB. They come from your `domains`,
+  or from the artwork servers of YouTube, Spotify and JioSaavn.
 
 ## What your code can use
 
@@ -218,6 +249,8 @@ same limits and the same rule that only listed domains can be reached. Only its
 | In Mornye | In Iwaks |
 |---|---|
 | `customSearch`, `searchTracks` | Used to search. Only songs are shown, and one page of them. |
+| `getHomeFeed`, `getBrowseCategories` | Suggestions on the Search page. |
+| `getAlbum`, `getPlaylist`, `getArtist` | Used to open a suggestion. A genre is opened with `customSearch` and the filter `playlists`. |
 | `getDownloadUrl` | Asked once for each of the `qualityOptions`, with the `preparedContext` of its `getTrack` result. With no `qualityOptions`, one `DEFAULT` quality is asked for. |
 | `download` | Asked when `getDownloadUrl` gave no address, inside a folder of its own for that download. Each quality can then download the song itself. |
 | Neither of the two | The extension can only search, like those for Spotify. Iwaks then looks for the same song (title, artist and length) in the other extensions that are switched on, and the user chooses from which one it comes. |

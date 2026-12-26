@@ -1,18 +1,22 @@
-import { useEffect, useState } from "react";
-import { DownloadSimple, MagnifyingGlass } from "@phosphor-icons/react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { MagnifyingGlass } from "@phosphor-icons/react";
 import { getExtensions, playTracks, searchTracks } from "./api";
+import type { MenuHandler } from "./Card";
 import { Cover } from "./Cover";
 import { DownloadDialog } from "./DownloadDialog";
 import { DownloadList } from "./DownloadList";
-import { FoundCover } from "./FoundCover";
 import { byLine, extensionError, formatBadge, formatDuration, friendlyError } from "./format";
+import { FoundList, type FoundActions } from "./FoundList";
 import { ScrollArea } from "./scrollMemory";
-import type { DownloadPhase, ExtensionManifest, FoundSong, Track } from "./types";
+import { SearchBrowse } from "./SearchBrowse";
+import type { ExtensionManifest, FoundSong, Track } from "./types";
 import type { Downloads } from "./useDownloads";
-import type { Search, SourceResults } from "./useSearch";
+import { AUTO, type Search, type SourceResults } from "./useSearch";
 
 /** Library songs shown here; the Library itself shows them all. */
 const LOCAL = 5;
+/** Songs of each extension when several are shown. */
+const FEW = 6;
 
 /** One box for the library and every extension (issue #47). */
 export function SearchPage({
@@ -21,6 +25,8 @@ export function SearchPage({
   refreshKey,
   onOpenRepo,
   onOpenLibrary,
+  onOpenGenre,
+  onMenu,
 }: {
   search: Search;
   downloads: Downloads;
@@ -29,8 +35,10 @@ export function SearchPage({
   onOpenRepo: () => void;
   /** Show all library songs that match. */
   onOpenLibrary: (query: string) => void;
+  onOpenGenre: (genre: string) => void;
+  onMenu: MenuHandler;
 }) {
-  const { text, submitted, ask } = search;
+  const { text, submitted, ask, remember, chosen } = search;
   const [sources, setSources] = useState<ExtensionManifest[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The song whose quality is being chosen.
@@ -50,13 +58,34 @@ export function SearchPage({
     };
   }, []);
 
+  // One that was switched off or removed meanwhile is no choice any more.
+  const active = useMemo(() => {
+    const one = sources?.filter((s) => s.id === chosen) ?? [];
+    return one.length > 0 ? one : (sources ?? []);
+  }, [sources, chosen]);
+  const auto = active.length !== 1 || active[0].id !== chosen;
+
   // Also when coming back with one more extension switched on.
   useEffect(() => {
-    if (submitted && sources) ask(sources.map((s) => s.id));
-  }, [submitted, sources, ask]);
+    if (submitted) ask(active.map((s) => s.id));
+  }, [submitted, active, ask]);
 
   const query = text.trim();
-  const waiting = query !== "" && query !== submitted?.text;
+  const { stateOf } = downloads;
+  const actionsOf = useCallback(
+    (source: ExtensionManifest): FoundActions => ({
+      stateOf: (song) => stateOf(source.id, song.id),
+      onDownload: (song) => {
+        remember(query);
+        setWanted({ source, song });
+      },
+    }),
+    [stateOf, remember, query],
+  );
+  const choose = (id: string) => {
+    search.choose(id);
+    search.setTrail([]);
+  };
 
   return (
     <>
@@ -77,27 +106,65 @@ export function SearchPage({
         <input
           type="search"
           aria-label="Search your library and extensions"
-          placeholder="Song, artist or album"
+          placeholder="What do you want to listen to?"
           spellCheck={false}
           autoFocus
           value={text}
           onChange={(e) => search.setText(e.target.value)}
         />
       </form>
-      <p className="search-hint">
-        {waiting && sources && sources.length > 0
-          ? `Press Enter to search ${names(sources)}.`
-          : ""}
-      </p>
+      {sources && sources.length > 0 && (
+        <div className="chips search-sources" role="group" aria-label="Search with">
+          <button
+            type="button"
+            className={`chip${auto ? " on" : ""}`}
+            aria-pressed={auto}
+            title="Every extension that is on"
+            onClick={() => choose(AUTO)}
+          >
+            Auto
+          </button>
+          {sources.map((s) => {
+            const on = !auto && s.id === chosen;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                className={`chip${on ? " on" : ""}`}
+                aria-pressed={on}
+                onClick={() => choose(s.id)}
+              >
+                {s.name}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      <ScrollArea memoryKey="search">
+      <ScrollArea key={query === "" ? "browse" : "results"} memoryKey="search">
         <DownloadList items={downloads.items} />
-        <LocalResults query={query} refreshKey={refreshKey} onOpenLibrary={onOpenLibrary} />
         {error && (
           <p className="set-error" role="alert">
             {error}
           </p>
         )}
+        {query === "" && sources && (
+          <SearchBrowse
+            search={search}
+            sources={active}
+            refreshKey={refreshKey}
+            actionsOf={actionsOf}
+            onOpenGenre={onOpenGenre}
+            onMenu={onMenu}
+          />
+        )}
+        <LocalResults
+          query={query}
+          refreshKey={refreshKey}
+          onOpenLibrary={onOpenLibrary}
+          onPlay={() => remember(query)}
+          onMenu={onMenu}
+        />
         {sources?.length === 0 && (
           <div className="repo-empty">
             <h2>Only your library is searched</h2>
@@ -108,7 +175,7 @@ export function SearchPage({
           </div>
         )}
         {submitted &&
-          sources?.map((source) => {
+          active.map((source) => {
             const found = search.results[source.id];
             return (
               found && (
@@ -117,8 +184,9 @@ export function SearchPage({
                   source={source}
                   query={submitted.text}
                   found={found}
-                  stateOf={(song) => downloads.stateOf(source.id, song.id)}
-                  onDownload={(song) => setWanted({ source, song })}
+                  limit={active.length > 1 ? FEW : Infinity}
+                  actions={actionsOf(source)}
+                  onAll={() => choose(source.id)}
                   onMore={() => search.more(source.id)}
                   onVerify={() => search.verify(source.id)}
                 />
@@ -141,19 +209,19 @@ export function SearchPage({
   );
 }
 
-function names(sources: ExtensionManifest[]): string {
-  return sources.length > 2 ? `${sources.length} extensions` : sources.map((s) => s.name).join(" and ");
-}
-
 /** Matches in the library, while typing. */
 function LocalResults({
   query,
   refreshKey,
   onOpenLibrary,
+  onPlay,
+  onMenu,
 }: {
   query: string;
   refreshKey: number;
   onOpenLibrary: (query: string) => void;
+  onPlay: () => void;
+  onMenu: MenuHandler;
 }) {
   const [found, setFound] = useState<{ query: string; tracks: Track[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -204,7 +272,11 @@ function LocalResults({
                 type="button"
                 className="home-row result-row"
                 aria-label={`Play ${t.title}`}
-                onClick={() => void playTracks(tracks, i)}
+                onClick={() => {
+                  onPlay();
+                  void playTracks(tracks, i);
+                }}
+                onContextMenu={(e) => onMenu(t, e)}
               >
                 <Cover track={t} />
                 <span className="track-main">
@@ -228,16 +300,19 @@ function SourceSection({
   source,
   query,
   found,
-  stateOf,
-  onDownload,
+  limit,
+  actions,
+  onAll,
   onMore,
   onVerify,
 }: {
   source: ExtensionManifest;
   query: string;
   found: SourceResults;
-  stateOf: (song: FoundSong) => DownloadPhase | null;
-  onDownload: (song: FoundSong) => void;
+  limit: number;
+  actions: FoundActions;
+  /** Show only this extension, with all it found. */
+  onAll: () => void;
   onMore: () => void;
   onVerify: () => void;
 }) {
@@ -249,10 +324,10 @@ function SourceSection({
       : verify === "needed"
         ? `${source.name} wants to know that you are human before it can be searched.`
         : error
-      ? ""
-      : songs.length === 0
-        ? `Nothing found for “${query}”.`
-        : `${songs.length.toLocaleString()} ${songs.length === 1 ? "song" : "songs"} for “${query}”${nextPage === null ? "" : " so far"}`;
+          ? ""
+          : songs.length === 0
+            ? `Nothing found for “${query}”.`
+            : `${songs.length.toLocaleString()} ${songs.length === 1 ? "song" : "songs"} for “${query}”${nextPage === null ? "" : " so far"}`;
   return (
     <section className="search-group" aria-label={source.name}>
       <h2>{source.name}</h2>
@@ -260,31 +335,7 @@ function SourceSection({
         {status}
       </p>
       {songs.length > 0 && (
-        <ul className="result-list">
-          {songs.map((s) => (
-            <li key={s.id} className="result-row found-row">
-              <FoundCover extension={source.id} url={s.coverUrl} />
-              <span className="track-main">
-                <span className="track-title" title={s.title}>
-                  {s.title}
-                </span>
-                <span className="track-sub">{byLine(s.artist, s.album)}</span>
-                {s.license && <span className="track-sub">{s.license}</span>}
-              </span>
-              <span className="track-meta">
-                {s.qualities.map((q) => (
-                  <span className="track-badge" key={q}>
-                    {q}
-                  </span>
-                ))}
-                <span className="track-dur">
-                  {s.durationMs === null ? "" : formatDuration(s.durationMs)}
-                </span>
-              </span>
-              <DownloadState song={s} state={stateOf(s)} onDownload={() => onDownload(s)} />
-            </li>
-          ))}
-        </ul>
+        <FoundList songs={songs.slice(0, limit)} source={source} actions={actions} />
       )}
       {error && (
         <p className="set-error" role="alert">
@@ -296,58 +347,16 @@ function SourceSection({
           {verify === "waiting" ? "Open the page again" : "Verify in browser"}
         </button>
       )}
-      {!loading && !verify && (error || nextPage !== null) && (
+      {songs.length > limit && (
+        <button type="button" className="btn-ghost search-more" onClick={onAll}>
+          Show all from {source.name}
+        </button>
+      )}
+      {!loading && !verify && (error || (nextPage !== null && songs.length <= limit)) && (
         <button type="button" className="btn-ghost search-more" onClick={onMore}>
           {error ? "Retry" : "More results"}
         </button>
       )}
     </section>
-  );
-}
-
-/** The button, or where the song stands. A saved one can be had in another quality. */
-function DownloadState({
-  song,
-  state,
-  onDownload,
-}: {
-  song: FoundSong;
-  state: DownloadPhase | null;
-  onDownload: () => void;
-}) {
-  if (state === null) {
-    return (
-      <span className="found-action">
-        <button
-          type="button"
-          className="btn-ghost"
-          aria-label={`Download ${song.title}`}
-          onClick={onDownload}
-        >
-          Download
-        </button>
-      </span>
-    );
-  }
-  if (state === "saved") {
-    return (
-      <span className="found-action">
-        <span className="found-state">In library</span>
-        <button
-          type="button"
-          className="icon-btn"
-          title="Download again"
-          aria-label={`Download ${song.title} again`}
-          onClick={onDownload}
-        >
-          <DownloadSimple size={17} aria-hidden="true" />
-        </button>
-      </span>
-    );
-  }
-  return (
-    <span className="found-action">
-      <span className="found-state">{state === "queued" ? "Waiting" : "Downloading"}</span>
-    </span>
   );
 }

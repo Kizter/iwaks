@@ -1,5 +1,6 @@
+import { Card, type MenuHandler } from "./Card";
 import { Cover } from "./Cover";
-import { folderSegments, nameOfDir, type FolderStat } from "./grouping";
+import { folderSegments, type Group } from "./grouping";
 import { TrackList } from "./TrackList";
 import type { Track } from "./types";
 
@@ -48,8 +49,7 @@ export function FolderCrumb({
  * a folder plays exactly the files directly inside it.
  */
 export function FolderDetail({
-  children,
-  stats,
+  folders,
   tracks,
   scrollKey,
   playingPath,
@@ -57,10 +57,9 @@ export function FolderDetail({
   onOpen,
   onPlay,
   onAdd,
-  onEdit,
+  onMenu,
 }: {
-  children: string[];
-  stats: Map<string, FolderStat>;
+  folders: Group[];
   tracks: Track[];
   scrollKey: string;
   playingPath: string | null;
@@ -68,35 +67,24 @@ export function FolderDetail({
   onOpen: (dir: string) => void;
   onPlay: (index: number) => void;
   onAdd: (t: Track) => void;
-  onEdit?: (t: Track) => void;
+  onMenu: MenuHandler;
 }) {
   return (
     <>
-      {children.length > 0 && (
+      {folders.length > 0 && (
         <section className="subfolders" aria-label="Subfolders">
           <h2 className="subfolders-title">Subfolders</h2>
           <div className="group-grid">
-            {children.map((dir) => {
-              const s = stats.get(dir)!;
-              return (
-                <button
-                  key={dir}
-                  type="button"
-                  className="group-card"
-                  title={dir}
-                  onClick={() => onOpen(dir)}
-                >
-                  <Cover track={s.cover} />
-                  <span className="group-name">{nameOfDir(dir)}</span>
-                  <span className="group-sub">
-                    {s.direct} {s.direct === 1 ? "song" : "songs"}
-                    {s.subfolder > 0
-                      ? ` · ${s.subfolder} ${s.subfolder === 1 ? "subfolder" : "subfolders"}`
-                      : ""}
-                  </span>
-                </button>
-              );
-            })}
+            {folders.map((f) => (
+              <Card
+                key={f.key}
+                title={f.label}
+                sub={f.sub}
+                hint={f.key}
+                art={<Cover track={f.tracks[0]} />}
+                onOpen={() => onOpen(f.key)}
+              />
+            ))}
           </div>
         </section>
       )}
@@ -110,7 +98,7 @@ export function FolderDetail({
           playingPath={playingPath}
           onPlay={onPlay}
           onAdd={onAdd}
-          onEdit={onEdit}
+          onMenu={onMenu}
         />
       )}
     </>

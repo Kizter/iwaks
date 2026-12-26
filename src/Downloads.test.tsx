@@ -25,6 +25,8 @@ function Host() {
       refreshKey={0}
       onOpenRepo={() => {}}
       onOpenLibrary={() => {}}
+      onOpenGenre={() => {}}
+      onMenu={() => {}}
     />
   );
 }
@@ -82,6 +84,10 @@ const searchFor = async (text: string) => {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
+  m.getPicks.mockResolvedValue({ quick: [], mixes: [], recommended: [] });
+  m.listGenres.mockResolvedValue([]);
+  m.browseExtension.mockResolvedValue({ shelves: [], categories: [] });
   localStorage.clear();
   vi.spyOn(console, "error").mockImplementation(() => {});
   m.searchTracks.mockResolvedValue([]);

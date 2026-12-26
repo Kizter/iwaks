@@ -1,0 +1,52 @@
+import { useState } from "react";
+import { deleteTrack } from "./api";
+import { Dialog } from "./Dialog";
+import { friendlyError } from "./format";
+import type { Track } from "./types";
+
+/** Asks before a song's file goes to the Recycle Bin. */
+export function DeleteDialog({
+  track,
+  onDeleted,
+  onClose,
+}: {
+  track: Track;
+  onDeleted: () => void;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const remove = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteTrack(track.id);
+      onDeleted();
+    } catch (e) {
+      setError(friendlyError(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={`Delete “${track.title}”?`} onClose={() => !busy && onClose()}>
+      <p className="dialog-note">
+        Its file moves to the Recycle Bin, where you can restore it. The song also leaves your
+        playlists and the queue.
+      </p>
+      <p className="dialog-note dialog-path">{track.path}</p>
+      {error && (
+        <p className="set-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="dialog-actions">
+        <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>
+          Cancel
+        </button>
+        <button type="button" className="btn-danger" disabled={busy} onClick={() => void remove()}>
+          {busy ? "Deleting…" : "Move to Recycle Bin"}
+        </button>
+      </div>
+    </Dialog>
+  );
+}

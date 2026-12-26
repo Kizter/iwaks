@@ -40,6 +40,22 @@ export interface Playlist {
   id: number;
   name: string;
   trackCount: number;
+  /** File of its first track. */
+  coverPath: string | null;
+}
+
+/** Mirrors iwaks_library::home::Mix. */
+export interface Mix {
+  /** The artist or genre it is built around. */
+  name: string;
+  tracks: Track[];
+}
+
+/** Mirrors iwaks_library::home::Picks. */
+export interface Picks {
+  quick: Track[];
+  mixes: Mix[];
+  recommended: Track[];
 }
 
 /** Matches iwaks_library::playlists::Imported (serde camelCase). */
@@ -126,7 +142,7 @@ export interface TrackFilter {
 }
 
 /** Mirrors iwaks_library::db::TrackSort (serde camelCase). */
-export type TrackSort = "artistAlbum" | "title" | "added" | "longest";
+export type TrackSort = "artistAlbum" | "album" | "title" | "added" | "longest";
 
 /** Mirrors iwaks_tags::lyrics::TimedLine. */
 export interface LyricsLine {
@@ -238,6 +254,18 @@ export interface FoundSong {
   coverUrl: string | null;
   license: string | null;
   qualities: string[];
+}
+
+/** Mirrors iwaks_extensions::runner::Card: a song, or something with songs. */
+export interface FoundCard extends FoundSong {
+  kind: "track" | "album" | "playlist" | "artist";
+  note: string | null;
+}
+
+/** Mirrors iwaks_extensions::runner::Feed. */
+export interface Feed {
+  shelves: Array<{ title: string | null; items: FoundCard[] }>;
+  categories: Array<{ name: string; coverUrl: string | null }>;
 }
 
 export interface SearchAnswer {

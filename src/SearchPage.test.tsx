@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as api from "./api";
 import { SearchPage } from "./SearchPage";
-import type { ExtensionOverview, FoundSong, SearchAnswer, Track } from "./types";
+import type { ExtensionOverview, FoundCard, FoundSong, SearchAnswer, Track } from "./types";
 import { useSearch } from "./useSearch";
 
 vi.mock("./api", async (original) => {
@@ -14,6 +14,7 @@ vi.mock("./api", async (original) => {
 const m = vi.mocked(api);
 const onOpenRepo = vi.fn();
 const onOpenLibrary = vi.fn();
+const onOpenGenre = vi.fn();
 
 /** The page, and a button that leaves it and comes back. */
 function Host({ shown = true }: { shown?: boolean }) {
@@ -26,6 +27,8 @@ function Host({ shown = true }: { shown?: boolean }) {
       refreshKey={0}
       onOpenRepo={onOpenRepo}
       onOpenLibrary={onOpenLibrary}
+      onOpenGenre={onOpenGenre}
+      onMenu={() => {}}
     />
   );
 }
@@ -76,6 +79,10 @@ const group = async (name: string) => within(await screen.findByRole("region", {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
+  m.getPicks.mockResolvedValue({ quick: [], mixes: [], recommended: [] });
+  m.listGenres.mockResolvedValue([]);
+  m.browseExtension.mockResolvedValue({ shelves: [], categories: [] });
   vi.spyOn(console, "error").mockImplementation(() => {});
   m.searchTracks.mockResolvedValue([]);
   m.readCover.mockResolvedValue(null);
@@ -85,28 +92,110 @@ beforeEach(() => {
 });
 
 describe("search page (issue #47)", () => {
-  it("searches the library while typing, and extensions on Enter only", async () => {
+  it("searches the library and extensions while typing, once typing pauses", async () => {
     m.searchTracks.mockResolvedValue(tracks);
     m.searchExtension.mockResolvedValue(answer(null));
     render(<Host />);
     await userEvent.type(box(), " blue ");
+    expect(m.searchExtension).not.toHaveBeenCalled();
     const local = await group("In your library");
     expect(local.getAllByRole("listitem")).toHaveLength(5);
-    expect(await screen.findByText("Press Enter to search One and Two.")).toBeInTheDocument();
-    expect(m.searchExtension).not.toHaveBeenCalled();
 
     await userEvent.click(local.getByRole("button", { name: "Play Local 1" }));
     expect(m.playTracks).toHaveBeenCalledWith(tracks, 1);
     await userEvent.click(local.getByRole("button", { name: "Show all 7" }));
     expect(onOpenLibrary).toHaveBeenCalledWith("blue");
 
-    await userEvent.type(box(), "{Enter}");
+    expect(await screen.findAllByText("Nothing found for “blue”.")).toHaveLength(2);
     expect(m.searchExtension.mock.calls).toEqual([
       ["One", "blue", 1],
       ["Two", "blue", 1],
     ]);
-    expect(await screen.findAllByText("Nothing found for “blue”.")).toHaveLength(2);
-    expect(screen.queryByText(/Press Enter/)).toBeNull();
+    await userEvent.type(box(), "{Enter}");
+    expect(m.searchExtension).toHaveBeenCalledTimes(2);
+  });
+
+  it("searches one chosen extension, and remembers the choice", async () => {
+    m.searchExtension.mockResolvedValue(answer(null, song("Found")));
+    const { unmount } = render(<Host />);
+    await userEvent.click(await screen.findByRole("button", { name: "Two" }));
+    expect(screen.queryByRole("button", { name: "Off" })).toBeNull();
+    await userEvent.type(box(), "x{Enter}");
+    await screen.findByText("Found");
+    expect(m.searchExtension.mock.calls).toEqual([["Two", "x", 1]]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Auto" }));
+    await waitFor(() => expect(m.searchExtension).toHaveBeenCalledTimes(2));
+    expect(m.searchExtension.mock.lastCall![0]).toBe("One");
+
+    await userEvent.click(screen.getByRole("button", { name: "Two" }));
+    unmount();
+    render(<Host />);
+    expect(await screen.findByRole("button", { name: "Two" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("asks a slow extension for the last thing typed, not for each one", async () => {
+    m.getExtensions.mockResolvedValue(installed("One"));
+    const slow = later<SearchAnswer>();
+    m.searchExtension.mockReturnValue(slow.promise);
+    render(<Host />);
+    for (const text of ["a", "b", "c", "d"]) {
+      await userEvent.clear(box());
+      await userEvent.type(box(), `${text}{Enter}`);
+    }
+    await waitFor(() => expect(m.searchExtension).toHaveBeenCalledTimes(2));
+    await act(async () => slow.resolve(answer(null)));
+    expect(m.searchExtension.mock.calls.map((c) => c[1])).toEqual(["a", "b", "d"]);
+  });
+
+  it("suggests music before anything is typed, and opens what it suggests", async () => {
+    m.getExtensions.mockResolvedValue(installed("Feed"));
+    const card = (kind: FoundCard["kind"], title: string): FoundCard => ({ ...song(title), kind, note: null });
+    m.browseExtension.mockImplementation(async (_, kind) =>
+      kind === null
+        ? { shelves: [{ title: "New today", items: [card("album", "Big album")] }], categories: [] }
+        : kind === "album"
+          ? { shelves: [{ title: null, items: [card("track", "Inside song")] }], categories: [] }
+          : { shelves: [{ title: null, items: [card("playlist", "Pop hits")] }], categories: [] },
+    );
+    m.getPicks.mockResolvedValue({ quick: [], mixes: [], recommended: tracks.slice(0, 2) });
+    render(<Host />);
+    expect(await (await group("From your library")).findByText("Local 0")).toBeInTheDocument();
+    await userEvent.click(await (await group("New today")).findByText("Big album"));
+    const album = await group("Big album");
+    expect(await album.findByRole("button", { name: "Download Inside song" })).toBeInTheDocument();
+    await userEvent.click(album.getByRole("button", { name: "Back" }));
+
+    await userEvent.click((await group("Genres")).getByRole("button", { name: "Pop" }));
+    expect(await screen.findByText("Pop hits")).toBeInTheDocument();
+    expect(m.browseExtension).toHaveBeenLastCalledWith("Feed", "category", "Pop");
+  });
+
+  it("goes on without suggestions that fail, and can ask again", async () => {
+    m.getExtensions.mockResolvedValue(installed("Broken"));
+    m.browseExtension.mockRejectedValueOnce("offline");
+    render(<Host />);
+    expect(await screen.findByText(/No suggestions from Broken/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    m.browseExtension.mockResolvedValueOnce({
+      shelves: [{ title: "Back again", items: [{ ...song("S"), kind: "track", note: null }] }],
+      categories: [],
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await group("Back again");
+  });
+
+  it("keeps searches that were meant, and forgets them on request", async () => {
+    m.searchExtension.mockResolvedValue(answer(null));
+    render(<Host />);
+    await userEvent.type(box(), "ado{Enter}");
+    await userEvent.clear(box());
+    const recent = await group("Recent searches");
+    await userEvent.click(recent.getByRole("button", { name: "ado" }));
+    expect(box()).toHaveValue("ado");
+    await userEvent.clear(box());
+    await userEvent.click((await group("Recent searches")).getByRole("button", { name: "Clear" }));
+    expect(screen.queryByRole("region", { name: "Recent searches" })).toBeNull();
   });
 
   it("points to Repo without extensions, and still searches the library", async () => {

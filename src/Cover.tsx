@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { MusicNote } from "@phosphor-icons/react";
 import { readCover } from "./api";
 import type { Track } from "./types";
+import { useNear } from "./useNear";
 
 /** Longest side of a thumbnail: the largest place for one, on a 2× screen. */
 const THUMB = 440;
@@ -68,33 +69,15 @@ export function Cover({
   size,
   full = false,
 }: {
-  track: Track;
+  track: Pick<Track, "path" | "format">;
   size?: number;
   /** In its original size instead of a thumbnail. */
   full?: boolean;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
-  const [near, setNear] = useState(false);
+  const near = useNear(ref);
   const [src, setSrc] = useState<string | null>(null);
   const fmt = track.format.toLowerCase();
-
-  useEffect(() => {
-    if (typeof IntersectionObserver === "undefined") {
-      setNear(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((e) => e.isIntersecting)) return;
-        setNear(true);
-        observer.disconnect();
-      },
-      // Not `rootMargin`, which has no effect inside a scrolling element.
-      { scrollMargin: "400px" } as IntersectionObserverInit,
-    );
-    observer.observe(ref.current!);
-    return () => observer.disconnect();
-  }, []);
 
   useEffect(() => {
     if (!near) return;
