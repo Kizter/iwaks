@@ -66,7 +66,7 @@ the update with *Check for updates*; nothing updates by itself.
 | `minAppVersion` | Optional. The oldest Iwaks it works with. |
 
 The type of a setting is `text`, `secret` (stored encrypted, never shown again)
-or `toggle`. Its `key` starts with a letter, followed by letters, digits, `-` and `_`.
+or `toggle`. Its `key` starts with a letter or digit, followed by letters, digits, `-` and `_`.
 
 `domains` cannot be changed by a setting. An extension for a server at an address
 only the user knows therefore needs that address in its manifest.
@@ -212,7 +212,8 @@ at the top, and nothing else. `id` and `version` must be the same in both places
 
 A Mornye repo is added like any other, by its address. Its `.sflx` packages are
 translated while they are installed, and then run in the same sandbox, with the
-same limits and the same rule that only listed domains can be reached.
+same limits and the same rule that only listed domains can be reached. Only its
+`download` may take longer than 30 seconds: up to 30 minutes.
 
 | In Mornye | In Iwaks |
 |---|---|
@@ -225,7 +226,7 @@ same limits and the same rule that only listed domains can be reached.
 | FFmpeg, OAuth | Not there. Each function exists and fails with a message that says so. Only `ffmpeg.convert` with `codec: "copy"` works: it moves the file as it is. |
 | `utils.decrypt`, `file.transformPatternedBlocks`, a `decryption` in the answer | Not there. Songs that arrive encrypted cannot be downloaded. |
 | `onProgress` | Never called. Iwaks counts the bytes itself. |
-| `http`, `fetch`, `URL`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `TextDecoder`, `console` | There, as Mornye documents them. `fetch` answers at once, like theirs. |
+| `http`, `fetch`, `URL`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `TextDecoder`, `console` | There, as Mornye documents them, but only for `GET` and `POST`. `fetch` answers at once, like theirs. |
 | `storage`, `credentials` | `storage` is kept between calls as for Iwaks. `credentials` last one call, so no token is written to disk in the clear. |
 | `utils` | `md5`, `sha256`, `hmacSHA1`, `hmacSHA256`, `hmacSHA256Base64`, `base64Encode`, `base64Decode`, `parseJSON`, `stringifyJSON`, `sleep` and the rest are there; `encrypt` and `generateKey` fail with a message. |
 | `matching`, `gobackend` | `matching` works as documented. Of `gobackend`, only the pure parts are there: `getLocalTime`, `sanitizeFilename`, `buildFilename`. |
@@ -250,7 +251,8 @@ signed. Iwaks signs them outside the sandbox, so the script never sees the key.
 - The session is kept in `%APPDATA%\com.iwaks.app\signed_sessions`, encrypted
   with the Windows account's key like a secret setting. It is renewed while it is
   used. Deleting the file means verifying again. Every extension has a session of
-  its own, even when two use the same gateway.
+  its own, even when two use the same gateway. An update that changes `appVersion`
+  needs a new one, and removing the extension removes it.
 - `baseUrl` has to be `https://` and in the extension's list of domains, and every
   endpoint has to start with `/`; otherwise the package is refused. The gateway may take up to
   two minutes to answer instead of 30 seconds.

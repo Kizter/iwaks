@@ -478,8 +478,12 @@ export function getExtensionCover(id: string, url: string): Promise<string | nul
 // ---------- downloads (issue #50) ----------
 
 /** Asks the extension, so it can take a few seconds. */
-export function getDownloadOptions(extensionId: string, songId: string): Promise<DownloadOption[]> {
-  return invoke<DownloadOption[]>("get_download_options", { extensionId, songId });
+/** `null` when the user has to verify first, see `verifyExtension`. */
+export function getDownloadOptions(
+  extensionId: string,
+  songId: string,
+): Promise<DownloadOption[] | null> {
+  return invoke<DownloadOption[] | null>("get_download_options", { extensionId, songId });
 }
 
 export function addDownload(song: WantedSong): Promise<number> {

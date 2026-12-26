@@ -184,7 +184,9 @@ pub fn set_extension_enabled(
 pub fn remove_extension(id: String, state: State<'_, AppState>) -> Result<(), String> {
     open_lib(&state)?
         .remove_extension(&id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Runner::forget_sessions(&id)
+        .map_err(|e| format!("The extension is removed, but its saved session is not: {e}"))
 }
 
 /// Secrets only say whether they are set.
@@ -239,7 +241,7 @@ pub async fn search_extension(
             .search(extension, &query, page)
             .map_err(|e| e.to_string())?;
         if storage != before {
-            store::save_storage(&open(&db_path)?, &id, &storage).map_err(text)?;
+            store::save_changes(&open(&db_path)?, &id, &before, &storage).map_err(text)?;
         }
         Ok(page)
     })

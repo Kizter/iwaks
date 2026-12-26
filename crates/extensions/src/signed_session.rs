@@ -119,13 +119,17 @@ pub struct SignedSessionClient {
     window_seconds: u64,
     endpoints: HashMap<String, String>,
     path: PathBuf,
-    /// Ties the encrypted file to this gateway and extension version.
+    /// Ties the encrypted file to this extension, its version and gateway.
     context: String,
     state: Mutex<SessionFile>,
     gate: Arc<Gate>,
     network: Network,
     scope: CallScope,
+    /// Shows a page in the browser.
+    open_url: OpenUrl,
 }
+
+type OpenUrl = Box<dyn Fn(&str) -> Result<(), String>>;
 
 impl SignedSessionConfig {
     /// Whether everything the session does stays on one of the extension's own
@@ -191,7 +195,7 @@ impl SignedSessionClient {
         // Only the hash: the namespace is whatever the extension says, and could
         // name a path outside this folder.
         let hash = hex(&Sha256::digest(&identity));
-        let path = data_dir.join(format!("{}.session", &hash[..32]));
+        let path = data_dir.join(format!("{owner}.{}.session", &hash[..32]));
         let context = format!("signed-session/{hash}");
         let gate = Arc::clone(lock(&GATES).entry(path.clone()).or_default());
         let state = {
@@ -210,6 +214,7 @@ impl SignedSessionClient {
             gate,
             network,
             scope,
+            open_url: Box::new(open_in_browser),
         }
     }
 
@@ -284,7 +289,7 @@ impl SignedSessionClient {
     /// Bootstrap a new session.  Returns `Ok(None)` if the session was obtained
     /// directly, or `Ok(Some(challenge_url))` if a Turnstile challenge is needed.
     fn bootstrap(&self) -> Result<Option<String>, String> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
         if self.authenticated(&state) {
             return Ok(None);
         }
@@ -333,7 +338,7 @@ impl SignedSessionClient {
                 .and_then(|v| v.as_str())
                 .is_some()
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = lock(&self.state);
             apply_session(&data, &mut state);
             self.save(&state);
             return Ok(None);
@@ -400,7 +405,7 @@ impl SignedSessionClient {
         if grant.is_empty() {
             return Err("exchange_grant called without a grant".into());
         }
-        let install_id = self.state.lock().unwrap().install_id.clone();
+        let install_id = lock(&self.state).install_id.clone();
         let payload = json!({
             "grant": grant,
             "install_id": install_id,
@@ -428,7 +433,7 @@ impl SignedSessionClient {
             .as_str()
             .ok_or("exchange did not return session_secret")?;
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
         apply_session(&data, &mut state);
         self.save(&state);
         Ok(())
@@ -462,12 +467,14 @@ impl SignedSessionClient {
             Some(p) => p.clone(),
             None => return,
         };
-        // Someone else is at it.
-        let Ok(_turn) = self.gate.turn.try_lock() else {
-            return;
+        let _turn = match self.gate.turn.try_lock() {
+            Ok(turn) => turn,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            // Someone else is at it.
+            Err(TryLockError::WouldBlock) => return,
         };
         self.reload();
-        let state = self.state.lock().unwrap();
+        let state = lock(&self.state);
         if !self.authenticated(&state) || !self.should_refresh(&state) {
             return;
         }
@@ -511,7 +518,7 @@ impl SignedSessionClient {
             _ => return warn("the answer is not understood".into()),
         };
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
         if let Some(v) = data["session_id"].as_str() {
             state.session_id = Some(v.into());
         }
@@ -520,6 +527,8 @@ impl SignedSessionClient {
         }
         if let Some(v) = data["expires_at"].as_str() {
             state.expires_at = Some(v.into());
+            // The old one has passed, and would ask for a refresh each time.
+            state.refresh_after = None;
         }
         if let Some(v) = data.get("refresh_after").and_then(|v| v.as_str()) {
             state.refresh_after = Some(v.into());
@@ -540,7 +549,7 @@ impl SignedSessionClient {
 
     fn ensure_session(&self) -> Result<(), String> {
         self.reload();
-        let state = self.state.lock().unwrap();
+        let state = lock(&self.state);
         if !self.authenticated(&state) {
             return Err("not authenticated: call bootstrap/exchange first".into());
         }
@@ -700,20 +709,13 @@ impl SignedSessionClient {
             return json!({"error": "cancelled"});
         }
         if self.ensure_session().is_err() {
-            if !self.scope.interactive {
-                return self.needs_verification();
-            }
-            if let Err(e) = self.verify(&open_in_browser) {
-                if self.is_cancelled() {
-                    return json!({"error": "cancelled"});
-                }
-                iwaks_log::line(iwaks_log::Level::Warn, &format!("verification: {e}"));
-                return json!({"needsVerification": true, "error": e});
+            if let Err(answer) = self.let_in() {
+                return answer;
             }
         }
 
-        // Once more when another call got a new session while this one was
-        // still using the old.
+        // Once more after a refusal: another call may have got a new session
+        // while this one was still using the old, or the user verifies now.
         for again in [false, true] {
             let used = lock(&self.state).session_id.clone();
             let answer = self.send_signed(send_as, &method, path, body, extra_headers);
@@ -723,10 +725,16 @@ impl SignedSessionClient {
             };
             let text = String::from_utf8_lossy(&resp.body);
             if should_clear_session(resp.status, &text) {
-                if self.forget(used.as_deref()) && !again {
-                    continue;
+                let renewed = self.forget(used.as_deref());
+                if again {
+                    return self.needs_verification();
                 }
-                return self.needs_verification();
+                if !renewed {
+                    if let Err(answer) = self.let_in() {
+                        return answer;
+                    }
+                }
+                continue;
             }
             self.scope.unverified.store(false, Ordering::Relaxed);
             if text.contains("\"session_secret\"") {
@@ -735,6 +743,20 @@ impl SignedSessionClient {
             return described(&resp, &text);
         }
         self.needs_verification()
+    }
+
+    /// Let the user verify if this call may ask for it; or what to answer.
+    fn let_in(&self) -> Result<(), Value> {
+        if !self.scope.interactive {
+            return Err(self.needs_verification());
+        }
+        self.verify(&*self.open_url).map_err(|e| {
+            if self.is_cancelled() {
+                return json!({"error": "cancelled"});
+            }
+            iwaks_log::line(iwaks_log::Level::Warn, &format!("verification: {e}"));
+            json!({"needsVerification": true, "error": e})
+        })
     }
 
     fn send_signed(
@@ -835,7 +857,7 @@ impl SignedSessionClient {
         let args: Vec<Value> = serde_json::from_str(args_json).unwrap_or_default();
         let result = match method {
             "status" => {
-                let state = self.state.lock().unwrap();
+                let state = lock(&self.state);
                 json!({
                     "authenticated": self.authenticated(&state),
                     "sessionId": state.session_id,
@@ -859,7 +881,7 @@ impl SignedSessionClient {
             }
             "signedFetch" => {
                 if args.len() < 2 {
-                    let state = self.state.lock().unwrap();
+                    let state = lock(&self.state);
                     return serde_json::to_string(&json!({
                         "authenticated": self.authenticated(&state),
                     }))
@@ -920,7 +942,7 @@ fn described(resp: &crate::net::Response, body: &str) -> Value {
     })
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -928,6 +950,24 @@ fn random_hex(bytes: usize) -> Result<String, String> {
     let mut random = vec![0; bytes];
     getrandom::fill(&mut random).map_err(|e| format!("no random numbers: {e}"))?;
     Ok(hex(&random))
+}
+
+/// Remove the sessions of an extension that is removed itself.
+pub(crate) fn forget_all(owner: &str, data_dir: &Path) -> std::io::Result<()> {
+    let _file = lock(&FILES);
+    let entries = match fs::read_dir(data_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    // An id has no dot, so this is not the start of another one.
+    let start = format!("{owner}.");
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(&start) {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// The saved session, or a new one without a key.
@@ -1445,6 +1485,80 @@ mod tests {
             }
         });
         assert_eq!(*opened.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_download_verifies_again_when_its_session_is_refused() {
+        let server = serve(|request| {
+            let lower = request.to_lowercase();
+            if lower.contains("x-zarz-session: old") {
+                reply("401 Unauthorized", "", "")
+            } else if lower.contains("x-zarz-session: new") {
+                reply("200 OK", "", "{}")
+            } else {
+                // The gateway already knows this computer.
+                reply("200 OK", "", r#"{"session_id":"new","session_secret":"s"}"#)
+            }
+        });
+        let folder = Folder::new("session-again");
+        let mut client = client(&folder, server.url("").as_str().trim_end_matches('/'), "ns");
+        client.scope.interactive = true;
+        save_session(&client, "old");
+        let answer = client.session_call("signedFetch", r#"["GET","/song"]"#);
+        assert!(answer.contains(r#""ok":true"#), "{answer}");
+        // Never without end.
+        assert_eq!(server.hits(), 3);
+    }
+
+    #[test]
+    fn a_refresh_happens_once() {
+        let server = serve(|request| {
+            if request.starts_with("POST /session/refresh") {
+                let session = r#"{"session_id":"new","session_secret":"n",
+                    "expires_at":"2099-01-01T00:00:00.000Z"}"#;
+                reply("200 OK", "", session)
+            } else {
+                assert!(
+                    request.to_lowercase().contains("x-zarz-session: new"),
+                    "{request}"
+                );
+                reply("200 OK", "", "{}")
+            }
+        });
+        let folder = Folder::new("session-refresh");
+        let mut client = client(&folder, server.url("").as_str().trim_end_matches('/'), "ns");
+        client
+            .endpoints
+            .insert("refresh".into(), "/session/refresh".into());
+        sign_in(&client);
+        let mut state = client.state.lock().unwrap();
+        state.refresh_after = Some("2020-01-01T00:00:00.000Z".into());
+        client.save(&state);
+        drop(state);
+        for _ in 0..2 {
+            let answer = client.session_call("signedFetch", r#"["GET","/song"]"#);
+            assert!(answer.contains(r#""ok":true"#), "{answer}");
+        }
+        assert_eq!(server.hits(), 3, "one refresh and two songs");
+        assert_eq!(
+            load(&client.path, &client.context).session_id.as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn a_removed_extension_leaves_no_session() {
+        let folder = Folder::new("session-removed");
+        let mine = client(&folder, "https://example.org/v2", "ns");
+        sign_in(&mine);
+        let sessions = folder.0.join("sessions");
+        fs::write(sessions.join("demo-two.1.session"), "x").unwrap();
+        forget_all("demo", &sessions).unwrap();
+        assert_eq!(
+            folder.files("sessions"),
+            [sessions.join("demo-two.1.session")]
+        );
+        forget_all("demo", &folder.0.join("none")).unwrap();
     }
 
     #[test]

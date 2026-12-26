@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use url::Url;
 
+use crate::mornye::normalize;
 use crate::net::{NetError, Network, Request};
 use crate::sandbox::{Action, CallError, CallOptions, Limits, Report, Sandbox, Storage};
 use crate::store::Runnable;
@@ -130,6 +131,12 @@ impl Runner {
         crate::mornye::verify(manifest)
     }
 
+    /// Remove the sessions [`Self::verify`] and downloads saved for an
+    /// extension, when it is removed itself.
+    pub fn forget_sessions(id: &str) -> std::io::Result<()> {
+        crate::mornye::forget_sessions(id)
+    }
+
     /// Ask what can be downloaded for a song. Like [`Self::search`] otherwise.
     pub fn resolve(
         &self,
@@ -149,7 +156,7 @@ impl Runner {
 
     /// Let an extension made for Mornye save the song itself, into `workspace`
     /// and nowhere else. Returns the file it saved, and the storage to save.
-    /// Blocks for up to [`DOWNLOAD_TIME`]; `cancel` stops it at the next read,
+    /// Blocks for up to [`DOWNLOAD_TIME`]; `cancel` stops it at the next step,
     /// and `report` is told about every one.
     pub fn download(
         &self,
@@ -233,7 +240,7 @@ fn song(item: &Value) -> Option<Song> {
 /// The file the extension says it saved, if it is really inside `workspace`;
 /// otherwise the one file there, as an extension may leave out the name.
 fn saved_file(workspace: &Path, said: &str) -> Option<PathBuf> {
-    let root = clean(workspace);
+    let root = normalize(workspace);
     if !said.trim().is_empty() {
         let asked = Path::new(said);
         let full = if asked.is_absolute() {
@@ -241,7 +248,7 @@ fn saved_file(workspace: &Path, said: &str) -> Option<PathBuf> {
         } else {
             root.join(asked)
         };
-        let path = clean(&full);
+        let path = normalize(&full);
         if path.starts_with(&root) && path.is_file() {
             return Some(path);
         }
@@ -259,22 +266,6 @@ fn saved_file(workspace: &Path, said: &str) -> Option<PathBuf> {
         }
     }
     (found.len() == 1).then(|| found.remove(0))
-}
-
-fn clean(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
 }
 
 fn resolved(answer: &Value, allow_extension_download: bool) -> Result<Resolved, CallError> {

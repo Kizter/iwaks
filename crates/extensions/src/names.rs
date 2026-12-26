@@ -71,7 +71,7 @@ impl TryFrom<String> for SettingKey {
 
     fn try_from(key: String) -> Result<Self, String> {
         let valid = (1..=MAX_ID).contains(&key.len())
-            && key.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+            && key.as_bytes()[0].is_ascii_alphanumeric()
             && key
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
@@ -166,10 +166,10 @@ mod tests {
 
     #[test]
     fn setting_keys_keep_the_camel_case_mornye_uses() {
-        for good in ["token", "homeCountry", "server_url", "a1-B_2"] {
+        for good in ["token", "homeCountry", "server_url", "a1-B_2", "2fa-code"] {
             assert!(SettingKey::try_from(good.to_string()).is_ok(), "{good}");
         }
-        for bad in ["", "_x", "1x", "a b", "a.b", "a/b", "__proto__", "é"] {
+        for bad in ["", "_x", "-x", "a b", "a.b", "a/b", "__proto__", "é"] {
             assert!(SettingKey::try_from(bad.to_string()).is_err(), "{bad}");
         }
     }

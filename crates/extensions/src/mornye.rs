@@ -26,7 +26,7 @@ use crate::manifest::API_VERSION;
 use crate::net::{Method, Network, Request};
 use crate::place::is_device;
 use crate::sandbox::{CallOptions, Received, Report};
-use crate::signed_session::{CallScope, SignedSessionClient, SignedSessionConfig};
+use crate::signed_session::{hex, CallScope, SignedSessionClient, SignedSessionConfig};
 use crate::Manifest;
 
 /// What the functions in `mornye.js` have to know about an extension.
@@ -282,6 +282,11 @@ fn session_config(manifest: &Manifest) -> Result<Option<SignedSessionConfig>, &'
     Ok(Some(config))
 }
 
+/// Remove what [`verify`] and downloads saved for an extension.
+pub(crate) fn forget_sessions(id: &str) -> std::io::Result<()> {
+    crate::signed_session::forget_all(id, &dirs_data().join("signed_sessions"))
+}
+
 pub(crate) fn check_session(manifest: &Manifest) -> Result<(), &'static str> {
     session_config(manifest).map(drop)
 }
@@ -363,7 +368,7 @@ const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_WRITTEN: u64 = 2 * MAX_FILE_BYTES;
 
 /// The path without `.` or `..`, so that it can be compared with the folder.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut clean = PathBuf::new();
     for part in path.components() {
         match part {
@@ -510,28 +515,8 @@ fn read_part(path: &Path, offset: u64, length: u64) -> Result<Vec<u8>, String> {
 }
 
 fn base64(bytes: &[u8]) -> String {
-    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        out.push(LETTERS[(b[0] >> 2) as usize] as char);
-        out.push(LETTERS[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            LETTERS[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            LETTERS[(b[2] & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 /// `[["Name", "value"], …]`
@@ -678,10 +663,6 @@ fn receive(requests: Vec<Request>, file: &mut fs::File, transfer: &Transfer) -> 
         }
     }
     Ok(bytes)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The parts of an address as JSON, or nothing when it is not one.

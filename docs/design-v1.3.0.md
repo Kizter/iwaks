@@ -39,6 +39,11 @@ Nomor melanjutkan `design.md` §3.
 | D25 | Iwaks yang mengunduh dan menulis file, bukan extension | Extension menulis file | Extension tidak perlu akses disk |
 | D26 | UI dikerjakan lebih dulu | Extension dulu | Halaman Repo dan Search tidak dibangun dua kali |
 
+**Amendemen 1.3.2 (pilihan user):**
+
+- **D19:** repo Mornye dan paket `.sflx` kini diterima. Keduanya diterjemahkan ke format Iwaks lalu melewati pemeriksaan yang sama. Pembuka DRM tetap non-goal: lagu terenkripsi ditolak.
+- **D25:** extension Mornye boleh menulis file, tetapi hanya di folder sementara milik satu unduhan. Iwaks tetap yang memeriksa, memberi tag, dan memindahkan lagu ke Library.
+
 ## 4. UI
 
 ### 4.1 Hierarki

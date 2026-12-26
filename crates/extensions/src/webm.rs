@@ -172,7 +172,7 @@ fn opus_to_ogg(data: &[u8]) -> Option<Vec<u8>> {
     let parts = children(data, segment.start, segment.end)?;
 
     let tracks = parts.iter().find(|e| e.id == TRACKS)?;
-    let mut wanted: Option<(u64, Vec<u8>, u8)> = None;
+    let mut wanted: Option<(u64, Vec<u8>)> = None;
     for entry in children(data, tracks.start, tracks.end)? {
         if entry.id != TRACK_ENTRY {
             continue;
@@ -205,13 +205,12 @@ fn opus_to_ogg(data: &[u8]) -> Option<Vec<u8>> {
                     Some(head) if head.len() >= 19 && head.starts_with(b"OpusHead") => head,
                     _ => synth_head(channels),
                 };
-                wanted = Some((number, head, channels));
+                wanted = Some((number, head));
                 break;
             }
         }
     }
-    let (track, head, _) = wanted?;
-    let pre_skip = u64::from(u16::from_le_bytes([head[10], head[11]]));
+    let (track, head) = wanted?;
 
     let mut packets: Vec<&[u8]> = Vec::new();
     for cluster in parts.iter().filter(|e| e.id == CLUSTER) {
@@ -272,12 +271,8 @@ fn opus_to_ogg(data: &[u8]) -> Option<Vec<u8>> {
         samples = samples.checked_add(duration)?;
         let flags = if index == last { 0x04 } else { 0x00 };
         out.extend_from_slice(&ogg_page(
-            packet,
-            pre_skip + samples,
-            flags,
-            serial,
-            seq,
-            &table,
+            packet, // Counts what the player skips at the start as well.
+            samples, flags, serial, seq, &table,
         )?);
         seq += 1;
     }

@@ -25,9 +25,9 @@ use serde::Serialize;
 use crate::net::{Download, NetError, Network, Request};
 use crate::place::{claim, place_for};
 use crate::runner::{self, Choice, Resolved, Runner};
-use crate::sandbox::{Received, Report, Storage};
+use crate::sandbox::{CallError, Received, Report, Storage};
 use crate::store;
-use crate::Manifest;
+use crate::{ExtensionError, Manifest};
 
 const AT_ONCE: usize = 3;
 /// Attempts that get no further before giving up.
@@ -172,6 +172,14 @@ impl From<LibraryError> for Stop {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+enum ResolveError {
+    #[error(transparent)]
+    Extension(#[from] ExtensionError),
+    #[error(transparent)]
+    Call(#[from] CallError),
+}
+
 /// How a download ended.
 #[derive(Debug, Clone)]
 enum Outcome {
@@ -227,9 +235,14 @@ impl Queue {
         queue
     }
 
-    /// What can be downloaded for a song. Blocks for up to 30 seconds.
-    pub fn resolve(&self, extension_id: &str, song_id: &str) -> Result<Resolved, String> {
-        self.0.resolve(extension_id, song_id)
+    /// What can be downloaded for a song, or `None` when the user has to
+    /// verify first. Blocks for up to 30 seconds.
+    pub fn resolve(&self, extension_id: &str, song_id: &str) -> Result<Option<Resolved>, String> {
+        match self.0.resolve(extension_id, song_id) {
+            Ok(resolved) => Ok(Some(resolved)),
+            Err(ResolveError::Call(CallError::NeedsVerification)) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     pub fn list(&self) -> Result<Vec<Item>, LibraryError> {
@@ -394,7 +407,9 @@ impl Inner {
         self.write_outcomes();
         loop {
             let mut running = self.running();
-            if running.len() >= AT_ONCE {
+            // A cancelled one may still wait for a server, but not in the way of
+            // others.
+            if running.values().filter(|j| !j.is_cancelled()).count() >= AT_ONCE {
                 return;
             }
             // An unwritten one would be started again and again.
@@ -462,7 +477,7 @@ impl Inner {
         // Asked again each time: addresses may only work for a while.
         let resolved = self
             .resolve(&song.extension_id, &song.song_id)
-            .map_err(Stop::Failed)?;
+            .map_err(|e| Stop::Failed(e.to_string()))?;
         let choice = resolved
             .options
             .iter()
@@ -487,7 +502,20 @@ impl Inner {
         }
         read_unnamed(&part).map_err(not_music)?;
 
-        let cover = resolved.cover_url.and_then(|url| {
+        // The extension may have had to wait for the user to verify before it
+        // could tell what the song is.
+        let resolved = if choice.url.is_none() && resolved.tags.title.is_empty() {
+            self.resolve(&song.extension_id, &song.song_id)
+                .unwrap_or(resolved)
+        } else {
+            resolved
+        };
+        let found_cover = || song.cover_url.as_deref()?.parse().ok();
+        let cover_url = match manifest.mornye {
+            Some(_) => resolved.cover_url.or_else(found_cover),
+            None => resolved.cover_url,
+        };
+        let cover = cover_url.and_then(|url| {
             let picture = runner::cover(&manifest, &url).unwrap_or_else(|e| {
                 iwaks_log::line(Level::Warn, &format!("no cover for the download: {e}"));
                 None
@@ -537,6 +565,8 @@ impl Inner {
             store::load(&library, &song.extension_id).map_err(|e| Stop::Failed(e.to_string()))?;
         drop(library);
         let before = extension.storage.clone();
+        // Clears what an earlier try got, until the first bytes arrive.
+        (self.notify)(Event::Progress(job.progress(row.id)));
         let saved = self.runner.download(
             extension,
             &song.song_id,
@@ -596,15 +626,12 @@ impl Inner {
         }
     }
 
-    fn resolve(&self, extension_id: &str, song_id: &str) -> Result<Resolved, String> {
-        let library = self.open().map_err(|e| e.to_string())?;
-        let extension = store::load(&library, extension_id).map_err(|e| e.to_string())?;
+    fn resolve(&self, extension_id: &str, song_id: &str) -> Result<Resolved, ResolveError> {
+        let library = self.open().map_err(ExtensionError::from)?;
+        let extension = store::load(&library, extension_id)?;
         drop(library);
         let before = extension.storage.clone();
-        let (resolved, storage) = self
-            .runner
-            .resolve(extension, song_id)
-            .map_err(|e| e.to_string())?;
+        let (resolved, storage) = self.runner.resolve(extension, song_id)?;
         self.keep_storage(extension_id, &before, &storage);
         Ok(resolved)
     }
@@ -616,7 +643,7 @@ impl Inner {
         let saved = self
             .open()
             .map_err(Into::into)
-            .and_then(|l| store::save_storage(&l, extension_id, storage));
+            .and_then(|l| store::save_changes(&l, extension_id, before, storage));
         if let Err(e) = saved {
             iwaks_log::line(Level::Warn, &format!("extension storage: {e}"));
         }
@@ -1198,7 +1225,7 @@ mod tests {
         // No tags, so the file can be compared byte for byte.
         let row = w.library().add_download(&w.song("a")).unwrap();
         let row = w.library().download(row).unwrap().unwrap();
-        let choice = w.queue.resolve("demo", "a").unwrap().options.remove(0);
+        let choice = w.queue.0.resolve("demo", "a").unwrap().options.remove(0);
         fs::create_dir_all(w.music()).unwrap();
         let domains = crate::testing::manifest(&["127.0.0.1"], true);
         w.queue

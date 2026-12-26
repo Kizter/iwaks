@@ -174,6 +174,18 @@ describe("choosing a quality (issue #50)", () => {
     expect(await dialog.findByRole("alert")).toHaveTextContent("no Music folder");
     expect(dialog.getByRole("button", { name: "Download" })).toBeEnabled();
   });
+
+  it("lets the user verify before choosing a quality", async () => {
+    m.getDownloadOptions.mockResolvedValueOnce(null).mockResolvedValue([option("flac")]);
+    m.verifyExtension.mockRejectedValueOnce("nobody finished it").mockResolvedValue(undefined);
+    await searchFor("dark");
+    const dialog = await open();
+    await userEvent.click(await dialog.findByRole("button", { name: "Verify in browser" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("nobody finished it");
+    await userEvent.click(dialog.getByRole("button", { name: "Verify in browser" }));
+    expect(await dialog.findByRole("button", { name: "Download" })).toBeEnabled();
+    expect(m.verifyExtension).toHaveBeenCalledWith("one");
+  });
 });
 
 describe("the download list (issue #50)", () => {
