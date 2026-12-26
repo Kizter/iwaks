@@ -16,6 +16,7 @@ use iwaks_core::track::{AudioMetadata, TagEdits};
 
 use crate::fill::Temporary;
 use crate::flac::Flac;
+use crate::mp4::restore_offsets;
 use crate::read::read_metadata;
 use crate::TagError;
 
@@ -88,6 +89,9 @@ pub fn write_metadata(path: &Path, meta: &AudioMetadata) -> Result<(), TagError>
     fs::copy(path, &new.0)?;
     let mut out = OpenOptions::new().read(true).write(true).open(&new.0)?;
     tagged.save_to(&mut out, WriteOptions::default())?;
+    if tagged.file_type() == FileType::Mp4 {
+        restore_offsets(path, &mut out)?;
+    }
     out.sync_all()?;
     drop(out);
     replace(path, &new.0)

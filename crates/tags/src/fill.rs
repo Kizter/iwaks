@@ -17,6 +17,7 @@ use lofty::probe::Probe;
 use lofty::tag::Tag;
 
 use crate::flac::{Flac, MAX_BLOCK, PICTURE};
+use crate::mp4::restore_offsets;
 use crate::write::primary_tag_type;
 use crate::TagError;
 
@@ -195,6 +196,9 @@ fn fill_other(
     let mut out: File = OpenOptions::new().read(true).write(true).open(new)?;
     // Only this tag: others, such as an old ID3v1, are left as they are.
     tag.save_to(&mut out, WriteOptions::default())?;
+    if file.file_type() == FileType::Mp4 {
+        restore_offsets(path, &mut out)?;
+    }
     out.sync_all()?;
     Ok(true)
 }

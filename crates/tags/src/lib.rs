@@ -5,6 +5,7 @@ pub mod cover;
 pub mod fill;
 mod flac;
 pub mod lyrics;
+mod mp4;
 pub mod read;
 pub mod write;
 
