@@ -347,7 +347,7 @@ fn migration_from_v1_preserves_tracks_and_adds_playlists() {
             "DROP TABLE IF EXISTS playlist_tracks;
              DROP TABLE IF EXISTS playlists;
              DROP TABLE downloads; DROP TABLE extension_settings; DROP TABLE extensions; DROP TABLE repos; DROP TABLE play_history;
-             ALTER TABLE tracks DROP COLUMN added_at;
+             ALTER TABLE tracks DROP COLUMN added_at; ALTER TABLE cover_cache DROP COLUMN checked_at;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -369,7 +369,7 @@ fn migration_from_v1_preserves_tracks_and_adds_playlists() {
         .conn()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 7, "a v1 library lands on the current schema");
+    assert_eq!(version, 8, "a v1 library lands on the current schema");
 }
 
 // ---------- bulk add (save-as-playlist, M4 slice 2) ----------

@@ -14,16 +14,63 @@
 //! leave the store. It asserts that a *known* release is still reachable and
 //! still yields a 600px artwork URL.
 
-use iwaks_cover::{lookup, lookup_chain, CoverProvider, YtMusic};
+use iwaks_cover::{lookup, lookup_chain, CoverProvider, Song, YtMusic};
 
 /// A release that has been on the store for years, used as the canary.
-const ARTIST: &str = "Crayon Case";
-const ALBUM: &str = "Surabaya";
+const KNOWN: Song<'_> = Song {
+    artist: "Crayon Case",
+    album: "Surabaya",
+    title: "Surabaya",
+};
+
+/// Real tags from a library whose covers were not found before 1.3.3: release
+/// types, several artists, Japanese names.
+#[test]
+#[ignore = "performs real network requests"]
+fn covers_that_used_to_be_missed_are_found() {
+    let mut missed = Vec::new();
+    for (artist, album, title) in [
+        ("Ado", "Odo - Single", "Odo"),
+        ("Porter Robinson, Madeon", "Shelter", "Shelter"),
+        (
+            "jon-YAKITORY",
+            "Rasen (feat. Ado) - Single",
+            "Rasen (feat. Ado)",
+        ),
+        ("Green Day", "American Idiot", "American Idiot"),
+        ("Green Day", "Dookie", "Basket Case"),
+        ("ヨルシカ", "晴る", "晴る"),
+        (
+            "ヨルシカ",
+            "だから僕は音楽を辞めた",
+            "だから僕は音楽を辞めた",
+        ),
+        (
+            "ClariS",
+            "ClariS 10th Anniversary BEST - Green Star -",
+            "Connect",
+        ),
+    ] {
+        let song = Song {
+            artist,
+            album,
+            title,
+        };
+        let found = lookup_chain(&song);
+        println!("{artist} / {album}: {found:?}");
+        if !matches!(found, Ok(Some(_))) {
+            missed.push(album);
+        }
+        // Apple allows about twenty requests a minute.
+        std::thread::sleep(std::time::Duration::from_secs(4));
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
 
 #[test]
 #[ignore = "performs a real network request"]
 fn a_known_album_resolves_to_a_reachable_600px_artwork_url() {
-    let found = lookup(ARTIST, ALBUM)
+    let found = lookup(&KNOWN)
         .expect("lookup should be answerable")
         .expect("this release should still be listed");
 
@@ -41,7 +88,7 @@ fn a_known_album_resolves_to_a_reachable_600px_artwork_url() {
 #[test]
 #[ignore = "performs a real network request"]
 fn the_upscaled_url_actually_serves_an_image() {
-    let found = lookup(ARTIST, ALBUM)
+    let found = lookup(&KNOWN)
         .expect("answerable")
         .expect("this release should still be listed");
     let response = ureq::get(&found)
@@ -64,10 +111,11 @@ fn an_album_absent_from_the_store_is_an_answer_not_an_error() {
     // The distinction the cover cache depends on: `Ok(None)` gets remembered as
     // "no cover for this album", while `Err` must stay retryable. A release the
     // store has never heard of is the first case.
-    let outcome = lookup(
-        "Zzzqqx Nonexistent Artist 9f3a",
-        "Zzzqqx Nonexistent Album 9f3a",
-    );
+    let outcome = lookup(&Song {
+        artist: "Zzzqqx Nonexistent Artist 9f3a",
+        album: "Zzzqqx Nonexistent Album 9f3a",
+        title: "",
+    });
     assert!(
         matches!(outcome, Ok(None)),
         "expected a settled \"no match\", got {outcome:?}"
@@ -80,13 +128,13 @@ fn an_album_absent_from_the_store_is_an_answer_not_an_error() {
 #[test]
 #[ignore = "performs a real network request"]
 fn the_youtube_music_provider_answers_a_request() {
-    let outcome = YtMusic.lookup(ARTIST, ALBUM);
+    let outcome = YtMusic.lookup(&KNOWN);
     match outcome {
         Ok(Some(url)) => {
             assert!(url.starts_with("https://"), "artwork URL: {url}");
             println!("youtube music artwork: {url}");
         }
-        Ok(None) => println!("youtube music answered with no match for {ARTIST} - {ALBUM}"),
+        Ok(None) => println!("youtube music answered with no match for {KNOWN:?}"),
         Err(e) => panic!("the provider must answer, not fail: {e}"),
     }
 }
@@ -96,10 +144,10 @@ fn the_youtube_music_provider_answers_a_request() {
 #[test]
 #[ignore = "performs a real network request"]
 fn the_chain_resolves_a_known_album_through_itunes() {
-    let chained = lookup_chain(ARTIST, ALBUM)
+    let chained = lookup_chain(&KNOWN)
         .expect("chain should be answerable")
         .expect("this release should still be listed");
-    let itunes = lookup(ARTIST, ALBUM)
+    let itunes = lookup(&KNOWN)
         .expect("lookup should be answerable")
         .expect("this release should still be listed");
     assert_eq!(

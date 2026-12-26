@@ -88,12 +88,8 @@ fn cover_for_tick(
     db_path: &Path,
 ) -> Option<String> {
     let track = state.current.as_ref()?;
-    let (artist, album) = (
-        track.artist.clone().unwrap_or_default(),
-        track.album.clone().unwrap_or_default(),
-    );
     let key = if enabled {
-        iwaks_cover::album_key(Some(&artist), Some(&album))
+        iwaks_cover::cover_key(&cover::song_of(track))
     } else {
         String::new()
     };
@@ -101,7 +97,7 @@ fn cover_for_tick(
         cover::CoverAction::Known(url) => url,
         cover::CoverAction::Waiting => None,
         cover::CoverAction::Start => {
-            cover::resolve_in_background(db_path.to_path_buf(), memo.clone(), key, artist, album);
+            cover::resolve_in_background(db_path.to_path_buf(), memo.clone(), key, track.clone());
             None
         }
     }

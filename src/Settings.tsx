@@ -407,7 +407,7 @@ export default function Settings({
           <Row
             id="set-online-cover"
             title="Album art on Discord"
-            note="Shows the real cover in your Discord status instead of the Iwaks logo. To find it, Iwaks sends the artist and album name to Apple's iTunes search, once per album."
+            note="Shows the real cover in your Discord status instead of the Iwaks logo. To find it, Iwaks sends the artist, album and song name to Apple's iTunes search, then to YouTube Music, once per album."
           >
             <Switch
               labelledBy="set-online-cover"

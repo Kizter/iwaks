@@ -7,7 +7,7 @@
 //! question (`Err`: the provider could not be reached). Only the former may be
 //! cached as "this album has no cover".
 
-use crate::{ytmusic, CoverError};
+use crate::{ytmusic, CoverError, Song};
 
 /// One album-art source.
 pub trait CoverProvider {
@@ -15,7 +15,7 @@ pub trait CoverProvider {
     fn name(&self) -> &'static str;
 
     /// `Ok(Some(url))` found, `Ok(None)` a settled miss, `Err` retryable.
-    fn lookup(&self, artist: &str, album: &str) -> Result<Option<String>, CoverError>;
+    fn lookup(&self, song: &Song<'_>) -> Result<Option<String>, CoverError>;
 }
 
 /// Apple's iTunes Search API — the default provider.
@@ -27,8 +27,8 @@ impl CoverProvider for Itunes {
         "iTunes"
     }
 
-    fn lookup(&self, artist: &str, album: &str) -> Result<Option<String>, CoverError> {
-        crate::lookup(artist, album)
+    fn lookup(&self, song: &Song<'_>) -> Result<Option<String>, CoverError> {
+        crate::lookup(song)
     }
 }
 
@@ -41,8 +41,8 @@ impl CoverProvider for YtMusic {
         "YouTube Music"
     }
 
-    fn lookup(&self, artist: &str, album: &str) -> Result<Option<String>, CoverError> {
-        ytmusic::lookup(artist, album)
+    fn lookup(&self, song: &Song<'_>) -> Result<Option<String>, CoverError> {
+        ytmusic::lookup(song)
     }
 }
 
@@ -64,10 +64,10 @@ impl CoverProvider for Fallback {
         "fallback"
     }
 
-    fn lookup(&self, artist: &str, album: &str) -> Result<Option<String>, CoverError> {
+    fn lookup(&self, song: &Song<'_>) -> Result<Option<String>, CoverError> {
         let mut failure = None;
         for provider in &self.providers {
-            match provider.lookup(artist, album) {
+            match provider.lookup(song) {
                 Ok(Some(url)) => return Ok(Some(url)),
                 Ok(None) => {}
                 Err(err) => failure = Some(err),
@@ -109,7 +109,7 @@ mod tests {
             "fake"
         }
 
-        fn lookup(&self, _artist: &str, _album: &str) -> Result<Option<String>, CoverError> {
+        fn lookup(&self, _song: &Song<'_>) -> Result<Option<String>, CoverError> {
             self.calls.set(self.calls.get() + 1);
             match &self.answer {
                 Ok(found) => Ok(found.clone()),
@@ -117,6 +117,12 @@ mod tests {
             }
         }
     }
+
+    const SONG: Song<'_> = Song {
+        artist: "A",
+        album: "B",
+        title: "C",
+    };
 
     fn hit(url: &str) -> Result<Option<String>, ()> {
         Ok(Some(url.to_string()))
@@ -136,7 +142,7 @@ mod tests {
         let calls = Rc::new(Cell::new(0));
         let chain = chain(&calls, &[hit("https://a"), hit("https://b")]);
         assert_eq!(
-            chain.lookup("A", "B").expect("answered").as_deref(),
+            chain.lookup(&SONG).expect("answered").as_deref(),
             Some("https://a")
         );
         assert_eq!(calls.get(), 1, "chain must stop at the first hit");
@@ -147,7 +153,7 @@ mod tests {
         let calls = Rc::new(Cell::new(0));
         let chain = chain(&calls, &[Ok(None), hit("https://b")]);
         assert_eq!(
-            chain.lookup("A", "B").expect("answered").as_deref(),
+            chain.lookup(&SONG).expect("answered").as_deref(),
             Some("https://b")
         );
         assert_eq!(calls.get(), 2);
@@ -157,7 +163,7 @@ mod tests {
     fn all_misses_are_a_settled_miss() {
         let calls = Rc::new(Cell::new(0));
         let chain = chain(&calls, &[Ok(None), Ok(None)]);
-        assert_eq!(chain.lookup("A", "B").expect("answered"), None);
+        assert_eq!(chain.lookup(&SONG).expect("answered"), None);
         assert_eq!(calls.get(), 2);
     }
 
@@ -167,10 +173,7 @@ mod tests {
         // matched, so this must not become a cached miss.
         let calls = Rc::new(Cell::new(0));
         let chain = chain(&calls, &[Ok(None), Err(())]);
-        assert!(matches!(
-            chain.lookup("A", "B"),
-            Err(CoverError::Request(_))
-        ));
+        assert!(matches!(chain.lookup(&SONG), Err(CoverError::Request(_))));
     }
 
     #[test]
@@ -178,7 +181,7 @@ mod tests {
         let calls = Rc::new(Cell::new(0));
         let chain = chain(&calls, &[Err(()), hit("https://b")]);
         assert_eq!(
-            chain.lookup("A", "B").expect("answered").as_deref(),
+            chain.lookup(&SONG).expect("answered").as_deref(),
             Some("https://b")
         );
     }
