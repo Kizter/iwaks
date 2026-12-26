@@ -53,6 +53,7 @@ const song = (title: string, over: Partial<FoundSong> = {}): FoundSong => ({
 const answer = (nextPage: number | null, ...songs: FoundSong[]): SearchAnswer => ({
   items: songs,
   nextPage,
+  needsVerification: false,
 });
 const tracks = Array.from(
   { length: 7 },
@@ -182,6 +183,28 @@ describe("search page (issue #47)", () => {
     expect(await one.findByText("2 songs for “x”")).toBeInTheDocument();
     expect(m.searchExtension.mock.calls.map((c) => c[2])).toEqual([1, 2, 2]);
     expect(one.queryByRole("button", { name: /More|Retry/ })).toBeNull();
+  });
+
+  it("lets the user verify in the browser, then searches", async () => {
+    m.getExtensions.mockResolvedValue(installed("One"));
+    m.searchExtension.mockResolvedValueOnce({ ...answer(null), needsVerification: true });
+    m.verifyExtension.mockRejectedValueOnce("nobody finished it");
+    render(<Host />);
+    await userEvent.type(box(), "x{Enter}");
+    const one = await group("One");
+    await userEvent.click(await one.findByRole("button", { name: "Verify in browser" }));
+    expect(await one.findByRole("alert")).toHaveTextContent("nobody finished it");
+
+    const browser = later<void>();
+    m.verifyExtension.mockReturnValueOnce(browser.promise);
+    m.searchExtension.mockResolvedValueOnce(answer(null, song("A")));
+    await userEvent.click(one.getByRole("button", { name: "Verify in browser" }));
+    expect(one.getByRole("status")).toHaveTextContent("Finish the verification in your browser");
+    expect(one.queryByRole("alert")).toBeNull();
+    await act(async () => browser.resolve());
+    expect(await one.findByText("A")).toBeInTheDocument();
+    expect(one.queryByRole("button", { name: /Verify|Open the page/ })).toBeNull();
+    expect(m.verifyExtension).toHaveBeenCalledWith("One");
   });
 
   it("keeps the results while another menu is open", async () => {

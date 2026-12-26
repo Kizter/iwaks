@@ -490,6 +490,20 @@ body {
   transition: transform 180ms ease-out;
 }
 
+/* Under way, but nobody can say how far. */
+.progress-bar.is-working .progress-fill {
+  width: 40%;
+  animation: progress-working 1.3s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+@keyframes progress-working {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
 .progress-label {
   font-size: var(--font-md);
   color: var(--text-dim);
@@ -3157,5 +3171,21 @@ input[type="range"]:disabled {
   }
   .progress-fill {
     transition: none;
+  }
+  .progress-bar.is-working .progress-fill {
+    width: 100%;
+    animation: progress-breathing 2s ease-in-out infinite alternate;
+  }
+}
+
+/* For `prefers-reduced-motion`: still alive, without anything moving. */
+@keyframes progress-breathing {
+  from {
+    transform: none;
+    opacity: 0.25;
+  }
+  to {
+    transform: none;
+    opacity: 0.6;
   }
 }

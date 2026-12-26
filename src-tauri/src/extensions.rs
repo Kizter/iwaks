@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use iwaks_extensions::runner::{self, SearchPage};
+use iwaks_extensions::runner::{self, Runner, SearchPage};
 use iwaks_extensions::store::{self, Pending, Repo, SettingState};
 use iwaks_extensions::{ExtensionError, Manifest, Url, Version};
 use iwaks_library::db::Library;
@@ -242,6 +242,18 @@ pub async fn search_extension(
             store::save_storage(&open(&db_path)?, &id, &storage).map_err(text)?;
         }
         Ok(page)
+    })
+    .await
+}
+
+/// Open the page where the user proves to be human, for an extension that needs
+/// it, and wait until they did.
+#[tauri::command]
+pub async fn verify_extension(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let db_path = state.db_path.clone();
+    waiting(move || {
+        let manifest = store::load(&open(&db_path)?, &id).map_err(text)?.manifest;
+        Runner::verify(&manifest)
     })
     .await
 }

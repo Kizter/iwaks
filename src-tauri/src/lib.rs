@@ -1170,6 +1170,7 @@ pub fn run() {
             extensions::get_extension_settings,
             extensions::set_extension_setting,
             extensions::search_extension,
+            extensions::verify_extension,
             extensions::get_extension_cover,
             downloads::get_download_options,
             downloads::add_download,

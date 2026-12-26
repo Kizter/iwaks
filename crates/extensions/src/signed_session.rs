@@ -87,6 +87,8 @@ pub struct CallScope {
     /// Whether the browser may be opened. Only for a download: the user did
     /// not ask for a verification page by typing a search.
     pub interactive: bool,
+    /// Set when a request needs the user to verify first.
+    pub unverified: Arc<AtomicBool>,
 }
 
 /// A gateway signed-session client.  Thread-safe; methods are `&self`.
@@ -504,6 +506,23 @@ impl SignedSessionClient {
         ])
     }
 
+    /// Make sure there is a session, with the user's help if need be.
+    pub fn verify(&self) -> Result<(), String> {
+        if self.ensure_session().is_ok() {
+            return Ok(());
+        }
+        self.authenticate_interactive(&|url| {
+            if let Err(why) = open_in_browser(url) {
+                iwaks_log::line(iwaks_log::Level::Warn, &why);
+            }
+        })
+    }
+
+    fn needs_verification(&self) -> Value {
+        self.scope.unverified.store(true, Ordering::Relaxed);
+        json!({"needsVerification": true, "error": "Verification required"})
+    }
+
     // ─── signed request ───
 
     /// Send a signed HTTP request.  Returns the response as a JSON value
@@ -527,13 +546,9 @@ impl SignedSessionClient {
         }
         if self.ensure_session().is_err() {
             if !self.scope.interactive {
-                return json!({"needsVerification": true, "error": "Verification required"});
+                return self.needs_verification();
             }
-            if let Err(e) = self.authenticate_interactive(&|url| {
-                if let Err(why) = open_in_browser(url) {
-                    iwaks_log::line(iwaks_log::Level::Warn, &why);
-                }
-            }) {
+            if let Err(e) = self.verify() {
                 if self.scope.cancel.load(Ordering::Relaxed) {
                     return json!({"error": "cancelled"});
                 }
@@ -586,6 +601,12 @@ impl SignedSessionClient {
             .network
             .fetch(req, FETCH_LIMIT, self.within(REQUEST_TIME));
         let outcome = match &result {
+            // Why it was refused is in the answer.
+            Ok(r) if r.status >= 400 => {
+                let body = String::from_utf8_lossy(&r.body);
+                let why: String = body.chars().take(200).collect();
+                format!("HTTP {} {why:?}", r.status)
+            }
             Ok(r) => format!("HTTP {}", r.status),
             Err(e) => e.to_string(),
         };
@@ -612,7 +633,7 @@ impl SignedSessionClient {
             state.expires_at = None;
             state.refresh_after = None;
             self.save(&state);
-            return json!({"needsVerification": true, "error": "Verification required"});
+            return self.needs_verification();
         }
 
         let ok = (200..300).contains(&status);
@@ -1099,6 +1120,7 @@ mod tests {
                 deadline: Instant::now() + Duration::from_secs(10),
                 cancel: Arc::default(),
                 interactive: false,
+                unverified: Arc::default(),
             },
         )
     }
@@ -1170,6 +1192,7 @@ mod tests {
         let answer: Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(answer["needsVerification"], true);
         assert_eq!(answer["error"], "Verification required");
+        assert!(client.scope.unverified.load(Ordering::Relaxed));
     }
 
     fn get(port: u16, path: &str) -> String {

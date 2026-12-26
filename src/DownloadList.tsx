@@ -153,7 +153,7 @@ function summary(items: DownloadItem[]): string {
 }
 
 function Phase({ item, progress }: { item: DownloadItem; progress: DownloadProgress }) {
-  const { received, total } = progress;
+  const { received, total, percent } = progress;
   switch (item.phase) {
     case "queued":
       return <span className="track-sub">Waiting</span>;
@@ -170,23 +170,31 @@ function Phase({ item, progress }: { item: DownloadItem; progress: DownloadProgr
     case "failed":
       return <span className="download-error">{item.error ?? "It could not be downloaded."}</span>;
     case "downloading": {
-      if (received === 0) return <span className="track-sub">Starting…</span>;
-      if (total === null) return <span className="track-sub">{formatBytes(received)}</span>;
-      const share = Math.min(1, received / total);
+      // `null`: under way, but nobody can say how far.
+      const share = total ? Math.min(1, received / total) : percent === null ? null : percent / 100;
       return (
         <span className="download-progress">
           <span
-            className="progress-bar"
+            className={share === null ? "progress-bar is-working" : "progress-bar"}
             role="progressbar"
             aria-label={`Downloading ${item.title}`}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={Math.floor(share * 100)}
+            aria-valuenow={share === null ? undefined : Math.floor(share * 100)}
           >
-            <span className="progress-fill" style={{ transform: `scaleX(${share})` }} />
+            <span
+              // A new one, so that it does not slide back from where it was.
+              key={share === null ? "working" : "share"}
+              className="progress-fill"
+              style={share === null ? undefined : { transform: `scaleX(${share})` }}
+            />
           </span>
           <span className="progress-label">
-            {formatBytes(received)} of {formatBytes(total)}
+            {received === 0
+              ? "Preparing…"
+              : total
+                ? `${formatBytes(received)} of ${formatBytes(total)}`
+                : formatBytes(received)}
           </span>
         </span>
       );

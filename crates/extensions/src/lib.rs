@@ -15,6 +15,7 @@
 
 mod address;
 pub mod downloads;
+mod fmp4;
 mod manifest;
 mod mornye;
 mod names;

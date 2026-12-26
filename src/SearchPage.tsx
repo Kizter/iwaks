@@ -120,6 +120,7 @@ export function SearchPage({
                   stateOf={(song) => downloads.stateOf(source.id, song.id)}
                   onDownload={(song) => setWanted({ source, song })}
                   onMore={() => search.more(source.id)}
+                  onVerify={() => search.verify(source.id)}
                 />
               )
             );
@@ -226,6 +227,7 @@ function SourceSection({
   stateOf,
   onDownload,
   onMore,
+  onVerify,
 }: {
   source: ExtensionManifest;
   query: string;
@@ -233,11 +235,16 @@ function SourceSection({
   stateOf: (song: FoundSong) => DownloadPhase | null;
   onDownload: (song: FoundSong) => void;
   onMore: () => void;
+  onVerify: () => void;
 }) {
-  const { songs, loading, error, nextPage } = found;
+  const { songs, loading, error, nextPage, verify } = found;
   const status = loading
     ? `Searching for “${query}”. This can take up to half a minute.`
-    : error
+    : verify === "waiting"
+      ? "Finish the verification in your browser. The search then goes on by itself."
+      : verify === "needed"
+        ? `${source.name} wants to know that you are human before it can be searched.`
+        : error
       ? ""
       : songs.length === 0
         ? `Nothing found for “${query}”.`
@@ -280,7 +287,12 @@ function SourceSection({
           {error}
         </p>
       )}
-      {!loading && (error || nextPage !== null) && (
+      {verify && (
+        <button type="button" className="btn-ghost search-more" onClick={onVerify}>
+          {verify === "waiting" ? "Open the page again" : "Verify in browser"}
+        </button>
+      )}
+      {!loading && !verify && (error || nextPage !== null) && (
         <button type="button" className="btn-ghost search-more" onClick={onMore}>
           {error ? "Retry" : "More results"}
         </button>

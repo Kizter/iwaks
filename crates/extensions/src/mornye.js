@@ -6,8 +6,8 @@
 // An extension that can download gets one folder of its own for each download
 // (`file.*` only reaches inside it) and is called the Mornye way. One that
 // declares a `signedSession` has its requests signed in Rust (see
-// `signed_session.rs`), so its key never gets here. OAuth, FFmpeg and HLS
-// segments are left out on purpose, each with a clear error instead. An
+// `signed_session.rs`), so its key never gets here. OAuth, FFmpeg and
+// decryption are left out on purpose, each with a clear error instead. An
 // extension that needs them can still search.
 (function (native, options, settings) {
   const { parse, stringify } = JSON;
@@ -486,7 +486,13 @@
   globalThis.file = {
     download: (url, path, options) =>
       fileCall("download", [text(url), text(path), withHeaders(options)]),
-    downloadSegments: () => ({ success: false, error: onlyMornye("HLS segments") }),
+    // Each is an address, or `{ url, headers }`.
+    downloadSegments: (segments, path, options) =>
+      fileCall("downloadSegments", [
+        Array.from(segments ?? [], (s) => (isObject(s) ? [text(s.url), withHeaders(s)] : [text(s), []])),
+        text(path),
+        withHeaders(options),
+      ]),
     exists: (path) => {
       try {
         return native.file("exists", stringify([text(path)])) === "true";
@@ -524,14 +530,18 @@
     delete: (path) => fileSaid("delete", text(path)),
     getSize: (path) => {
       try {
-        return Number(native.file("getSize", stringify([text(path)]))) || 0;
-      } catch {
-        return 0;
+        return { success: true, size: Number(native.file("getSize", stringify([text(path)]))) };
+      } catch (error) {
+        return { success: false, error: text(error?.message ?? error) };
       }
     },
     transformPatternedBlocks: () => ({ success: false, error: onlyMornye("decrypting a file") }),
   };
-  globalThis.ffmpeg = { getInfo: fileError, convert: fileError, execute: fileError };
+  // Copying the sound as it is only changes the file around it, and Iwaks plays
+  // joined segments without that.
+  const convert = (from, to, options) =>
+    options?.codec === "copy" ? globalThis.file.move(from, to) : fileError();
+  globalThis.ffmpeg = { getInfo: fileError, convert, execute: fileError };
 
   // ---------- from Mornye's answers to Iwaks' ----------
 
@@ -659,16 +669,18 @@
   const download = async ({ id, quality, path }) => {
     await start();
     if (typeof extension.download !== "function") throw new Error(CANNOT_DOWNLOAD);
-    const progress = (value) => {
-      const fraction = Number(value) || 0;
-      native.progress?.(fraction > 1 ? fraction / 100 : fraction);
-    };
+    // Iwaks counts the bytes itself. What extensions report mixes in guesses
+    // about how long a server will take.
+    const progress = () => {};
     // No prepared context: what `getTrack` gives is shaped for the page, and
     // some services need their own raw record to find the stream.
     const answer = await extension.download(id, quality, text(path), progress, {});
     if (!isObject(answer)) throw new Error(CANNOT_DOWNLOAD);
     if (answer.success !== true) {
       throw new Error(text(answer.error_message ?? answer.error ?? logged ?? CANNOT_DOWNLOAD));
+    }
+    if (answer.decryption || answer.decryption_key) {
+      throw new Error("this song only comes encrypted, and Iwaks does not decrypt songs");
     }
     return {
       path: text(answer.file_path || answer.path || path),

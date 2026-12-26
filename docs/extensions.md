@@ -220,9 +220,11 @@ same limits and the same rule that only listed domains can be reached.
 | `getDownloadUrl` | Asked once for each of the `qualityOptions`, with the `preparedContext` of its `getTrack` result. With no `qualityOptions`, one `DEFAULT` quality is asked for. |
 | `download` | Asked when `getDownloadUrl` gave no address, inside a folder of its own for that download. Each quality can then download the song itself. |
 | WebM/Opus output | Turned into Ogg/Opus, so the library can play it. |
-| `file` | Works only inside that download's folder: `download`, `exists`, `read`, `readBytes`, `write`, `writeBytes`, `copy`, `move`, `delete` and `getSize`. `downloadSegments` fails with a message. |
+| `file` | Works only inside that download's folder: `download`, `exists`, `read`, `readBytes`, `write`, `writeBytes`, `copy`, `move`, `delete` and `getSize`. `downloadSegments` joins plain segments, one after another. |
 | `signedSession`, `session` | There: `signedFetch`, `status`, `clear` and `completeGrant`, for `GET` and `POST`. See below. Without `signedSession` in the manifest they fail with a message. |
-| FFmpeg, OAuth | Not there. Each function exists and fails with a message that says so. An extension that needs them, such as with HLS streams, cannot download. |
+| FFmpeg, OAuth | Not there. Each function exists and fails with a message that says so. Only `ffmpeg.convert` with `codec: "copy"` works: it moves the file as it is. |
+| `utils.decrypt`, `file.transformPatternedBlocks`, a `decryption` in the answer | Not there. Songs that arrive encrypted cannot be downloaded. |
+| `onProgress` | Never called. Iwaks counts the bytes itself. |
 | `http`, `fetch`, `URL`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `TextDecoder`, `console` | There, as Mornye documents them. `fetch` answers at once, like theirs. |
 | `storage`, `credentials` | `storage` is kept between calls as for Iwaks. `credentials` last one call, so no token is written to disk in the clear. |
 | `utils` | `md5`, `sha256`, `hmacSHA1`, `hmacSHA256`, `hmacSHA256Base64`, `base64Encode`, `base64Decode`, `parseJSON`, `stringifyJSON`, `sleep` and the rest are there; `encrypt` and `generateKey` fail with a message. |
@@ -243,7 +245,8 @@ signed. Iwaks signs them outside the sandbox, so the script never sees the key.
 
 - The first download opens a page in the browser, where the user proves to be
   human. Iwaks waits up to five minutes; cancelling the download ends the wait.
-  A search never opens the browser.
+  A search never opens the browser by itself. When it needs a session, the Search
+  page offers a *Verify in browser* button.
 - The session is kept in `%APPDATA%\com.iwaks.app\signed_sessions`, encrypted
   with the Windows account's key like a secret setting. It is renewed while it is
   used. Deleting the file means verifying again.

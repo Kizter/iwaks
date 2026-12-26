@@ -243,6 +243,8 @@ export interface FoundSong {
 export interface SearchAnswer {
   items: FoundSong[];
   nextPage: number | null;
+  /** Nothing was searched: the user has to verify in the browser first. */
+  needsVerification: boolean;
 }
 
 // ---------- downloads (issue #50) ----------
@@ -281,6 +283,8 @@ export interface DownloadProgress {
   id: number;
   received: number;
   total: number | null;
+  /** Instead of `total`, for a file in many pieces. */
+  percent: number | null;
 }
 
 export interface DownloadItem extends DownloadProgress, Omit<WantedSong, "optionId"> {

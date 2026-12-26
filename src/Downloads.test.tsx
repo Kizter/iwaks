@@ -52,6 +52,7 @@ const item = (id: number, over: Partial<DownloadItem> = {}): DownloadItem => ({
   error: null,
   received: 0,
   total: null,
+  percent: null,
   trackId: null,
   ...over,
 });
@@ -102,7 +103,7 @@ beforeEach(() => {
       },
     ],
   });
-  m.searchExtension.mockResolvedValue({ items: [found], nextPage: null });
+  m.searchExtension.mockResolvedValue({ items: [found], nextPage: null, needsVerification: false });
   m.getDownloads.mockResolvedValue([]);
   m.getDownloadedSongs.mockResolvedValue([]);
   m.listenDownloads.mockImplementation(async (on) => {
@@ -191,12 +192,17 @@ describe("the download list (issue #50)", () => {
     expect((await results()).getByText("Waiting")).toBeInTheDocument();
 
     await becomes([item(1, { ...song, phase: "downloading" })]);
-    expect((await list()).getByText("Starting…")).toBeInTheDocument();
-    act(() => progressed({ id: 1, received: 12.5 * MB, total: 50 * MB }));
-    const bar = (await list()).getByRole("progressbar", { name: "Downloading Dark Star" });
-    expect(bar).toHaveAttribute("aria-valuenow", "25");
+    const bar = async () =>
+      (await list()).getByRole("progressbar", { name: "Downloading Dark Star" });
+    expect((await list()).getByText("Preparing…")).toBeInTheDocument();
+    expect(await bar()).not.toHaveAttribute("aria-valuenow");
+    act(() => progressed({ id: 1, received: 12.5 * MB, total: 50 * MB, percent: null }));
+    expect(await bar()).toHaveAttribute("aria-valuenow", "25");
     expect((await list()).getByText("12.5 MB of 50.0 MB")).toBeInTheDocument();
-    act(() => progressed({ id: 1, received: 13 * MB, total: null }));
+    act(() => progressed({ id: 1, received: 13 * MB, total: null, percent: 40 }));
+    expect(await bar()).toHaveAttribute("aria-valuenow", "40");
+    act(() => progressed({ id: 1, received: 13 * MB, total: null, percent: null }));
+    expect(await bar()).not.toHaveAttribute("aria-valuenow");
     expect((await list()).getByText("13.0 MB")).toBeInTheDocument();
 
     expect(onSaved).not.toHaveBeenCalled();

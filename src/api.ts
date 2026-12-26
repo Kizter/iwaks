@@ -465,6 +465,11 @@ export function searchExtension(id: string, query: string, page: number): Promis
   return invoke<SearchAnswer>("search_extension", { id, query, page });
 }
 
+/** Opens a page in the browser; settles when the user is done there. */
+export function verifyExtension(id: string): Promise<void> {
+  return invoke<void>("verify_extension", { id });
+}
+
 /** A result's cover as a `data:` URL, or `null` when there is none. */
 export function getExtensionCover(id: string, url: string): Promise<string | null> {
   return invoke<string | null>("get_extension_cover", { id, url });

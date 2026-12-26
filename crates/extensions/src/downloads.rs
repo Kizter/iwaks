@@ -9,7 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,7 @@ use serde::Serialize;
 use crate::net::{Download, NetError, Network, Request};
 use crate::place::{claim, place_for};
 use crate::runner::{self, Choice, Resolved, Runner};
+use crate::sandbox::{Received, Report};
 use crate::store;
 use crate::Manifest;
 
@@ -54,6 +55,8 @@ pub struct Progress {
     pub id: i64,
     pub received: u64,
     pub total: Option<u64>,
+    /// For a file in many pieces, whose size nobody says.
+    pub percent: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -94,6 +97,8 @@ struct Job {
     received: AtomicU64,
     /// 0 while it is not known.
     total: AtomicU64,
+    /// The same.
+    percent: AtomicU8,
 }
 
 impl Job {
@@ -106,6 +111,7 @@ impl Job {
             id,
             received: self.received.load(Ordering::Relaxed),
             total: Some(self.total.load(Ordering::Relaxed)).filter(|n| *n > 0),
+            percent: Some(self.percent.load(Ordering::Relaxed)).filter(|n| *n > 0),
         }
     }
 }
@@ -303,6 +309,7 @@ fn item(row: DownloadRow, job: Option<&Job>) -> Item {
                 id: row.id,
                 received: 0,
                 total: None,
+                percent: None,
             },
             |job| job.progress(row.id),
         ),
@@ -393,7 +400,7 @@ impl Inner {
         }
     }
 
-    fn work(self: Arc<Self>, row: &DownloadRow, job: &Job) {
+    fn work(self: Arc<Self>, row: &DownloadRow, job: &Arc<Job>) {
         (self.notify)(Event::Changed);
         // A bug must not keep the place in the queue, or try forever.
         let result = catch_unwind(AssertUnwindSafe(|| self.run(row, job)))
@@ -425,7 +432,7 @@ impl Inner {
     }
 
     /// Returns the id of the new track.
-    fn run(&self, row: &DownloadRow, job: &Job) -> Result<i64, Stop> {
+    fn run(self: &Arc<Self>, row: &DownloadRow, job: &Arc<Job>) -> Result<i64, Stop> {
         let landed = lock(&self.landed).get(&row.id).cloned();
         if let Some(target) = landed.filter(|t| t.is_file()) {
             return self.add_to_library(row.id, target);
@@ -487,11 +494,11 @@ impl Inner {
     /// an extension made for Mornye, saved by the extension itself into a
     /// folder of its own.
     fn obtain(
-        &self,
+        self: &Arc<Self>,
         manifest: &Manifest,
         row: &DownloadRow,
         choice: &Choice,
-        job: &Job,
+        job: &Arc<Job>,
     ) -> Result<(PathBuf, Option<RemoveOnDrop>), Stop> {
         if choice.url.is_some() {
             let part = part_path(row);
@@ -513,6 +520,7 @@ impl Inner {
             &choice.id,
             &workspace,
             Arc::clone(&job.cancelled),
+            self.report(row.id, job),
         );
         match saved {
             Ok(path) => Ok((path, Some(guard))),
@@ -525,6 +533,23 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// Passes on how far an extension's own download is.
+    fn report(self: &Arc<Self>, id: i64, job: &Arc<Job>) -> Report {
+        let (this, job) = (Arc::clone(self), Arc::clone(job));
+        let told: Mutex<Option<Instant>> = Mutex::default();
+        Arc::new(move |got: Received| {
+            job.received.store(got.bytes, Ordering::Relaxed);
+            job.total.store(got.total.unwrap_or(0), Ordering::Relaxed);
+            job.percent
+                .store(got.percent.unwrap_or(0), Ordering::Relaxed);
+            let mut told = lock(&told);
+            if told.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {
+                *told = Some(Instant::now());
+                (this.notify)(Event::Progress(job.progress(id)));
+            }
+        })
     }
 
     fn add_to_library(&self, id: i64, file: PathBuf) -> Result<i64, Stop> {
@@ -755,7 +780,8 @@ fn resume_point(part: &Path) -> u64 {
     length.saturating_sub(1) / STEP * STEP
 }
 
-fn length(answer: &Download) -> Option<u64> {
+/// The size of the file, if the server says so.
+pub(crate) fn length(answer: &Download) -> Option<u64> {
     if answer.header("content-encoding").is_some() {
         return None;
     }
@@ -1092,6 +1118,8 @@ mod tests {
         };
         assert_eq!(item.phase, Phase::Saved, "{item:?}");
         assert!(item.track_id.is_some());
+        let sized = |event: &Event| matches!(event, Event::Progress(p) if p.total > Some(100_000));
+        assert!(events.lock().unwrap().iter().any(sized), "no progress told");
 
         let expected = music.join("AC-DC").join("Album").join("01 - Song a.wav");
         assert!(expected.is_file());

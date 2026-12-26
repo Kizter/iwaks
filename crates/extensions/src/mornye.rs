@@ -20,8 +20,10 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use url::Url;
 
+use crate::downloads::length;
 use crate::manifest::API_VERSION;
 use crate::net::{Method, Network, Request};
+use crate::sandbox::{CallOptions, Received, Report};
 use crate::signed_session::{CallScope, SignedSessionClient, SignedSessionConfig};
 use crate::Manifest;
 
@@ -160,16 +162,18 @@ pub(crate) fn add_native<'js>(
     native: &Object<'js>,
     deadline: Instant,
     manifest: &Manifest,
-    workspace: Option<PathBuf>,
-    mut cancel: Option<Arc<AtomicBool>>,
+    options: CallOptions,
+    unverified: Arc<AtomicBool>,
 ) -> rquickjs::Result<()> {
     native.set("version", env!("CARGO_PKG_VERSION"))?;
     native.set("parseUrl", Function::new(ctx.clone(), parse_url)?)?;
-    let cancelled = Arc::clone(cancel.get_or_insert_with(Arc::default));
+    let cancel = options.cancel.unwrap_or_default();
+    let cancelled = Arc::clone(&cancel);
     let scope = CallScope {
         deadline,
         cancel: Arc::clone(&cancelled),
-        interactive: workspace.is_some(),
+        interactive: options.workspace.is_some(),
+        unverified,
     };
     native.set(
         "cancelled",
@@ -185,7 +189,13 @@ pub(crate) fn add_native<'js>(
     } else {
         Network::of(manifest)
     };
-    let root = workspace.map(|dir| normalize(&dir));
+    let root = options.workspace.map(|dir| normalize(&dir));
+    let transfer = Transfer {
+        network,
+        deadline,
+        cancel,
+        report: options.report,
+    };
     native.set(
         "file",
         Function::new(
@@ -193,8 +203,7 @@ pub(crate) fn add_native<'js>(
             move |ctx: Ctx<'_>, method: String, args: String| -> rquickjs::Result<String> {
                 let args: Vec<Value> = serde_json::from_str(&args)
                     .map_err(|_| Exception::throw_message(&ctx, "bad file call"))?;
-                let stop = cancel.as_deref().unwrap_or(&NEVER);
-                file_call(&method, &args, root.as_deref(), &network, deadline, stop)
+                file_call(&method, &args, root.as_deref(), &transfer)
                     .map_err(|e| Exception::throw_message(&ctx, &e))
             },
         )?,
@@ -236,25 +245,40 @@ pub(crate) fn add_native<'js>(
     )?;
 
     // What `session.signedFetch()` and the rest of `session` call.
-    if let Some(ss_config) = manifest
-        .mornye
-        .as_ref()
-        .and_then(|m| m.signed_session.as_ref())
-    {
-        if let Ok(config) = serde_json::from_value::<SignedSessionConfig>(ss_config.clone()) {
-            let data_dir = dirs_data().join("signed_sessions");
-            let network = Network::patient(manifest, crate::signed_session::REQUEST_TIME);
-            let client = Arc::new(SignedSessionClient::new(config, &data_dir, network, scope));
-            native.set(
-                "sessionCall",
-                Function::new(ctx.clone(), move |method: String, args: String| -> String {
-                    client.session_call(&method, &args)
-                })?,
-            )?;
-        }
+    if let Some(client) = session_client(manifest, scope) {
+        native.set(
+            "sessionCall",
+            Function::new(ctx.clone(), move |method: String, args: String| -> String {
+                client.session_call(&method, &args)
+            })?,
+        )?;
     }
 
     Ok(())
+}
+
+/// `None` for an extension without a signed session.
+fn session_client(manifest: &Manifest, scope: CallScope) -> Option<SignedSessionClient> {
+    let config = manifest.mornye.as_ref()?.signed_session.clone()?;
+    let config: SignedSessionConfig = serde_json::from_value(config).ok()?;
+    let data_dir = dirs_data().join("signed_sessions");
+    let network = Network::patient(manifest, crate::signed_session::REQUEST_TIME);
+    Some(SignedSessionClient::new(config, &data_dir, network, scope))
+}
+
+/// Let the user verify in the browser, for an extension that cannot even
+/// search without. Blocks until they did, for up to [`VERIFY_TIME`].
+pub(crate) fn verify(manifest: &Manifest) -> Result<(), String> {
+    let scope = CallScope {
+        deadline: Instant::now() + VERIFY_TIME,
+        cancel: Arc::default(),
+        interactive: true,
+        unverified: Arc::default(),
+    };
+    session_client(manifest, scope)
+        .ok_or("This extension has nothing to verify.")?
+        .verify()
+        .map_err(|why| format!("The verification did not work: {why}."))
 }
 
 fn dirs_data() -> std::path::PathBuf {
@@ -276,7 +300,18 @@ fn dirs_data() -> std::path::PathBuf {
     std::path::PathBuf::from(".")
 }
 
-static NEVER: AtomicBool = AtomicBool::new(false);
+const VERIFY_TIME: Duration = Duration::from_secs(6 * 60);
+/// The most pieces one song may come in.
+const MAX_PIECES: usize = 10_000;
+
+/// How files are downloaded during one call.
+struct Transfer {
+    network: Network,
+    deadline: Instant,
+    cancel: Arc<AtomicBool>,
+    report: Option<Report>,
+}
+
 /// The largest song Iwaks downloads.
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
@@ -326,9 +361,7 @@ fn file_call(
     method: &str,
     args: &[Value],
     root: Option<&Path>,
-    network: &Network,
-    deadline: Instant,
-    cancel: &AtomicBool,
+    transfer: &Transfer,
 ) -> Result<String, String> {
     if method == "exists" {
         let path = inside(
@@ -339,7 +372,10 @@ fn file_call(
         return Ok(exists.into());
     }
     if method == "download" {
-        return Ok(download(args, root, network, deadline, cancel).to_string());
+        return Ok(download(args, root, transfer, false).to_string());
+    }
+    if method == "downloadSegments" {
+        return Ok(download(args, root, transfer, true).to_string());
     }
     let root = root.ok_or("this extension has no download folder")?;
     let path = inside(root, &arg(args, 0))?;
@@ -436,121 +472,147 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn download(
-    args: &[Value],
-    root: Option<&Path>,
-    network: &Network,
-    deadline: Instant,
-    cancel: &AtomicBool,
-) -> Value {
-    let failed =
-        |why: String, kind: &str| json!({ "success": false, "error": why, "error_type": kind });
-    let Some(root) = root else {
-        return failed(
-            "this extension has no download folder".into(),
-            "invalid_path",
-        );
-    };
-    let target = match inside(root, &arg(args, 1)) {
-        Ok(path) => path,
-        Err(why) => return failed(why, "invalid_path"),
-    };
-    let url = match arg(args, 0).parse::<Url>() {
-        Ok(url) => url,
-        Err(_) => {
-            return failed(
-                "the download needs a complete address".into(),
-                "invalid_request",
-            )
-        }
-    };
-    let headers = args
-        .get(2)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+/// `[["Name", "value"], …]`
+fn header_pairs(pairs: Option<&Value>) -> Vec<(String, String)> {
+    let pairs = pairs.and_then(Value::as_array).into_iter().flatten();
+    pairs
         .filter_map(|pair| {
-            let pair = pair.as_array()?;
             Some((
-                pair.first()?.as_str()?.to_string(),
+                pair.get(0)?.as_str()?.to_string(),
                 pair.get(1)?.as_str()?.to_string(),
             ))
         })
-        .collect();
-    let request = Request {
-        method: Method::Get,
-        url,
-        headers,
-        body: String::new(),
+        .collect()
+}
+
+/// `args` are the address, the path and the headers. In `pieces`, a list of
+/// addresses with headers of their own takes the place of the address, and
+/// what they hold is joined into one file.
+fn download(args: &[Value], root: Option<&Path>, transfer: &Transfer, pieces: bool) -> Value {
+    let failed =
+        |why: &str, kind: &str| json!({ "success": false, "error": why, "error_type": kind });
+    let Some(root) = root else {
+        return failed("this extension has no download folder", "invalid_path");
     };
-    let mut answer = match network.download(request) {
-        Ok(answer) => answer,
-        Err(e) => return failed(e.to_string(), "download_error"),
+    let target = match inside(root, &arg(args, 1)) {
+        Ok(path) => path,
+        Err(why) => return failed(&why, "invalid_path"),
     };
-    if !(200..=299).contains(&answer.status) {
-        return json!({
-            "success": false,
-            "status": answer.status,
-            "error": format!("HTTP error {}", answer.status),
-            "error_type": "download_error",
-        });
-    }
+    let common = header_pairs(args.get(2));
+    let request = |address: &str, own: Vec<(String, String)>| {
+        let mut headers = common.clone();
+        headers.retain(|(name, _)| !own.iter().any(|(o, _)| o.eq_ignore_ascii_case(name)));
+        headers.extend(own);
+        Some(Request {
+            method: Method::Get,
+            url: address.parse().ok()?,
+            headers,
+            body: String::new(),
+        })
+    };
+    let requests: Option<Vec<Request>> = if pieces {
+        let list = args.first().and_then(Value::as_array);
+        list.into_iter()
+            .flatten()
+            .map(|piece| request(piece[0].as_str()?, header_pairs(piece.get(1))))
+            .collect()
+    } else {
+        request(&arg(args, 0), Vec::new()).map(|one| vec![one])
+    };
+    let Some(requests) = requests.filter(|r| (1..=MAX_PIECES).contains(&r.len())) else {
+        return failed("the download needs a complete address", "invalid_request");
+    };
     let opened = target
         .parent()
         .map_or(Ok(()), fs::create_dir_all)
         .and_then(|()| fs::File::create(&target));
     let mut file = match opened {
         Ok(file) => file,
-        Err(e) => return failed(e.to_string(), "io_error"),
+        Err(e) => return failed(&e.to_string(), "io_error"),
     };
+    let result = receive(requests, &mut file, transfer).and_then(|size| {
+        file.sync_all()
+            .map(|()| size)
+            .map_err(|e| failed(&e.to_string(), "io_error"))
+    });
+    drop(file);
+    match result {
+        Ok(size) => json!({
+            "success": true,
+            "path": target.to_string_lossy(),
+            "size": size,
+        }),
+        Err(answer) => {
+            let _ = fs::remove_file(&target);
+            answer
+        }
+    }
+}
+
+/// Write the answers one after another. Returns the size, or what to tell the
+/// extension.
+fn receive(requests: Vec<Request>, file: &mut fs::File, transfer: &Transfer) -> Result<u64, Value> {
+    let failed =
+        |why: String, kind: &str| json!({ "success": false, "error": why, "error_type": kind });
+    let count = requests.len();
+    let mut bytes: u64 = 0;
     let mut buffer = vec![0; 64 * 1024];
-    let mut total: u64 = 0;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            drop(file);
-            let _ = fs::remove_file(&target);
-            return failed("cancelled".into(), "cancelled");
+    for (done, request) in requests.into_iter().enumerate() {
+        let part = request
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("range"));
+        let mut answer = transfer
+            .network
+            .download(request)
+            .map_err(|e| failed(e.to_string(), "download_error"))?;
+        if !(200..=299).contains(&answer.status) {
+            return Err(json!({
+                "success": false,
+                "status": answer.status,
+                "error": format!("HTTP error {}", answer.status),
+                "error_type": "download_error",
+            }));
         }
-        if Instant::now() >= deadline {
-            drop(file);
-            let _ = fs::remove_file(&target);
-            return failed("the download took too long".into(), "timeout");
+        if count > 1 && part && answer.status != 206 {
+            let why = "the server sent all of the file instead of a piece";
+            return Err(failed(why.into(), "download_error"));
         }
-        match answer.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => {
-                total += n as u64;
-                if total > MAX_FILE_BYTES {
-                    drop(file);
-                    let _ = fs::remove_file(&target);
-                    return failed(
-                        "the file is larger than Iwaks accepts".into(),
-                        "download_error",
-                    );
-                }
-                if let Err(e) = file.write_all(&buffer[..n]) {
-                    drop(file);
-                    let _ = fs::remove_file(&target);
-                    return failed(e.to_string(), "io_error");
-                }
+        let start = bytes;
+        let length = length(&answer);
+        loop {
+            if let Some(report) = &transfer.report {
+                report(Received {
+                    bytes,
+                    total: length.filter(|_| count == 1),
+                    percent: (count > 1).then(|| (done * 100 / count) as u8),
+                });
             }
-            Err(e) => {
-                drop(file);
-                let _ = fs::remove_file(&target);
-                return failed(e.to_string(), "download_error");
+            if transfer.cancel.load(Ordering::Relaxed) {
+                return Err(failed("cancelled".into(), "cancelled"));
             }
+            if Instant::now() >= transfer.deadline {
+                return Err(failed("the download took too long".into(), "timeout"));
+            }
+            let n = answer
+                .read(&mut buffer)
+                .map_err(|e| failed(e.to_string(), "download_error"))?;
+            if n == 0 {
+                break;
+            }
+            bytes += n as u64;
+            if bytes > MAX_FILE_BYTES {
+                let why = "the file is larger than Iwaks accepts";
+                return Err(failed(why.into(), "download_error"));
+            }
+            file.write_all(&buffer[..n])
+                .map_err(|e| failed(e.to_string(), "io_error"))?;
+        }
+        if length.is_some_and(|l| l != bytes - start) {
+            return Err(failed("the connection was lost".into(), "download_error"));
         }
     }
-    if let Err(e) = file.sync_all() {
-        drop(file);
-        let _ = fs::remove_file(&target);
-        return failed(e.to_string(), "io_error");
-    }
-    json!({
-        "success": true,
-        "path": target.to_string_lossy(),
-        "size": total,
-    })
+    Ok(bytes)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -598,6 +660,7 @@ mod tests {
     use crate::store::Runnable;
     use crate::testing::{reply, serve, zip};
     use crate::{ExtensionError, Manifest, Package, Registry, SettingKind};
+    use std::sync::Mutex;
 
     fn list(entry: Value) -> Value {
         json!({ "version": 1, "updated_at": "2026-12-22T00:00:00Z", "extensions": [entry] })
@@ -941,6 +1004,9 @@ mod tests {
             r#"registerExtension({{
                 download: function (id, quality, path) {{
                     var saved = file.download("{}", path + ".mp3", {{ headers: {{ "X-Key": "k" }} }});
+                    var size = file.getSize(saved.path);
+                    if (!size.success || size.size !== 10) throw new Error("size");
+                    if (file.getSize("none").success) throw new Error("no file");
                     return saved.success
                         ? {{ success: true, file_path: saved.path }}
                         : {{ success: false, error_message: saved.error }};
@@ -952,13 +1018,131 @@ mod tests {
             std::env::temp_dir().join(format!("iwaks-mornye-dl-{}", std::process::id()));
         let _ = fs::remove_dir_all(&workspace);
         fs::create_dir_all(&workspace).unwrap();
+        let told: Arc<Mutex<Vec<Received>>> = Arc::default();
+        let seen = Arc::clone(&told);
         let saved = Runner::default()
-            .download(runnable(&script), "1", "MP3", &workspace, Arc::default())
+            .download(
+                runnable(&script),
+                "1",
+                "MP3",
+                &workspace,
+                Arc::default(),
+                Arc::new(move |got| seen.lock().unwrap().push(got)),
+            )
             .unwrap();
         assert!(saved.starts_with(&workspace));
         assert_eq!(fs::read(&saved).unwrap(), b"song-bytes");
         assert_eq!(server.hits(), 1);
+        let end = Received {
+            bytes: 10,
+            total: Some(10),
+            percent: None,
+        };
+        assert_eq!(told.lock().unwrap().last(), Some(&end));
         let _ = fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn joins_a_song_that_comes_in_pieces() {
+        let server = serve(|request| {
+            let request = request.to_ascii_lowercase();
+            assert!(request.contains("x-all: 1"), "{request}");
+            if request.starts_with("get /init") {
+                reply("200 OK", "", "init-")
+            } else if request.contains("range: bytes=0-3") {
+                reply("206 Partial Content", "", "one-")
+            } else if request.starts_with("get /last") {
+                reply("200 OK", "", "two")
+            } else {
+                reply("404 Not Found", "", "")
+            }
+        });
+        let script = |last: &str| {
+            format!(
+                r#"registerExtension({{ download: function (id, quality, path) {{
+                    var saved = file.downloadSegments(
+                        ["{}", {{ url: "{}", headers: {{ Range: "bytes=0-3" }} }}, "{}"],
+                        path + ".part", {{ headers: {{ "X-All": "1" }} }});
+                    if (!saved.success) return {{ success: false, error_message: saved.error }};
+                    var made = ffmpeg.convert(saved.path, path + ".m4a", {{ codec: "copy" }});
+                    return {{ success: made.success, file_path: path + ".m4a" }};
+                }} }});"#,
+                server.url("/init"),
+                server.url("/song"),
+                server.url(last)
+            )
+        };
+        let workspace =
+            std::env::temp_dir().join(format!("iwaks-mornye-pieces-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&workspace);
+        fs::create_dir_all(&workspace).unwrap();
+        let told: Arc<Mutex<Vec<Received>>> = Arc::default();
+        let get = |last: &str| {
+            let seen = Arc::clone(&told);
+            Runner::default().download(
+                runnable(&script(last)),
+                "1",
+                "MP3",
+                &workspace,
+                Arc::default(),
+                Arc::new(move |got| seen.lock().unwrap().push(got)),
+            )
+        };
+        let error = get("/gone").unwrap_err().to_string();
+        assert!(error.contains("HTTP error 404"), "{error}");
+        assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
+
+        let saved = get("/last").unwrap();
+        assert_eq!(fs::read(&saved).unwrap(), b"init-one-two");
+        let last = *told.lock().unwrap().last().unwrap();
+        assert_eq!((last.bytes, last.total, last.percent), (12, None, Some(66)));
+        let _ = fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn an_encrypted_song_is_not_taken_for_music() {
+        let script = r#"registerExtension({ download: function (id, quality, path) {
+            file.write(path, "noise");
+            return { success: true, file_path: path, decryption: { key: "k" } };
+        } });"#;
+        let workspace =
+            std::env::temp_dir().join(format!("iwaks-mornye-locked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&workspace);
+        fs::create_dir_all(&workspace).unwrap();
+        let error = Runner::default()
+            .download(
+                runnable(script),
+                "1",
+                "MP3",
+                &workspace,
+                Arc::default(),
+                Arc::new(|_| {}),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("only comes encrypted"));
+        let _ = fs::remove_dir_all(&workspace);
+    }
+    #[test]
+    fn a_search_that_needs_verification_says_so() {
+        let package = json!({
+            "name": "gate", "version": "1.0.0", "displayName": "Gate",
+            "permissions": { "network": ["127.0.0.1"], "allowHttp": true },
+            // A new name each time, so that no saved session is found.
+            "signedSession": {
+                "baseUrl": "http://127.0.0.1:9",
+                "namespace": format!("test-{}", std::process::id()),
+            },
+        });
+        let script = r#"registerExtension({ customSearch: function () {
+            if (session.signedFetch("GET", "/search").needsVerification) throw new Error("NOPE");
+            return [];
+        } });"#;
+        let mut extension = runnable(script);
+        extension.manifest = Manifest::from_package(package.to_string().as_bytes()).unwrap();
+        let (page, _) = Runner::default().search(extension, "a", 1).unwrap();
+        assert!(page.needs_verification && page.items.is_empty());
+        let plain = runnable("registerExtension({})").manifest;
+        assert!(Runner::verify(&plain).is_err());
     }
 
     #[test]
@@ -977,7 +1161,14 @@ mod tests {
         let _ = fs::remove_dir_all(&workspace);
         fs::create_dir_all(&workspace).unwrap();
         let error = Runner::default()
-            .download(runnable(script), "1", "MP3", &workspace, Arc::default())
+            .download(
+                runnable(script),
+                "1",
+                "MP3",
+                &workspace,
+                Arc::default(),
+                Arc::new(|_| {}),
+            )
             .unwrap_err()
             .to_string();
         assert!(

@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -74,13 +74,25 @@ impl Action {
     }
 }
 
+/// How much of a file an extension has downloaded so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Received {
+    pub bytes: u64,
+    pub total: Option<u64>,
+    /// For a file in many pieces, whose size nobody says.
+    pub percent: Option<u8>,
+}
+
+pub type Report = Arc<dyn Fn(Received) + Send + Sync>;
+
 /// What a download needs and search does not: a folder of its own, a way to
-/// stop it, and more time than a search takes.
-#[derive(Debug, Clone, Default)]
+/// stop it and to follow it, and more time than a search takes.
+#[derive(Clone, Default)]
 pub struct CallOptions {
     pub workspace: Option<PathBuf>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub time: Option<Duration>,
+    pub report: Option<Report>,
 }
 
 pub type Storage = BTreeMap<String, String>;
@@ -107,6 +119,8 @@ pub enum CallError {
     Script(String),
     #[error("The extension's answer is not what Iwaks expects.")]
     NotUnderstood,
+    #[error("The extension needs you to verify in your browser first.")]
+    NeedsVerification,
     #[error("The extension could not be run.")]
     Broken,
 }
@@ -162,6 +176,7 @@ impl Sandbox {
         }
         let time = options.time.unwrap_or(self.limits.time);
         let deadline = Instant::now() + time;
+        let unverified = Arc::new(AtomicBool::new(false));
         let call = Call {
             manifest: Arc::clone(&self.manifest),
             script: Arc::clone(&self.script),
@@ -170,8 +185,8 @@ impl Sandbox {
             action,
             args: args.to_string(),
             settings: json!(settings).to_string(),
-            workspace: options.workspace,
-            cancel: options.cancel,
+            options,
+            unverified: Arc::clone(&unverified),
         };
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -182,6 +197,10 @@ impl Sandbox {
             })
             .map_err(|_| CallError::Broken)?;
         match rx.recv_timeout(time + GRACE) {
+            // Extensions have many words for this one.
+            Ok(Err(CallError::Script(_))) if unverified.load(Ordering::Relaxed) => {
+                Err(CallError::NeedsVerification)
+            }
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 *self.stuck() = Some(thread);
@@ -205,8 +224,9 @@ struct Call {
     action: Action,
     args: String,
     settings: String,
-    workspace: Option<PathBuf>,
-    cancel: Option<Arc<AtomicBool>>,
+    options: CallOptions,
+    /// Set when a request was not sent because the user has to verify first.
+    unverified: Arc<AtomicBool>,
 }
 
 type Outcome = Rc<RefCell<Option<Result<String, String>>>>;
@@ -279,8 +299,8 @@ impl Call {
                 &native,
                 self.deadline,
                 &self.manifest,
-                self.workspace.clone(),
-                self.cancel.clone(),
+                self.options.clone(),
+                Arc::clone(&self.unverified),
             )?;
             let setup: Function = ctx.eval(MORNYE)?;
             let options = json!(mornye).to_string();

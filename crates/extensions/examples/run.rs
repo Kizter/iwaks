@@ -3,20 +3,22 @@
 //! `cargo run -p iwaks-extensions --example run -- <folder> search <query> [page]`
 //! `cargo run -p iwaks-extensions --example run -- <folder> resolve <id>`
 //! `cargo run -p iwaks-extensions --example run -- <folder> download <id> <quality>`
+//! `cargo run -p iwaks-extensions --example run -- <folder> verify`
 //!
 //! This contacts the real service. After `resolve`, the first bytes of every
 //! option and of the cover are fetched, to see that they are allowed and there.
 //! `download` lets the extension save the song into a fresh folder and reports
-//! the file, its size, and its first bytes.
+//! the file, its size, and its first bytes. `verify` opens the browser for an
+//! extension with a signed session.
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iwaks_extensions::net::{Method, Network, Request};
 use iwaks_extensions::runner::Runner;
-use iwaks_extensions::sandbox::{Action, Limits, Sandbox, Storage};
+use iwaks_extensions::sandbox::{Action, Limits, Received, Sandbox, Storage};
 use iwaks_extensions::store::Runnable;
 use iwaks_extensions::Manifest;
 use serde_json::{json, Value};
@@ -28,6 +30,10 @@ fn main() -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if let [folder, "download", id, quality] = args.as_slice() {
         return download(Path::new(folder), id, quality);
+    }
+    if let [folder, "verify"] = args.as_slice() {
+        let manifest = Manifest::from_package(&fs::read(Path::new(folder).join("manifest.json"))?)?;
+        return Ok(Runner::verify(&manifest)?);
     }
     let (folder, action, input) = match args.as_slice() {
         [folder, "search", query] => (folder, Action::Search, json!({"query": query, "page": 1})),
@@ -41,7 +47,7 @@ fn main() -> Result<()> {
         }
         [folder, "resolve", id] => (folder, Action::Resolve, json!({ "id": id })),
         _ => {
-            return Err("usage: run <folder> search <query> [page] | resolve <id> | download <id> <quality>".into());
+            return Err("usage: run <folder> search <query> [page] | resolve <id> | download <id> <quality> | verify".into());
         }
     };
     let folder = Path::new(folder);
@@ -92,7 +98,20 @@ fn download(folder: &Path, id: &str, quality: &str) -> Result<()> {
     let _ = fs::remove_dir_all(&workspace);
     fs::create_dir_all(&workspace)?;
     let start = Instant::now();
-    let saved = Runner::default().download(extension, id, quality, &workspace, Arc::default())?;
+    let steps = Mutex::new((0, 0));
+    let report = Arc::new(move |got: Received| {
+        let share = match got.total {
+            Some(total) => got.bytes * 100 / total.max(1),
+            None => got.percent.unwrap_or(0).into(),
+        };
+        let mut steps = steps.lock().unwrap();
+        if share / 25 != steps.0 || steps.1 == 0 {
+            *steps = (share / 25, 1);
+            println!("{share}% ({} of {:?} bytes)", got.bytes, got.total);
+        }
+    });
+    let saved =
+        Runner::default().download(extension, id, quality, &workspace, Arc::default(), report)?;
     let bytes = fs::read(&saved)?;
     let head = &bytes[..bytes.len().min(16)];
     println!(

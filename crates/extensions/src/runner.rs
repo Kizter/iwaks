@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::net::{NetError, Network, Request};
-use crate::sandbox::{Action, CallError, CallOptions, Limits, Sandbox, Storage};
+use crate::sandbox::{Action, CallError, CallOptions, Limits, Report, Sandbox, Storage};
 use crate::store::Runnable;
 use crate::Manifest;
 
@@ -51,6 +51,9 @@ pub struct Song {
 pub struct SearchPage {
     pub items: Vec<Song>,
     pub next_page: Option<u32>,
+    /// Nothing was searched: the user has to verify first, see
+    /// [`Runner::verify`].
+    pub needs_verification: bool,
 }
 
 /// What can be downloaded for a song.
@@ -100,13 +103,31 @@ impl Runner {
     ) -> Result<(SearchPage, Storage), CallError> {
         let sandbox = self.sandbox(extension.manifest, &extension.script);
         let args = json!({ "query": query, "page": page });
+        let before = extension.storage.clone();
         let output = sandbox.call(
             Action::Search,
             &args,
             &extension.settings,
             extension.storage,
-        )?;
-        Ok((search_page(&output.value)?, output.storage))
+        );
+        match output {
+            Ok(output) => Ok((search_page(&output.value)?, output.storage)),
+            Err(CallError::NeedsVerification) => {
+                let page = SearchPage {
+                    items: Vec::new(),
+                    next_page: None,
+                    needs_verification: true,
+                };
+                Ok((page, before))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Open the page where the user proves to be human, and wait until they
+    /// did. Blocks for up to six minutes.
+    pub fn verify(manifest: &Manifest) -> Result<(), String> {
+        crate::mornye::verify(manifest)
     }
 
     /// Ask what can be downloaded for a song. Like [`Self::search`] otherwise.
@@ -128,7 +149,8 @@ impl Runner {
 
     /// Let an extension made for Mornye save the song itself, into `workspace`
     /// and nowhere else. Returns the file it saved. Blocks for up to
-    /// [`DOWNLOAD_TIME`]; `cancel` stops it at the next read.
+    /// [`DOWNLOAD_TIME`]; `cancel` stops it at the next read, and `report` is
+    /// told about every one.
     pub fn download(
         &self,
         extension: Runnable,
@@ -136,6 +158,7 @@ impl Runner {
         option_id: &str,
         workspace: &Path,
         cancel: Arc<AtomicBool>,
+        report: Report,
     ) -> Result<PathBuf, CallError> {
         let sandbox = self.sandbox(extension.manifest, &extension.script);
         let output = sandbox.call_with(
@@ -152,13 +175,15 @@ impl Runner {
                 workspace: Some(workspace.to_path_buf()),
                 cancel: Some(cancel),
                 time: Some(DOWNLOAD_TIME),
+                report: Some(report),
             },
         )?;
         let said = output.value["path"].as_str().unwrap_or_default();
         let saved = saved_file(workspace, said).ok_or(CallError::NotUnderstood)?;
-        // Opus in WebM is not a file Iwaks' library can play; the same audio
-        // in Ogg is.
-        Ok(crate::webm::make_playable(&saved))
+        // Opus in WebM and MP4 in fragments are not files Iwaks' library can
+        // read; the same audio in Ogg and in one piece is.
+        let saved = crate::webm::make_playable(&saved);
+        Ok(crate::fmp4::make_playable(&saved))
     }
 
     fn sandbox(&self, manifest: Manifest, script: &str) -> Arc<Sandbox> {
@@ -180,6 +205,7 @@ fn search_page(answer: &Value) -> Result<SearchPage, CallError> {
         next_page: answer["nextPage"]
             .as_u64()
             .and_then(|n| u32::try_from(n).ok()),
+        needs_verification: false,
     })
 }
 
