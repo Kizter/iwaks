@@ -10,6 +10,14 @@ use std::path::Path;
 
 use crate::TagError;
 
+/// Atoms inside each other; an ordinary file has five. Each takes some of the
+/// stack, and running out of that ends Iwaks.
+const MAX_DEPTH: usize = 16;
+/// Fragments at the top level; a day of music has fewer.
+const MAX_ATOMS: usize = 200_000;
+/// `moov` with its covers, or one fragment's description.
+const MAX_DESCRIPTION: u64 = 256 * 1024 * 1024;
+
 /// An atom at the top level of the file.
 struct Atom {
     kind: [u8; 4],
@@ -49,11 +57,15 @@ pub(crate) fn restore_offsets(original: &Path, new: &mut File) -> Result<(), Tag
         old.read_exact(&mut bytes)?;
         for number in bytes.chunks_exact_mut(from.width) {
             let place = number.iter().fold(0, |n, b| n << 8 | u64::from(*b));
-            let inside = |(a, _): &&(Atom, Atom)| (a.start..a.start + a.len).contains(&place);
-            // One that points nowhere was wrong before, and stays as it was.
-            let Some((a, b)) = pairs.iter().find(inside) else {
+            // They are in order. One that points nowhere was wrong before, and
+            // stays as it was.
+            let next = pairs.partition_point(|(a, _)| a.start <= place);
+            let Some((a, b)) = next.checked_sub(1).map(|i| &pairs[i]) else {
                 continue;
             };
+            if place >= a.start + a.len {
+                continue;
+            }
             let place = place - a.start + b.start;
             if from.width == 4 && u32::try_from(place).is_err() {
                 return Err(TagError::Unsupported("too large to tag".into()));
@@ -68,6 +80,13 @@ pub(crate) fn restore_offsets(original: &Path, new: &mut File) -> Result<(), Tag
 
 fn changed() -> TagError {
     TagError::Unsupported("the MP4 file cannot be tagged safely".into())
+}
+
+fn too_large() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "the MP4 file is too complicated",
+    )
 }
 
 fn atoms(file: &mut File) -> io::Result<Vec<Atom>> {
@@ -90,6 +109,9 @@ fn atoms(file: &mut File) -> io::Result<Vec<Atom>> {
         if len < header || len > end - start {
             break;
         }
+        if found.len() == MAX_ATOMS {
+            return Err(too_large());
+        }
         let kind = head[4..8].try_into().unwrap();
         found.push(Atom {
             kind,
@@ -106,17 +128,23 @@ fn tables(file: &mut File, atoms: &[Atom]) -> io::Result<Vec<Table>> {
     let mut found = Vec::new();
     for atom in atoms {
         if matches!(&atom.kind, b"moov" | b"moof") {
+            if atom.len > MAX_DESCRIPTION {
+                return Err(too_large());
+            }
             let start = atom.start + atom.header;
             let mut body = Vec::new();
             file.seek(SeekFrom::Start(start))?;
             file.take(atom.len - atom.header).read_to_end(&mut body)?;
-            walk(&body, start, &mut found);
+            walk(&body, start, &mut found, 0);
         }
     }
     Ok(found)
 }
 
-fn walk(mut body: &[u8], mut at: u64, found: &mut Vec<Table>) {
+fn walk(mut body: &[u8], mut at: u64, found: &mut Vec<Table>, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
     while body.len() >= 8 {
         let len = u32::from_be_bytes(body[..4].try_into().unwrap()) as usize;
         if len < 8 || len > body.len() {
@@ -125,7 +153,9 @@ fn walk(mut body: &[u8], mut at: u64, found: &mut Vec<Table>) {
         let (atom, rest) = body.split_at(len);
         let inner = &atom[8..];
         match &atom[4..8] {
-            b"trak" | b"mdia" | b"minf" | b"stbl" | b"traf" => walk(inner, at + 8, found),
+            b"trak" | b"mdia" | b"minf" | b"stbl" | b"traf" => {
+                walk(inner, at + 8, found, depth + 1);
+            }
             kind @ (b"stco" | b"co64") if inner.len() >= 8 => {
                 let width = if kind == b"stco" { 4 } else { 8 };
                 let count = u32::from_be_bytes(inner[4..8].try_into().unwrap()) as usize;
@@ -248,6 +278,18 @@ mod tests {
             assert_eq!(apply_edits(&path, &tags).is_err(), wide);
             assert_plays(&path);
         }
+    }
+
+    #[test]
+    fn atoms_inside_each_other_do_not_end_the_program() {
+        let mut deep = Vec::new();
+        for _ in 0..50_000 {
+            let len = (deep.len() as u32 + 8).to_be_bytes();
+            deep.splice(0..0, [&len[..], b"trak"].concat());
+        }
+        let mut found = Vec::new();
+        walk(&deep, 0, &mut found, 0);
+        assert!(found.is_empty());
     }
 
     #[test]

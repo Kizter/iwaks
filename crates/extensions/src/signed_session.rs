@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 
 use crate::net::{Method, Network, Request};
 use crate::secret;
+use crate::Manifest;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -30,7 +31,7 @@ const GRANT_LISTEN_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) const REQUEST_TIME: Duration = Duration::from_secs(120);
 const FETCH_LIMIT: u64 = 4 * 1024 * 1024;
 /// The largest request the verification page may send.
-const MAX_REQUEST: u64 = 16 * 1024;
+const MAX_REQUEST: usize = 16 * 1024;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct SessionFile {
@@ -126,8 +127,41 @@ pub struct SignedSessionClient {
     scope: CallScope,
 }
 
+impl SignedSessionConfig {
+    /// Whether everything the session does stays on one of the extension's own
+    /// hosts. Those are what the user agreed to.
+    pub(crate) fn check(&self, manifest: &Manifest) -> Result<(), &'static str> {
+        let base = url::Url::parse(&self.base_url)
+            .map_err(|_| "the address of its signed session is wrong")?;
+        let scheme_ok =
+            base.scheme() == "https" || (manifest.local_network && base.scheme() == "http");
+        let plain = base.username().is_empty()
+            && base.password().is_none()
+            && base.query().is_none()
+            && base.fragment().is_none();
+        if !scheme_ok || !plain {
+            return Err("the address of its signed session is wrong");
+        }
+        if !base.host_str().is_some_and(|h| manifest.allows_host(h)) {
+            return Err("its signed session is on a host it does not list");
+        }
+        // They are written behind the address: `.evil.net` would change it.
+        let mut endpoints = self.endpoints.iter().flatten();
+        if !endpoints.all(|(_, path)| path.starts_with('/')) {
+            return Err("a path of its signed session does not start with /");
+        }
+        if self.time_window_seconds == Some(0) {
+            return Err("its signed session lasts no time");
+        }
+        Ok(())
+    }
+}
+
 impl SignedSessionClient {
+    /// `owner` is the extension: a session is never shared with another one,
+    /// whatever that says about its gateway.
     pub fn new(
+        owner: &str,
         config: SignedSessionConfig,
         data_dir: &Path,
         network: Network,
@@ -148,7 +182,7 @@ impl SignedSessionClient {
 
         let _ = fs::create_dir_all(data_dir);
         let identity = format!(
-            "{}\n{}\n{}\n{}",
+            "{owner}\n{}\n{}\n{}\n{}",
             config.namespace,
             base_url.to_lowercase(),
             config.app_version.to_lowercase(),
@@ -335,6 +369,7 @@ impl SignedSessionClient {
         let Some(challenge_url) = self.bootstrap()? else {
             return Ok(());
         };
+        let page_html = build_opener_html(&challenge_url, &self.base_url)?;
         let listener = TcpListener::bind("127.0.0.1:0")
             .map_err(|e| format!("cannot bind local listener: {e}"))?;
         let port = listener
@@ -353,7 +388,7 @@ impl SignedSessionClient {
         let grant = wait_for_grant(
             &listener,
             &token,
-            &build_opener_html(&challenge_url)?,
+            &page_html,
             self.within(GRANT_LISTEN_TIMEOUT),
             &self.scope.cancel,
         )?;
@@ -694,6 +729,9 @@ impl SignedSessionClient {
                 return self.needs_verification();
             }
             self.scope.unverified.store(false, Ordering::Relaxed);
+            if text.contains("\"session_secret\"") {
+                return json!({"error": "the answer holds the session's key, which stays in Iwaks"});
+            }
             return described(&resp, &text);
         }
         self.needs_verification()
@@ -724,7 +762,10 @@ impl SignedSessionClient {
         ));
         if let Some(extra) = extra_headers {
             for (k, v) in extra {
-                headers.push((k.to_lowercase(), v.clone()));
+                // A second signature or session would be for the gateway to choose.
+                if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case(k)) {
+                    headers.push((k.to_lowercase(), v.clone()));
+                }
             }
         }
 
@@ -750,7 +791,13 @@ impl SignedSessionClient {
             iwaks_log::Level::Info,
             &format!(
                 "signed request {method} {:?}: {outcome} after {:.1} s",
-                path.chars().take(200).collect::<String>(),
+                // What follows can hold what was searched for, or a token.
+                path.split('?')
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(200)
+                    .collect::<String>(),
                 start.elapsed().as_secs_f32()
             ),
         );
@@ -1035,21 +1082,29 @@ fn wait_for_grant(
 }
 
 /// The path and query of a GET request, once all of it has arrived.
-fn read_target(stream: &TcpStream) -> Option<String> {
+fn read_target(mut stream: &TcpStream) -> Option<String> {
     // On Windows it is non-blocking like the listener it came from.
     stream.set_nonblocking(false).ok()?;
-    let time = Some(Duration::from_secs(1));
-    stream.set_read_timeout(time).ok()?;
-    stream.set_write_timeout(time).ok()?;
-    let mut reader = BufReader::new(stream.take(MAX_REQUEST));
-    let mut first = String::new();
-    reader.read_line(&mut first).ok()?;
+    let time = Duration::from_secs(1);
+    stream.set_write_timeout(Some(time)).ok()?;
+    // For all of it, or one that sends a byte now and then would hold it up.
+    let until = Instant::now() + time;
+    let mut request = Vec::new();
+    let mut buffer = [0; 1024];
     // Closing with unread bytes would make the browser lose the answer.
-    let mut line = String::new();
-    while reader.read_line(&mut line).ok()? > 2 {
-        line.clear();
+    while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || request.len() > MAX_REQUEST {
+            return None;
+        }
+        stream.set_read_timeout(Some(left)).ok()?;
+        match stream.read(&mut buffer).ok()? {
+            0 => return None,
+            n => request.extend(&buffer[..n]),
+        }
     }
-    let mut parts = first.split_whitespace();
+    let request = String::from_utf8_lossy(&request);
+    let mut parts = request.lines().next()?.split_whitespace();
     (parts.next()? == "GET").then_some(())?;
     parts.next().map(str::to_string)
 }
@@ -1060,6 +1115,9 @@ fn answer(mut stream: &TcpStream, status: &str, body: &str) {
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
          Content-Length: {}\r\nCache-Control: no-store\r\n\
          Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n\
+         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; \
+         style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; \
+         form-action 'none'\r\n\
          Connection: close\r\n\r\n{body}",
         body.len()
     );
@@ -1123,8 +1181,12 @@ fn pct_encode(s: &str) -> String {
 
 /// The page that opens the challenge and passes its grant on. Only a message
 /// from that very popup, while it shows the gateway, counts.
-fn build_opener_html(challenge_url: &str) -> Result<String, String> {
+fn build_opener_html(challenge_url: &str, base_url: &str) -> Result<String, String> {
     let url = url::Url::parse(challenge_url).map_err(|e| format!("bad challenge URL: {e}"))?;
+    let base = url::Url::parse(base_url).map_err(|e| format!("bad gateway URL: {e}"))?;
+    if !matches!(url.scheme(), "https" | "http") || url.origin() != base.origin() {
+        return Err("the verification page is not on the gateway".into());
+    }
     // As JSON it is a JavaScript string; `<` could still end the script.
     let quote = |text: &str| json!(text).to_string().replace('<', "\\u003c");
     Ok(OPENER
@@ -1187,7 +1249,6 @@ fn open_in_browser(url: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::testing::{reply, serve};
-    use crate::Manifest;
 
     #[test]
     fn iso8601_round_trip() {
@@ -1238,6 +1299,7 @@ mod tests {
         let manifest = Manifest::from_package(manifest.to_string().as_bytes()).unwrap();
         let config = json!({ "baseUrl": base_url, "namespace": namespace });
         SignedSessionClient::new(
+            "demo",
             serde_json::from_value(config).unwrap(),
             &folder.0.join("sessions"),
             Network::of(&manifest),
@@ -1398,6 +1460,82 @@ mod tests {
     }
 
     #[test]
+    fn the_page_only_opens_the_gateway() {
+        for odd in [
+            "https://phish.example/login",
+            "https://example.org.evil.net/challenge",
+            "http://example.org/challenge",
+            "javascript:alert(1)",
+            "file:///C:/",
+            "search-ms:query=a",
+        ] {
+            assert!(
+                build_opener_html(odd, "https://example.org/v2").is_err(),
+                "{odd}"
+            );
+        }
+        assert!(build_opener_html("javascript:1", "javascript:1").is_err());
+    }
+
+    #[test]
+    fn extensions_do_not_share_a_session() {
+        let folder = Folder::new("session-owner");
+        let mine = client(&folder, "https://example.org/v2", "ns");
+        sign_in(&mine);
+        let other = SignedSessionClient::new(
+            "other",
+            mine.config.clone(),
+            &folder.0.join("sessions"),
+            mine.network.clone(),
+            CallScope {
+                deadline: Instant::now(),
+                cancel: Arc::default(),
+                interactive: false,
+                unverified: Arc::default(),
+            },
+        );
+        assert_ne!(other.path, mine.path);
+        assert!(other.ensure_session().is_err());
+        fs::copy(&mine.path, &other.path).unwrap();
+        assert!(other.ensure_session().is_err(), "nor by copying the file");
+    }
+
+    #[test]
+    fn a_script_cannot_get_a_key_or_replace_the_signature() {
+        let server = serve(|request| {
+            let lower = request.to_lowercase();
+            assert_eq!(lower.matches("x-zarz-session:").count(), 1, "{request}");
+            assert!(lower.contains("x-own: 1"), "{request}");
+            reply("200 OK", "", r#"{"session_secret":"new key"}"#)
+        });
+        let folder = Folder::new("session-key");
+        let client = client(&folder, server.url("").as_str().trim_end_matches('/'), "ns");
+        sign_in(&client);
+        let args = r#"["POST","/session/refresh","",{"X-ZARZ-Session":"other","X-Own":"1"}]"#;
+        let answer = client.session_call("signedFetch", args);
+        assert!(
+            answer.contains("stays in Iwaks") && !answer.contains("new key"),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn a_slow_visitor_does_not_hold_up_the_wait() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            while stream.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(500);
+        assert!(wait_for_grant(&listener, "t", "", deadline, &AtomicBool::new(false)).is_err());
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
     fn sends_a_body_that_is_not_json_as_it_is() {
         let server = serve(|request| {
             assert!(request.ends_with("a=1&b=2"), "{request}");
@@ -1478,7 +1616,11 @@ mod tests {
 
     #[test]
     fn the_page_listens_to_the_gateway_only() {
-        let page = build_opener_html("https://example.org/v2/challenge?id=</script>\"").unwrap();
+        let page = build_opener_html(
+            "https://example.org/v2/challenge?id=</script>\"",
+            "https://example.org/v2",
+        )
+        .unwrap();
         assert!(page.contains(r#"origin = "https://example.org";"#));
         assert_eq!(page.matches("</script>").count(), 1);
         assert!(!page.contains("$URL") && !page.contains("$ORIGIN"));

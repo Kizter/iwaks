@@ -12,6 +12,10 @@ use iwaks_log::Level;
 /// into memory here.
 const MAX_INPUT: u64 = 512 * 1024 * 1024;
 
+/// Enough for a day in the usual 20 ms packets. A tiny one takes far more
+/// memory than its place in the file.
+const MAX_ITEMS: usize = 5_000_000;
+
 const EBML: u32 = 0x1A45_DFA3;
 const SEGMENT: u32 = 0x1853_8067;
 const TRACKS: u32 = 0x1654_AE6B;
@@ -113,6 +117,9 @@ fn children(data: &[u8], start: usize, end: usize) -> Option<Vec<Elem>> {
     let mut pos = start;
     while pos < end {
         let elem = element(data, pos, end)?;
+        if found.len() == MAX_ITEMS {
+            return None;
+        }
         pos = elem.end;
         found.push(elem);
     }
@@ -231,6 +238,9 @@ fn opus_to_ogg(data: &[u8]) -> Option<Vec<u8>> {
             }
             let flags = payload[len + 2];
             packets.extend(frame_payloads(&payload[len + 3..], flags)?);
+            if packets.len() > MAX_ITEMS {
+                return None;
+            }
         }
     }
     if packets.is_empty() {

@@ -87,7 +87,7 @@ fn safe_name(name: &str, max: usize) -> Option<String> {
 }
 
 /// `CON`, `nul.txt` and the like open a device instead of a file.
-fn is_device(name: &str) -> bool {
+pub(crate) fn is_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default();
     let stem = stem.trim_end().to_ascii_uppercase();
     if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {

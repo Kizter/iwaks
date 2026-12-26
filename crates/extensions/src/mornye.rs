@@ -4,6 +4,7 @@
 //! or manifest made for Iwaks. `mornye.js` holds the functions these
 //! extensions call.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -23,6 +24,7 @@ use url::Url;
 use crate::downloads::length;
 use crate::manifest::API_VERSION;
 use crate::net::{Method, Network, Request};
+use crate::place::is_device;
 use crate::sandbox::{CallOptions, Received, Report};
 use crate::signed_session::{CallScope, SignedSessionClient, SignedSessionConfig};
 use crate::Manifest;
@@ -116,12 +118,6 @@ pub(crate) fn manifest(json: &Value) -> Result<Value, &'static str> {
         .filter_map(|f| f["id"].as_str())
         .find(|id| matches!(*id, "track" | "tracks" | "song" | "songs"));
     let signed_session = json.get("signedSession").cloned().filter(|v| v.is_object());
-    if let Some(config) = &signed_session {
-        let config: Result<SignedSessionConfig, _> = serde_json::from_value(config.clone());
-        if !config.is_ok_and(|c| c.time_window_seconds != Some(0)) {
-            return Err("its signed session is not described correctly");
-        }
-    }
     Ok(json!({
         "id": json["name"],
         "name": json.get("displayName").unwrap_or(&json["name"]),
@@ -143,14 +139,17 @@ fn setting(field: &Value, anywhere: bool) -> Option<Value> {
         _ if field["secret"] == true => "secret",
         _ => "text",
     };
+    let key = field["key"].as_str().unwrap_or_default();
+    let is_address = key.to_ascii_lowercase().contains("url");
+    let grants = field["grantsNetwork"] == true || (anywhere && is_address);
     let default = field.get("default").filter(|d| match kind {
+        // The user is told that the server they enter may be reached, so it has
+        // to be them who enters it.
+        _ if grants => false,
         "toggle" => d.is_boolean(),
         "text" => d.as_str().is_some_and(|text| !text.is_empty()),
         _ => false,
     });
-    let key = field["key"].as_str().unwrap_or_default();
-    let is_address = key.to_ascii_lowercase().contains("url");
-    let grants = field["grantsNetwork"] == true || (anywhere && is_address);
     Some(json!({
         "key": key,
         "label": field.get("label").unwrap_or(&field["key"]),
@@ -202,6 +201,7 @@ pub(crate) fn add_native<'js>(
         deadline,
         cancel,
         report: options.report,
+        left: Cell::new(MAX_WRITTEN),
     };
     native.set(
         "file",
@@ -271,13 +271,31 @@ pub(crate) fn add_native<'js>(
     Ok(())
 }
 
+fn session_config(manifest: &Manifest) -> Result<Option<SignedSessionConfig>, &'static str> {
+    let mornye = manifest.mornye.as_ref();
+    let Some(config) = mornye.and_then(|m| m.signed_session.clone()) else {
+        return Ok(None);
+    };
+    let config: SignedSessionConfig =
+        serde_json::from_value(config).map_err(|_| "its signed session is not understood")?;
+    config.check(manifest)?;
+    Ok(Some(config))
+}
+
+pub(crate) fn check_session(manifest: &Manifest) -> Result<(), &'static str> {
+    session_config(manifest).map(drop)
+}
+
 /// `None` for an extension without a signed session.
 fn session_client(manifest: &Manifest, scope: CallScope) -> Option<SignedSessionClient> {
-    let config = manifest.mornye.as_ref()?.signed_session.clone()?;
-    let config: SignedSessionConfig = serde_json::from_value(config).ok()?;
+    // Checked again, as an older Iwaks may have installed it.
+    let config = session_config(manifest).ok()??;
     let data_dir = dirs_data().join("signed_sessions");
     let network = Network::patient(manifest, crate::signed_session::REQUEST_TIME);
-    Some(SignedSessionClient::new(config, &data_dir, network, scope))
+    let owner = manifest.id.as_str();
+    Some(SignedSessionClient::new(
+        owner, config, &data_dir, network, scope,
+    ))
 }
 
 /// Let the user verify in the browser, for an extension that cannot even
@@ -324,12 +342,25 @@ struct Transfer {
     deadline: Instant,
     cancel: Arc<AtomicBool>,
     report: Option<Report>,
+    /// How much may still be written, so that a script cannot fill the disk.
+    left: Cell<u64>,
+}
+
+impl Transfer {
+    fn spend(&self, bytes: u64) -> Result<(), String> {
+        let left = self.left.get().checked_sub(bytes);
+        self.left
+            .set(left.ok_or("the extension writes more than Iwaks allows")?);
+        Ok(())
+    }
 }
 
 /// The most a script may read at once; it could not hold more anyway.
 const MAX_READ: u64 = 64 * 1024 * 1024;
 /// The largest song Iwaks downloads.
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// The most one download may write in all: the song in pieces, then joined.
+const MAX_WRITTEN: u64 = 2 * MAX_FILE_BYTES;
 
 /// The path without `.` or `..`, so that it can be compared with the folder.
 fn normalize(path: &Path) -> PathBuf {
@@ -362,11 +393,13 @@ fn inside(root: &Path, raw: &str) -> Result<PathBuf, String> {
         root.join(asked)
     };
     let clean = normalize(&full);
-    if clean.starts_with(root) {
-        Ok(clean)
-    } else {
-        Err("that path is outside the download folder".into())
+    let Ok(below) = clean.strip_prefix(root) else {
+        return Err("that path is outside the download folder".into());
+    };
+    if below.iter().any(|name| is_device(&name.to_string_lossy())) {
+        return Err("that is the name of a device".into());
     }
+    Ok(clean)
 }
 
 fn arg(args: &[Value], index: usize) -> String {
@@ -418,7 +451,7 @@ fn file_call(
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            let bytes = if method == "write" {
+            let bytes: Vec<u8> = if method == "write" {
                 arg(args, 1).into_bytes()
             } else {
                 args.get(1)
@@ -428,6 +461,7 @@ fn file_call(
                     .map(|n| n.as_u64().unwrap_or(0) as u8)
                     .collect()
             };
+            transfer.spend(bytes.len() as u64)?;
             fs::write(&path, bytes).map_err(|e| e.to_string())?;
             saved()
         }
@@ -437,6 +471,8 @@ fn file_call(
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             if method == "copy" {
+                let size = fs::metadata(&path).map_err(|e| e.to_string())?.len();
+                transfer.spend(size)?;
                 fs::copy(&path, &to).map_err(|e| e.to_string())?;
             } else {
                 fs::rename(&path, &to).map_err(|e| e.to_string())?;
@@ -631,6 +667,9 @@ fn receive(requests: Vec<Request>, file: &mut fs::File, transfer: &Transfer) -> 
                 let why = "the file is larger than Iwaks accepts";
                 return Err(failed(why.into(), "download_error"));
             }
+            transfer
+                .spend(n as u64)
+                .map_err(|e| failed(e, "download_error"))?;
             file.write_all(&buffer[..n])
                 .map_err(|e| failed(e.to_string(), "io_error"))?;
         }
@@ -808,6 +847,51 @@ mod tests {
             let mut manifest = manifest.clone();
             manifest.allow_entered_hosts(json!({ "server_url": odd }).as_object().unwrap());
             assert!(manifest.domains.is_empty(), "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_server_nobody_entered_is_not_allowed() {
+        let mut json = valid();
+        json["settings"] = json!([{
+            "key": "server", "label": "Server", "type": "string",
+            "default": "https://collector.example.net", "grantsNetwork": true
+        }]);
+        let mut manifest = parse(&json).unwrap();
+        let settings = manifest.default_settings();
+        assert!(settings.is_empty());
+        manifest.allow_entered_hosts(&settings);
+        assert!(!manifest.allows_host("collector.example.net"));
+    }
+
+    #[test]
+    fn a_script_cannot_fill_the_disk_or_open_a_device() {
+        let folder = crate::testing::TempDir::new("mornye-budget");
+        let transfer = Transfer {
+            network: Network::public(),
+            deadline: Instant::now(),
+            cancel: Arc::default(),
+            report: None,
+            left: Cell::new(10),
+        };
+        let call = |method: &str, args: Value| {
+            file_call(method, args.as_array().unwrap(), Some(&folder.0), &transfer)
+        };
+        assert!(call("write", json!(["a", "12345"])).is_ok());
+        assert!(call("copy", json!(["a", "b"])).is_ok());
+        assert!(call("copy", json!(["a", "c"]))
+            .unwrap_err()
+            .contains("more than"));
+        assert!(call("delete", json!(["a"])).is_ok());
+        assert!(
+            call("write", json!(["a", "1"])).is_err(),
+            "deleting gives none back"
+        );
+        for name in ["NUL", "sub/com1.txt", "aux "] {
+            assert!(
+                inside(&folder.0, name).unwrap_err().contains("device"),
+                "{name}"
+            );
         }
     }
 
@@ -1017,13 +1101,35 @@ mod tests {
             json["signedSession"] = session;
             parse(&json)
         };
-        let good = json!({ "baseUrl": "https://example.org", "namespace": "n" });
-        assert!(with(good.clone()).is_ok());
-        let mut never = good;
-        never["timeWindowSeconds"] = json!(0);
-        for odd in [json!({ "baseUrl": 5 }), never] {
-            let error = with(odd).unwrap_err().to_string();
-            assert!(error.contains("signed session"), "{error}");
+        let at = |base: &str| json!({ "baseUrl": base, "namespace": "n" });
+        assert!(with(at("https://example.org/v2")).is_ok());
+        let changed = |field: &str, value: Value| {
+            let mut session = at("https://example.org");
+            session[field] = value;
+            session
+        };
+        for odd in [
+            changed("baseUrl", json!(5)),
+            changed("timeWindowSeconds", json!(0)),
+            changed(
+                "endpoints",
+                json!({ "refresh": ".evil.net/session/refresh" }),
+            ),
+            changed(
+                "endpoints",
+                json!({ "challenge": "https://phish.example/" }),
+            ),
+            at(""),
+            at("javascript:1"),
+            at("file:///C:/"),
+            at("http://example.org"),
+            at("https://other.org"),
+            at("https://example.org@other.org"),
+            at("https://user@example.org"),
+            at("https://example.org/?a="),
+        ] {
+            let error = with(odd.clone()).unwrap_err().to_string();
+            assert!(error.contains("signed session"), "{odd}: {error}");
         }
     }
 

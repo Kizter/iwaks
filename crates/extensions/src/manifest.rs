@@ -74,7 +74,9 @@ impl Manifest {
             // Only Iwaks itself says what was made for Mornye.
             fields.remove("mornye");
         }
-        Self::check(json)
+        let manifest = Self::check(json)?;
+        mornye::check_session(&manifest).map_err(bad)?;
+        Ok(manifest)
     }
 
     /// Read a manifest Iwaks has stored.

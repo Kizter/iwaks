@@ -12,6 +12,9 @@ use iwaks_log::Level;
 
 /// What describes the sound is kept in memory. An hour of it takes about 1 MB.
 const MAX_DESCRIPTION: u64 = 64 * 1024 * 1024;
+/// An ordinary file has seven atoms inside each other. Each one takes some of
+/// the stack, and running out of that ends Iwaks.
+const MAX_DEPTH: usize = 16;
 /// Enough for two days of AAC.
 const MAX_SAMPLES: usize = 10_000_000;
 
@@ -265,7 +268,7 @@ fn description(moov: &[u8], sound: &Sound, first: u64) -> io::Result<Vec<u8>> {
     for (kind, inner) in atoms(moov)? {
         match &kind {
             b"mvex" => {}
-            _ => body.extend(rewritten(&kind, inner, sound, first, &durations)?),
+            _ => body.extend(rewritten(&kind, inner, sound, first, &durations, 0)?),
         }
     }
     Ok(atom(b"moov", &body))
@@ -277,7 +280,11 @@ fn rewritten(
     sound: &Sound,
     first: u64,
     durations: &Durations,
+    depth: usize,
 ) -> io::Result<Vec<u8>> {
+    if depth > MAX_DEPTH {
+        return Err(bad("too many atoms are inside each other"));
+    }
     let new = match kind {
         b"mvhd" => with_duration(body, [16, 24], durations.movie)?,
         b"tkhd" => with_duration(body, [20, 28], durations.movie)?,
@@ -291,7 +298,7 @@ fn rewritten(
         b"trak" | b"edts" | b"mdia" | b"minf" => {
             let mut new = Vec::new();
             for (kind, inner) in atoms(body)? {
-                new.extend(rewritten(&kind, inner, sound, first, durations)?);
+                new.extend(rewritten(&kind, inner, sound, first, durations, depth + 1)?);
             }
             new
         }
@@ -418,7 +425,14 @@ fn rebuild(path: &Path, new: &Path) -> io::Result<bool> {
     }
 
     let ftyp = atom(b"ftyp", b"M4A \0\0\0\0M4A isom");
-    let total: u64 = sound.runs.iter().map(|run| run.len).sum();
+    let total = sound
+        .runs
+        .iter()
+        .try_fold(0u64, |n, run| n.checked_add(run.len));
+    // More than the file has: the same sound is used many times over.
+    let total = total
+        .filter(|total| *total <= end)
+        .ok_or_else(|| bad("its fragments overlap"))?;
     // Its length does not depend on where the sound starts, unless the file is
     // so large that the places need 64 bits.
     let guess = description(&moov, &sound, 0)?.len();
@@ -503,6 +517,55 @@ mod tests {
         }
         fs::write(&path, b"RIFF....WAVE").unwrap();
         assert!(!is_encrypted(&path));
+    }
+
+    /// The fixture up to its first fragment, and the fragments.
+    fn halves() -> (Vec<u8>, Vec<u8>) {
+        let mut at = 0;
+        while &BEEP[at + 4..at + 8] != b"moof" {
+            at += u32_at(BEEP, at).unwrap() as usize;
+        }
+        (BEEP[..at].to_vec(), BEEP[at..].to_vec())
+    }
+
+    #[test]
+    fn a_hostile_file_does_no_harm() {
+        let folder = TempDir::new("fmp4-hostile");
+        let path = folder.0.join("song.m4a");
+        let (head, fragments) = halves();
+
+        // Thousands of atoms inside each other, at the end of `moov`.
+        let mut deep = Vec::new();
+        for _ in 0..20_000 {
+            let len = (deep.len() as u32 + 8).to_be_bytes();
+            deep.splice(0..0, [&len[..], b"edts"].concat());
+        }
+        let at = head.windows(4).position(|w| w == b"moov").unwrap() - 4;
+        let len = u32_at(&head, at).unwrap() + deep.len() as u32;
+        let mut bytes = head.clone();
+        bytes[at..at + 4].copy_from_slice(&len.to_be_bytes());
+        fs::write(&path, [bytes, deep, fragments.clone()].concat()).unwrap();
+        assert_eq!(make_playable(&path), path);
+
+        // Fragments that all claim the same sound at an absolute place.
+        let end = fragments.windows(4).position(|w| w == b"mdat").unwrap() - 4;
+        let mut moof = fragments[..end].to_vec();
+        let tfhd = moof.windows(4).position(|w| w == b"tfhd").unwrap();
+        let trun = moof.windows(4).position(|w| w == b"trun").unwrap();
+        assert!(tfhd < trun);
+        // Each run goes back to the start of the file.
+        let offset = trun + 12;
+        let mut all = [head, fragments.clone()].concat();
+        let mut start = all.len();
+        for _ in 0..200 {
+            let back = -(start as i32) + 8;
+            moof[offset..offset + 4].copy_from_slice(&back.to_be_bytes());
+            all.extend(&moof);
+            start += moof.len();
+        }
+        fs::write(&path, &all).unwrap();
+        let made = make_playable(&path);
+        assert!(fs::metadata(&made).unwrap().len() <= 2 * all.len() as u64);
     }
 
     fn atoms_of_file(mut bytes: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {

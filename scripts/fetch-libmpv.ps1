@@ -3,8 +3,9 @@
 #
 # Source: the SourceForge archive of shinchiro/mpv-winbuild-cmake. Its GitHub
 # releases hold the same files, but are deleted after about two months.
-# The archive is .7z, so we also fetch 7zr.exe (7-Zip standalone, extract-only)
-# into %TEMP% once.
+# The archive is .7z. It is opened with 7-Zip when that is installed (it is on
+# GitHub's runners), or else with the tar.exe of Windows 11; no other program is
+# downloaded.
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
@@ -28,18 +29,17 @@ if (-not (Test-Path $Arc) -or (Get-FileHash $Arc).Hash -ne $Sha256) {
   if ($Got -ne $Sha256) { throw "not the pinned file: $ArcUrl has SHA-256 $Got" }
 }
 
-# --- ensure an extractor (7-Zip standalone handles .7z) ---
-$7zr = Join-Path $env:TEMP "7zr.exe"
-if (-not (Test-Path $7zr)) {
-  & curl.exe -L -sS --max-time 120 -o $7zr "https://www.7-zip.org/a/7zr.exe"
-  if (-not (Test-Path $7zr)) { throw "could not download 7zr.exe" }
-}
-
 # --- extract ---
 $Out = Join-Path $env:TEMP ("mpv-dev-x-" + $Commit)
 Remove-Item -Recurse -Force $Out -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
-& $7zr x $Arc "-o$Out" -y | Out-Null
+$7z = Join-Path $env:ProgramFiles "7-Zip\7z.exe"
+if (Test-Path $7z) {
+  & $7z x $Arc "-o$Out" -y | Out-Null
+} else {
+  & "$env:SystemRoot\System32\tar.exe" -xf $Arc -C $Out
+}
+if ($LASTEXITCODE -ne 0) { throw "could not open $Arc; installing 7-Zip may help" }
 
 $Dll = Get-ChildItem -Recurse -Path $Out -Filter *.dll |
   Where-Object { $_.Name -match 'mpv' } | Select-Object -First 1
