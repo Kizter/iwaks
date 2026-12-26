@@ -197,6 +197,15 @@ describe("search page (issue #47)", () => {
     await group("Back again, Broken");
   });
 
+  it("searches for a genre no extension has playlists for", async () => {
+    m.getExtensions.mockResolvedValue(installed("Plain"));
+    render(<Host />);
+    await userEvent.click(await screen.findByRole("button", { name: "Jazz" }));
+    await waitFor(() => expect(box()).toHaveValue("Jazz"));
+    await userEvent.clear(box());
+    expect(await screen.findByRole("button", { name: "Jazz" })).toBeInTheDocument();
+  });
+
   it("offers to verify for suggestions, and asks again afterwards", async () => {
     m.getExtensions.mockResolvedValue(installed("Guarded"));
     const empty = { shelves: [], categories: [] };

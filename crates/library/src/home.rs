@@ -1,7 +1,7 @@
 //! What the Home page suggests: quick play, mixes and recommendations.
 //!
 //! All of it comes from the tags and the play history on this computer. The
-//! order changes once a day, so that Home does not move while it is looked at.
+//! order changes once a day, and otherwise only follows what was played.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,6 +20,11 @@ const MIX_OWN: usize = 12;
 const RECOMMENDED: usize = 12;
 /// What was heard within this time is not a recommendation.
 const HEARD_WITHIN: i64 = 14 * DAY;
+/// With fewer new ones, the songs that were heard longest ago join them.
+const RECOMMENDED_MIN: usize = 6;
+/// What a song counts that was never heard: enough to fill up the mixes, too
+/// little to come before anything that was.
+const UNHEARD: f64 = 1e-6;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,7 +71,7 @@ impl Library {
 fn pick(tracks: &[Track], heard: &HashMap<i64, Heard>, now: i64) -> Picks {
     let day = now / DAY;
     let weight = |t: &Track| heard.get(&t.id).map_or(0.0, |h| h.weight);
-    let taste = Taste::of(tracks, |t| if heard.is_empty() { 1.0 } else { weight(t) });
+    let taste = Taste::of(tracks, |t| weight(t).max(UNHEARD));
 
     let mut quick: Vec<&Track> = tracks.iter().filter(|t| weight(t) > 0.0).collect();
     quick.sort_by(|a, b| weight(b).total_cmp(&weight(a)));
@@ -91,16 +96,19 @@ fn pick(tracks: &[Track], heard: &HashMap<i64, Heard>, now: i64) -> Picks {
         *count += 1;
         *count <= 2
     });
+    let mut recommended: Vec<&Track> = first.into_iter().chain(later).map(|(_, t)| t).collect();
+    if recommended.len() < RECOMMENDED_MIN {
+        let mut again: Vec<&Track> = tracks.iter().filter(|t| !fresh(t)).collect();
+        again.sort_by_key(|t| heard.get(&t.id).map(|h| h.last));
+        again.truncate(RECOMMENDED_MIN - recommended.len());
+        recommended.extend(again);
+    }
+    recommended.truncate(RECOMMENDED);
 
     Picks {
         quick: quick.into_iter().cloned().collect(),
         mixes: mixes(tracks, &taste, day),
-        recommended: first
-            .into_iter()
-            .chain(later)
-            .take(RECOMMENDED)
-            .map(|(_, t)| t.clone())
-            .collect(),
+        recommended: recommended.into_iter().cloned().collect(),
     }
 }
 
@@ -332,8 +340,8 @@ mod tests {
         lib.record_play(ids[1], NOW).unwrap();
         let mixes = lib.picks(NOW).unwrap().mixes;
         let names: Vec<_> = mixes.iter().map(|m| m.name.as_str()).collect();
-        // Rock has one song, and Green Day was not heard.
-        assert_eq!(names, ["Ado", "J-Pop"]);
+        // Rock and Green Day have too few songs; Yorushika only fills up.
+        assert_eq!(names, ["Ado", "J-Pop", "Yorushika"]);
         let mut ado = titles(&mixes[0].tracks);
         ado.sort_unstable();
         assert_eq!(ado, ["a1", "a2", "a3", "y1", "y2"], "and what is alike");
@@ -352,6 +360,26 @@ mod tests {
             titles[..2].iter().all(|t| t.starts_with('a')),
             "the same artist first: {titles:?}"
         );
+    }
+
+    #[test]
+    fn a_song_without_tags_does_not_take_the_mixes_away() {
+        let mut songs = vec![("untitled", "", "")];
+        songs.extend(["1", "2", "3", "4", "5"].map(|t| (t, "Ado", "J-Pop")));
+        let (lib, ids) = library(&songs);
+        assert_eq!(lib.picks(NOW).unwrap().mixes.len(), 2);
+        lib.record_play(ids[0], NOW).unwrap();
+        assert_eq!(lib.picks(NOW).unwrap().mixes.len(), 2);
+    }
+
+    #[test]
+    fn recommends_what_was_heard_longest_ago_when_all_was_heard() {
+        let (lib, ids) = sample();
+        for (i, id) in ids.iter().enumerate() {
+            lib.record_play(*id, NOW - 1000 + i as i64).unwrap();
+        }
+        let found = lib.picks(NOW).unwrap().recommended;
+        assert_eq!(titles(&found), ["a1", "a2", "a3", "y1", "y2", "g1"]);
     }
 
     #[test]

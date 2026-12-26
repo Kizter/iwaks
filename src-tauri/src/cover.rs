@@ -39,6 +39,17 @@ pub fn song_of(track: &Track) -> Song<'_> {
     }
 }
 
+/// What the answer for a track is remembered under. A song without an artist
+/// cannot be looked for, but may have been downloaded with a cover.
+pub fn key_of(track: &Track) -> String {
+    let key = iwaks_cover::cover_key(&song_of(track));
+    if key.is_empty() && track.id > 0 {
+        format!("\u{1f}{}", track.id)
+    } else {
+        key
+    }
+}
+
 /// How a lookup ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
@@ -123,7 +134,7 @@ pub type SharedMemo = Arc<Mutex<CoverMemo>>;
 
 /// Resolve the cover for one track off the sink thread and publish it.
 ///
-/// `key` is the cache key (`iwaks_cover::cover_key`); the track is passed
+/// `key` is the cache key (`key_of`); the track is passed
 /// because its tags are what the provider is asked about.
 pub fn resolve_in_background(
     db_path: std::path::PathBuf,
@@ -168,7 +179,11 @@ pub fn resolve(
             }
         }
     }
-    match fetch(&song_of(track)) {
+    let song = song_of(track);
+    if iwaks_cover::cover_key(&song).is_empty() {
+        return Answer::Settled(None);
+    }
+    match fetch(&song) {
         Ok(found) => {
             let stored = match &found {
                 Some(url) => CoverLookup::Found(url.clone()),
@@ -262,6 +277,16 @@ mod tests {
         let answer = resolve(&db, "key", &track, |_| panic!("no need to ask"));
         let expected = Answer::Settled(Some("https://i.scdn.co/image/abc".into()));
         assert_eq!(answer, expected);
+
+        // Also when its tags are too few to look for one.
+        track.artist = None;
+        let key = key_of(&track);
+        assert!(!key.is_empty());
+        let answer = resolve(&db, &key, &track, |_| panic!("nothing to ask"));
+        assert_eq!(answer, expected);
+        track.id += 1;
+        let answer = resolve(&db, &key_of(&track), &track, |_| panic!("nothing to ask"));
+        assert_eq!(answer, Answer::Settled(None));
     }
 
     // ---------- CoverMemo ----------

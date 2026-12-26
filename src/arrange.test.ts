@@ -28,6 +28,13 @@ describe("arranging the library", () => {
     expect(titles(sortTracks(list, "custom", true))).toEqual(["b", "A9", "a10"]);
   });
 
+  it("keeps albums of the same name apart", () => {
+    const hits = (title: string, albumArtist: string, trackNo: number) =>
+      track(title, { album: "Greatest Hits", albumArtist, trackNo });
+    const list = [hits("q1", "Queen", 1), hits("a2", "ABBA", 2), hits("q2", "Queen", 2), hits("a1", "ABBA", 1)];
+    expect(titles(sortTracks(list, "album", false))).toEqual(["a1", "a2", "q1", "q2"]);
+  });
+
   it("keeps an album in disc and track order", () => {
     const list = [
       track("z", { discNo: 2, trackNo: 1 }),

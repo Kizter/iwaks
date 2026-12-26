@@ -34,14 +34,19 @@ export const SORTS: Record<Place, ReadonlyArray<{ value: SortId; label: string }
   playlist: [{ value: "custom", label: "Playlist order" }, TITLE, ARTIST, ALBUM, LENGTH],
 };
 
-export type Arrangements = Partial<Record<Place, Arrangement>>;
+/** By place, or by `playlist:` and its id. */
+export type Arrangements = Partial<Record<string, Arrangement>>;
 
 export const isArrangements = (value: unknown): value is Arrangements =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** What is stored for a place, or its default. */
-export function arrangementOf(stored: Arrangements, place: Place): Arrangement {
-  const { sort, reversed, layout } = stored[place] ?? {};
+export function arrangementOf(
+  stored: Arrangements,
+  place: Place,
+  key: string = place,
+): Arrangement {
+  const { sort, reversed, layout }: Partial<Arrangement> = stored[key] ?? {};
   return {
     sort: (SORTS[place].find((s) => s.value === sort) ?? SORTS[place][0]).value,
     reversed: reversed === true,
@@ -54,14 +59,10 @@ export function arrangementOf(stored: Arrangements, place: Place): Arrangement {
   };
 }
 
-/** The order to ask the library for. Groups follow the songs in them. */
-export function trackSortOf(tab: LibraryTab | null, sort: SortId): TrackSort {
-  if (sort === "added" && tab !== "playlists") return "added";
-  if (tab !== "songs") return "artistAlbum";
-  if (sort === "name") return "title";
-  if (sort === "album") return "album";
-  return sort === "length" ? "longest" : "artistAlbum";
-}
+/** The order to ask the library for; `sortTracks` does the others. Groups
+ *  follow the songs in them. */
+export const trackSortOf = (tab: LibraryTab, sort: SortId): TrackSort =>
+  sort === "added" && tab !== "playlists" ? "added" : "artistAlbum";
 
 const { compare } = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 type Order<T> = (a: T, b: T) => number;
@@ -101,7 +102,7 @@ export function sortInside(tracks: Track[], kind: GroupKind): Track[] {
   );
 }
 
-/** Songs of a playlist; `custom` is the order they come in. */
+/** Songs of a playlist or the library; `custom` and `added` are the order they come in. */
 export function sortTracks(tracks: Track[], sort: SortId, reversed: boolean): Track[] {
   const orders: Partial<Record<SortId, Order<Track>>> = {
     name: text((t) => t.title),
@@ -112,6 +113,8 @@ export function sortTracks(tracks: Track[], sort: SortId, reversed: boolean): Tr
     ),
     album: by(
       text((t) => t.album),
+      // Many albums are called "Greatest Hits".
+      text((t) => t.albumArtist),
       inAlbum,
     ),
     length: (a, b) => b.durationMs - a.durationMs,

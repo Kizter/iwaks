@@ -6,8 +6,8 @@ import type { MenuHandler } from "./Card";
 import { Cover } from "./Cover";
 import { DownloadDialog } from "./DownloadDialog";
 import { DownloadList } from "./DownloadList";
-import { catchFocus } from "./focus";
-import { byLine, extensionError, formatBadge, formatDuration, friendlyError } from "./format";
+import { catchFocus, recoverFocus } from "./focus";
+import { byLine, extensionError, formatBadge, formatDuration, friendlyError, songCount } from "./format";
 import { FoundList, type FoundActions } from "./FoundList";
 import { ScrollArea } from "./scrollMemory";
 import { SearchBrowse } from "./SearchBrowse";
@@ -103,11 +103,10 @@ export function SearchPage({
 
   // One summary for screen readers, instead of every part speaking for itself.
   const [local, setLocal] = useState<number | null>(null);
-  const songs = (n: number) => `${n.toLocaleString()} ${n === 1 ? "song" : "songs"}`;
   const summary = blank
     ? ""
     : [
-        local === null ? "" : `Library: ${songs(local)}.`,
+        local === null ? "" : `Library: ${songCount(local)}.`,
         ...active.map((s) => {
           const found = submitted && search.results[s.id];
           if (!found) return "";
@@ -118,7 +117,7 @@ export function SearchPage({
               ? "needs verification"
               : failed
                 ? "failed"
-                : songs(list.length);
+                : songCount(list.length);
           return `${s.name}: ${state}.`;
         }),
       ]
@@ -279,7 +278,8 @@ function LocalResults({
   query: string;
   refreshKey: number;
   onOpenLibrary: (query: string) => void;
-  onFound: (songs: number) => void;
+  /** Null when it could not be found out. */
+  onFound: (songs: number | null) => void;
   onPlay: () => void;
   onMenu: MenuHandler;
 }) {
@@ -298,7 +298,9 @@ function LocalResults({
           setError(null);
         })
         .catch((e: unknown) => {
-          if (alive) setError(friendlyError(e));
+          if (!alive) return;
+          setError(friendlyError(e));
+          onFound(null);
         });
     }, 180);
     return () => {
@@ -306,6 +308,8 @@ function LocalResults({
       clearTimeout(timer);
     };
   }, [query, refreshKey, onFound]);
+
+  useEffect(() => recoverFocus(document.querySelector(".main h1")), [found]);
 
   if (query === "" || (!found && !error)) return null;
   const tracks = found?.tracks ?? [];
@@ -388,7 +392,7 @@ function SourceSection({
           ? ""
           : songs.length === 0
             ? `Nothing found for “${query}”.`
-            : `${songs.length.toLocaleString()} ${songs.length === 1 ? "song" : "songs"} for “${query}”${nextPage === null ? "" : " so far"}`;
+            : `${songCount(songs.length)} for “${query}”${nextPage === null ? "" : " so far"}`;
   return (
     <section className="search-group" aria-label={source.name}>
       <h2>{source.name}</h2>

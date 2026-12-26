@@ -37,7 +37,7 @@ const FOOT_MENU: MenuItem[] = [{ id: "settings", label: "Settings", icon: GearSi
 const ROOM_FOR_PANEL = 1040;
 /** Below these the sidebar only shows icons, without and with that panel. */
 const SLIM = 960;
-const SLIM_WITH_PANEL = 1280;
+const SLIM_WITH_PANEL = 1040;
 
 const onResize = (changed: () => void) => {
   window.addEventListener("resize", changed);

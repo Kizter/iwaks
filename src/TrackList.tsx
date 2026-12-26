@@ -75,8 +75,9 @@ function TrackRow({
         // the click that follows it.
         dragged.current = false;
       }}
-      onClick={() => {
-        if (dragged.current) {
+      onClick={(e) => {
+        // A click made by the keyboard has no count.
+        if (dragged.current && e.detail > 0) {
           dragged.current = false;
           return;
         }
@@ -244,10 +245,12 @@ export function TrackList({
   }, [tracks, scrollRef]);
 
   // The row that had the focus is gone: go on with the one in its place.
-  const focusedRow = useRef<number | null>(null);
+  const focusedRow = useRef<{ at: number; path: string } | null>(null);
   useEffect(() => {
-    if (focusedRow.current === null || document.activeElement !== document.body) return;
-    const at = Math.min(focusedRow.current, tracks.length - 1);
+    const row = focusedRow.current;
+    if (!row || document.activeElement !== document.body) return;
+    if (tracks.some((t) => t.path === row.path)) return;
+    const at = Math.min(row.at, tracks.length - 1);
     catchFocus(scrollRef.current?.querySelector<HTMLElement>(`[data-row="${at}"]`));
   }, [tracks, scrollRef]);
 
@@ -315,7 +318,12 @@ export function TrackList({
       onScroll={onScroll}
       onFocus={(e) => {
         const row = e.target.closest("li")?.querySelector<HTMLElement>("[data-row]");
-        focusedRow.current = row ? Number(row.dataset.row) : null;
+        const at = Number(row?.dataset.row);
+        focusedRow.current = row && tracks[at] ? { at, path: tracks[at].path } : null;
+      }}
+      // A click on a row focuses nothing, and leaves the row that was focused.
+      onPointerDown={() => {
+        focusedRow.current = null;
       }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {

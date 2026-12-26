@@ -88,7 +88,6 @@
   --ink-a18: color-mix(in srgb, var(--ink) 18%, transparent);
   --ink-a20: color-mix(in srgb, var(--ink) 20%, transparent);
   --ink-a35: color-mix(in srgb, var(--ink) 35%, transparent);
-  --ink-a45: color-mix(in srgb, var(--ink) 45%, transparent);
 
   --shadow-top: rgba(20, 20, 19, 0.05);
   --shadow-float: rgba(20, 20, 19, 0.2);
@@ -402,6 +401,7 @@ body {
 
 .search input {
   width: clamp(190px, 18vw, 300px);
+  text-overflow: ellipsis;
   max-width: 100%;
   padding: 8px 12px 8px 34px;
   border: 1px solid var(--line);
@@ -3075,6 +3075,21 @@ input[type="range"]:disabled {
 
 /* ---------- less room ---------- */
 
+@media (max-width: 1279px) {
+  .app {
+    grid-template-columns: 200px minmax(0, 1fr);
+  }
+  .app.with-now {
+    grid-template-columns: 200px minmax(0, 1fr) 264px;
+  }
+  /* One row each for the title, the tabs and the filters. */
+  .with-now .toolbar-actions .search input {
+    width: 140px;
+  }
+  .with-now .filter-ctl select {
+    max-width: 128px;
+  }
+}
 /* `Shell` decides, as an open panel on the right takes room as well. */
 .app.slim {
   grid-template-columns: 64px minmax(0, 1fr);

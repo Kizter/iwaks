@@ -14,6 +14,11 @@ pub const BUSY: &str =
     "Iwaks is still writing to your library, perhaps during a scan. Nothing went \
                         to the Recycle Bin; try again when it is done.";
 
+/// The file is gone, but a scan that started meanwhile kept the library busy.
+pub const LEFTOVER: &str =
+    "The file is in the Recycle Bin, but Iwaks could not take the song out of \
+                            your library. Delete it once more to finish.";
+
 /// Why a file stayed where it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kept {
@@ -45,7 +50,7 @@ pub fn delete_song(
     }
     lib.delete_tracks(&[path.to_string()])
         .map(|_| true)
-        .map_err(|e| e.to_string())
+        .map_err(|e| if gone { e.to_string() } else { LEFTOVER.into() })
 }
 
 /// Move a file to the Recycle Bin. Windows asks first when it can only delete

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CaretLeft, ClockCounterClockwise, DownloadSimple } from "@phosphor-icons/react";
 import { getPicks, listGenres, playTracks } from "./api";
 import { attempt } from "./attempt";
@@ -351,6 +351,18 @@ function Genre({
   onBack: () => void;
   onSearch: (text: string) => void;
 }) {
+  // Not every extension knows genres, but all of them can search.
+  const [empty, setEmpty] = useState<string[]>([]);
+  const onEmpty = useCallback((id: string) => setEmpty((ids) => [...ids, id]), []);
+  const nothing = sources.every((s) => empty.includes(s.id));
+  const search = useRef(() => {});
+  search.current = () => {
+    onBack();
+    onSearch(name);
+  };
+  useEffect(() => {
+    if (nothing) search.current();
+  }, [nothing]);
   return (
     <section aria-label={name}>
       <header className="detail-head">
@@ -366,7 +378,14 @@ function Genre({
         </button>
       </header>
       {sources.map((s) => (
-        <GenrePlaylists key={s.id} name={name} source={s} actions={actionsOf(s)} onOpen={onOpen} />
+        <GenrePlaylists
+          key={s.id}
+          name={name}
+          source={s}
+          actions={actionsOf(s)}
+          onOpen={onOpen}
+          onEmpty={onEmpty}
+        />
       ))}
     </section>
   );
@@ -377,14 +396,20 @@ function GenrePlaylists({
   source,
   actions,
   onOpen,
+  onEmpty,
 }: {
   name: string;
   source: ExtensionManifest;
   actions: FoundActions;
   onOpen: (opened: Opened) => void;
+  onEmpty: (source: string) => void;
 }) {
   const state = useFeed(source.id, "category", name);
   const { feed } = state;
+  const none = feed !== null && feed.shelves.every((shelf) => shelf.items.length === 0);
+  useEffect(() => {
+    if (none) onEmpty(source.id);
+  }, [none, onEmpty, source.id]);
   if (state.error || state.verify) {
     return <FeedProblem source={source} what="playlists" state={state} />;
   }

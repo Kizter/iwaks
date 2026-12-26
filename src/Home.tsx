@@ -2,18 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Pause, Play } from "@phosphor-icons/react";
 import {
   getPicks,
-  getPlaylistTracks,
   getRecentlyAdded,
   getRecentlyPlayed,
   listenHistory,
   playerTogglePlay,
   playTracks,
 } from "./api";
-import { attempt } from "./attempt";
+import { attempt, playPlaylist } from "./attempt";
 import { Card, Mosaic, Shelf, type MenuHandler } from "./Card";
 import { Cover } from "./Cover";
 import { OnboardingState } from "./EmptyStates";
-import { friendlyError } from "./format";
+import { recoverFocus } from "./focus";
+import { friendlyError, songCount } from "./format";
 import { groupKeyOf } from "./grouping";
 import { PlaylistArt } from "./PlaylistArt";
 import { ScrollArea } from "./scrollMemory";
@@ -41,7 +41,7 @@ function mixLine({ name, tracks }: Mix): string {
       artists.set(first.toLowerCase(), first);
   }
   const names = [...artists.values()].slice(0, 3);
-  return names.length > 0 ? `With ${names.join(", ")}` : `${tracks.length} songs`;
+  return names.length > 0 ? `With ${names.join(", ")}` : songCount(tracks.length);
 }
 
 /** Start page: quick play, mixes, recommendations, what is new (issue #38). */
@@ -93,7 +93,16 @@ export function Home({
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    listenHistory(() => void load())
+    // Only this row: a song must not vanish from the one it was started from.
+    const played = async () => {
+      try {
+        const latest = await getRecentlyPlayed(PLAYED);
+        setData((d) => d && { ...d, played: latest });
+      } catch (e) {
+        console.error(e);
+      }
+    };
+    listenHistory(() => void played())
       .then((u) => {
         if (disposed) u();
         else unlisten = u;
@@ -103,13 +112,15 @@ export function Home({
       disposed = true;
       unlisten?.();
     };
-  }, [load]);
+  }, []);
 
-  // One card per album, in the order its newest track was added.
+  useEffect(() => recoverFocus(document.querySelector(".main h1")), [data]);
+
+  // One card per album, or song without one, in the order its newest track was added.
   const albums = useMemo(() => {
     const byAlbum = new Map<string, Track[]>();
     for (const t of data?.added ?? []) {
-      const key = groupKeyOf(t, "album").toLowerCase();
+      const key = t.album ? groupKeyOf(t, "album").toLowerCase() : t.path;
       byAlbum.set(key, [...(byAlbum.get(key) ?? []), t]);
     }
     return [...byAlbum.values()].slice(0, SHELF);
@@ -136,10 +147,6 @@ export function Home({
         onMenu={(e) => onMenu(t, e)}
       />
     ));
-  const playPlaylist = async (id: number) => {
-    const tracks = await getPlaylistTracks(id);
-    if (tracks?.length) await playTracks(tracks, 0);
-  };
 
   return (
     <>
@@ -217,6 +224,7 @@ export function Home({
 
           <Shelf title="Recently added" onAll={() => onOpen({ kind: "albums" })} all="All albums">
             {albums.map((tracks) => {
+              if (!tracks[0].album) return songs(tracks);
               const key = groupKeyOf(tracks[0], "album");
               return (
                 <Card
@@ -242,10 +250,10 @@ export function Home({
                 <Card
                   key={p.id}
                   title={p.name}
-                  sub={`${p.trackCount.toLocaleString()} ${p.trackCount === 1 ? "song" : "songs"}`}
+                  sub={songCount(p.trackCount)}
                   art={<PlaylistArt playlist={p} />}
                   onOpen={() => onOpen({ kind: "playlist", id: p.id })}
-                  onPlay={p.trackCount > 0 ? () => void attempt(() => playPlaylist(p.id)) : undefined}
+                  onPlay={p.trackCount > 0 ? () => playPlaylist(p.id) : undefined}
                 />
               ))}
             </Shelf>

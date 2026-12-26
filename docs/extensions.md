@@ -125,8 +125,8 @@ return {
 ```
 
 An item of the kind `track` takes everything a song in `search` does, and is
-downloaded by its `id`. At most 30 shelves are shown. The answer is kept for
-half an hour.
+downloaded by its `id`. The answer is kept for half an hour. When no extension
+has playlists for a genre, Iwaks searches for its name instead.
 
 ## resolve({ id })
 
@@ -160,7 +160,7 @@ return {
 - The address must give the music file itself: FLAC, WAV, AIFF, WavPack, ALAC,
   AAC, MP3, Ogg Vorbis or Opus. Iwaks reads the quality from the file, and
   refuses anything else, such as an archive or an encrypted file.
-- Covers are JPEG, PNG, GIF or WebP, at most 5 MB. They come from your `domains`,
+- Covers are JPEG, PNG, GIF or WebP, at most 5 MB and 25 megapixels. They come from your `domains`,
   or from the artwork servers of YouTube, Spotify and JioSaavn.
 
 ## What your code can use
@@ -181,7 +181,7 @@ log("something")                        // written to Iwaks' log file
 - `http` returns the answer directly, not a promise. `body` is always text. A
   status such as 404 is an answer; only a failed or refused request throws.
 - Names in `headers` are in lower case.
-- `search` and `resolve` may be `async`.
+- `search`, `browse` and `resolve` may be `async`.
 - To report a problem, throw an `Error`. The user sees its message, so write it
   for them: `throw new Error("the server is busy, try again later")`.
 - What was put in `storage` is lost when the call fails.
@@ -196,11 +196,13 @@ to the next.
 
 | | |
 |---|---|
-| One call of `search` or `resolve` | 30 seconds, 64 MB of memory |
+| One call | 30 seconds, 64 MB of memory |
+| Calls of `search` or of `browse` at the same time | 2 |
 | One answer of `http` | 10 MB |
 | Redirects | 5, each to an allowed domain |
 | Answer of a call | 2 MB, 500 songs, 20 options |
-| Text in an answer | 300 characters; an `id` 2000 bytes |
+| Suggestions | 30 shelves of 50 items, 80 categories; 500 items when opened |
+| Text in an answer | 300 characters; an `id` or `coverUrl` 2000 bytes |
 | Log | 50 lines per call |
 | `index.js` | 2 MB; the whole package 5 MB |
 | One download | 8 GB |

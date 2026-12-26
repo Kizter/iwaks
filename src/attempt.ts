@@ -1,3 +1,4 @@
+import { getPlaylistTracks, playTracks } from "./api";
 import { friendlyError } from "./format";
 
 let show: (message: string) => void = () => {};
@@ -15,3 +16,9 @@ export async function attempt(action: () => Promise<unknown>) {
     show(friendlyError(e));
   }
 }
+
+export const playPlaylist = (id: number) =>
+  attempt(async () => {
+    const tracks = await getPlaylistTracks(id);
+    if (tracks?.length) await playTracks(tracks, 0);
+  });

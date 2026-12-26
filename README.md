@@ -21,6 +21,8 @@
 - Folder browsing with breadcrumbs, a tag editor with `.bak` backup, and a draggable mini player
 - Search and download through extensions you choose, with the quality shown before you download.
   Search one extension or all of them, and start from their suggestions
+- Discord shows what you listen to. For covers there, turn on **Album art on Discord** in
+  Settings; it is off by default, as it sends artist, album and title to Apple and YouTube Music
 - Light and dark theme
 
 ## Extensions
@@ -30,6 +32,7 @@ music, add a repo of extensions:
 
 1. Open **Repo** and add `github.com/Kizter/iwaks-extensions`.
 2. Install *Internet Archive*. Iwaks shows which sites an extension may contact first.
+   Covers may also come from the picture servers of YouTube, Spotify and JioSaavn.
 3. Open **Search**, look for a song and press **Download**. It appears in your library.
 
 ![Search with downloads](docs/screenshots/search.png)

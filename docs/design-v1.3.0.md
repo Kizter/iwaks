@@ -176,7 +176,7 @@ Status: *Install, Installing, Installed, Update available, Disabled, Error*.
 
 ## 6. Search dan unduhan
 
-- Hasil lokal muncul saat mengetik; extension dipanggil saat **Enter**.
+- Hasil lokal muncul saat mengetik; extension dipanggil saat **Enter**. *(Diganti di v1.3.3: setelah jeda ketik 0,5 detik, dan saat Search dibuka. Lihat Amendemen v1.3.3 di `docs/design.md`.)*
 - Tiap extension tampil begitu siap. Yang gagal menampilkan error dan *Retry* di bagiannya sendiri.
 - Tanpa extension, Search tetap mencari di Library dan menautkan ke Repo.
 - Lagu yang pernah diunduh diberi tanda *In library*, berdasarkan pasangan extension + id.

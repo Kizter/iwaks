@@ -142,7 +142,7 @@ export interface TrackFilter {
 }
 
 /** Mirrors iwaks_library::db::TrackSort (serde camelCase). */
-export type TrackSort = "artistAlbum" | "album" | "title" | "added" | "longest";
+export type TrackSort = "artistAlbum" | "title" | "added" | "longest";
 
 /** Mirrors iwaks_tags::lyrics::TimedLine. */
 export interface LyricsLine {

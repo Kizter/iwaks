@@ -91,7 +91,7 @@ fn cover_for_tick(
 ) -> Option<String> {
     let track = state.current.as_ref()?;
     let key = if enabled {
-        iwaks_cover::cover_key(&cover::song_of(track))
+        cover::key_of(track)
     } else {
         String::new()
     };
@@ -563,7 +563,14 @@ fn delete_track(app: AppHandle, id: i64, state: State<'_, AppState>) -> Result<b
         }
     })?;
     if !deleted {
-        return Ok(false);
+        return if skipped {
+            Err(
+                "The song was kept and not moved to the Recycle Bin. It did leave the queue."
+                    .into(),
+            )
+        } else {
+            Ok(false)
+        };
     }
     unqueue();
     // A song that was downloaded can be downloaded again.

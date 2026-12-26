@@ -370,10 +370,18 @@ describe("failures are shown (issue #52)", () => {
   it("says so when a play button does nothing", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.mocked(api).playTracks.mockRejectedValueOnce("playback is unavailable");
+    let tick = (_: PlayerState) => {};
+    vi.mocked(api).listenPlayer.mockImplementation(async (on) => {
+      tick = on;
+      return () => {};
+    });
     await open();
     await tab("Albums");
     await userEvent.click(await screen.findByRole("button", { name: "Play Red" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Playback is unavailable");
+    await screen.findByRole("alert");
+    // The player reports its state ten times a second.
+    act(() => tick(player));
+    expect(screen.getByRole("alert")).toHaveTextContent("Playback is unavailable");
   });
 
   it("says so when a search fails and the old rows stay", async () => {
@@ -516,10 +524,12 @@ describe("library order and layout", () => {
     [...document.querySelectorAll(selector)].map((e) => e.textContent);
 
   it("sorts each section on its own, and remembers it", async () => {
-    const m = vi.mocked(api);
     await open();
     await userEvent.selectOptions(screen.getByLabelText("Sort by"), "album");
-    await waitFor(() => expect(m.getTracks.mock.lastCall![1]).toBe("album"));
+    expect(names(".track-row .track-album")[0]).toBe("Blue");
+    await userEvent.click(screen.getByRole("button", { name: "Reverse the order" }));
+    expect(names(".track-row .track-album")[0]).toBe("Red");
+    await userEvent.click(screen.getByRole("button", { name: "Reverse the order" }));
     await tab("Albums");
     await waitFor(() => expect(names(".group-name")).toEqual(["Blue", "Red"]));
     await userEvent.click(screen.getByRole("button", { name: "Reverse the order" }));
@@ -553,6 +563,8 @@ describe("library order and layout", () => {
     await userEvent.selectOptions(screen.getByLabelText("Sort by"), "name");
     expect(document.querySelector("[data-track-index]")).toBeNull();
     expect(document.querySelectorAll(".track-row")).toHaveLength(2);
+    // Only for this playlist.
+    expect(Object.keys(JSON.parse(localStorage.getItem("iwaks.library")!))).toEqual(["playlist:1"]);
   });
 });
 

@@ -64,6 +64,11 @@ export function InstallDialog({
           </li>
         ))}
       </ul>
+      {manifest.domains.length > 0 && (
+        <p className="dialog-note">
+          Covers may also come from the picture servers of YouTube, Spotify and JioSaavn.
+        </p>
+      )}
       {manifest.localNetwork && (
         <p className="dialog-warning">
           It also asks to reach devices on your own network, such as a home server or your router.

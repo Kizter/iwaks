@@ -236,7 +236,6 @@ pub enum TrackSort {
     /// Artist → album → track number → title (the historical order).
     #[default]
     ArtistAlbum,
-    Album,
     Title,
     /// Most recently added to the library first; files added together are
     /// ordered by their own date.
@@ -285,13 +284,6 @@ impl TrackSort {
                     )
                 }
             }
-            Self::Album => format!(
-                "{0} IS NULL, lower({0}), {1}, {2}, lower({3})",
-                col("album"),
-                col("disc_no"),
-                col("track_no"),
-                col("title")
-            ),
             Self::Title => format!("lower({})", col("title")),
             Self::Added => format!(
                 "{} DESC, {} DESC, lower({})",

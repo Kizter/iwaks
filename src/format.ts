@@ -10,8 +10,10 @@ export function formatDuration(ms: number): string {
 }
 
 /** "12 songs · 48 min", for an album or playlist. */
+export const songCount = (n: number) => `${n.toLocaleString()} ${n === 1 ? "song" : "songs"}`;
+
 export function songsAndLength(tracks: ReadonlyArray<{ durationMs: number }>): string {
-  const songs = `${tracks.length.toLocaleString()} ${tracks.length === 1 ? "song" : "songs"}`;
+  const songs = songCount(tracks.length);
   const minutes = Math.round(tracks.reduce((sum, t) => sum + (t.durationMs || 0), 0) / 60_000);
   if (minutes < 1) return songs;
   const hours = Math.floor(minutes / 60);

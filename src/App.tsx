@@ -38,7 +38,7 @@ import {
   searchTracks,
 } from "./api";
 import "./App.css";
-import { friendlyError, scanSummary } from "./format";
+import { friendlyError, scanSummary, songCount } from "./format";
 import {
   arrangementOf,
   isArrangements,
@@ -51,7 +51,7 @@ import {
   type Arrangements,
   type SortId,
 } from "./arrange";
-import { attempt, onFailedAttempt } from "./attempt";
+import { attempt, onFailedAttempt, playPlaylist } from "./attempt";
 import { AddToPlaylistDialog } from "./AddToPlaylistDialog";
 import { Card, Cards, Mosaic } from "./Card";
 import { Cover } from "./Cover";
@@ -59,7 +59,7 @@ import { DeleteDialog } from "./DeleteDialog";
 import { DetailHead } from "./DetailHead";
 import { Dialog } from "./Dialog";
 import { NoResultsState, OnboardingState } from "./EmptyStates";
-import { catchFocus, ownsKeys } from "./focus";
+import { catchFocus, ownsKeys, recoverFocus, willLoseFocus } from "./focus";
 import { FolderCrumb, FolderDetail } from "./FolderViews";
 import { Home } from "./Home";
 import { InlineName } from "./InlineName";
@@ -196,9 +196,10 @@ function App() {
   const lastTab = useRef<LibraryTab>("songs");
   if (tab) lastTab.current = tab;
   const place = view.kind === "playlist" ? "playlist" : lastTab.current;
-  const { sort, reversed, layout } = arrangementOf(arranged, place);
+  const slot = view.kind === "playlist" ? `playlist:${view.id}` : place;
+  const { sort, reversed, layout } = arrangementOf(arranged, place, slot);
   const arrange = (change: Partial<Arrangement>) =>
-    setArranged({ ...arranged, [place]: { sort, reversed, layout, ...change } });
+    setArranged({ ...arranged, [slot]: { sort, reversed, layout, ...change } });
   const trackSort = trackSortOf(
     lastTab.current,
     arrangementOf(arranged, lastTab.current).sort,
@@ -285,7 +286,8 @@ function App() {
     };
   }, []);
 
-  useEffect(() => onFailedAttempt(setPlayerError), []);
+  // Not `playerError`, which the next state from the player clears.
+  useEffect(() => onFailedAttempt(setBanner), []);
 
   // Playback: initial state + live updates / init errors.
   useEffect(() => {
@@ -426,17 +428,16 @@ function App() {
 
   // A new page or a removed row can take the focus with it, which would send
   // the keyboard back to the start of the window. Lists look after their rows.
-  const refocus = useRef(false);
   const page = `${viewKey(view)} ${nowPlaying}`;
   const focused = useRef(page);
   useEffect(() => {
     const turned = focused.current !== page;
     focused.current = page;
-    if (turned) refocus.current = false;
-    else if (!refocus.current || document.activeElement !== document.body) return;
-    refocus.current = false;
-    catchFocus(document.querySelector<HTMLElement>(".main h1, .main h2"));
-  }, [page, tracks, plDetail]);
+    const title = document.querySelector<HTMLElement>(".main h1, .main h2");
+    if (turned) catchFocus(title);
+    // These two wait for data of their own.
+    else if (view.kind !== "home" && view.kind !== "search") recoverFocus(title);
+  }, [page, tracks, plDetail, view.kind]);
 
   const shownView = useRef(view);
   shownView.current = view;
@@ -489,13 +490,12 @@ function App() {
     if (!path) return;
     try {
       const { id, matched, skipped } = await importM3u(path);
-      const songs = (n: number) => `${n.toLocaleString()} ${n === 1 ? "song" : "songs"}`;
       if (skipped === 0) {
-        setNotice(`Playlist imported with ${songs(matched)}`);
+        setNotice(`Playlist imported with ${songCount(matched)}`);
       } else {
         // Stays until dismissed: the playlist is not what the file says.
         setBanner(
-          `Imported ${songs(matched)}. Left out ${songs(skipped)} that ${skipped === 1 ? "is" : "are"} not in your library.`,
+          `Imported ${songCount(matched)}. Left out ${songCount(skipped)} that ${skipped === 1 ? "is" : "are"} not in your library.`,
         );
       }
       await refreshPlaylists();
@@ -542,7 +542,7 @@ function App() {
     async (track: Track) => {
       if (view.kind !== "playlist") return;
       try {
-        refocus.current = true;
+        willLoseFocus();
         await removeFromPlaylist(view.id, track.id);
         await refreshPlaylists();
       } catch (e) {
@@ -654,8 +654,8 @@ function App() {
 
   const showing = useMemo(() => {
     const all = tracks ?? [];
-    return view.kind === "songs" && reversed ? [...all].reverse() : all;
-  }, [tracks, view.kind, reversed]);
+    return view.kind === "songs" ? sortTracks(all, sort, reversed) : all;
+  }, [tracks, view.kind, sort, reversed]);
   const progressPct =
     scanProg && scanProg.totalFiles > 0
       ? Math.min(100, Math.round((scanProg.scanned / scanProg.totalFiles) * 100))
@@ -757,19 +757,11 @@ function App() {
               <Card
                 key={p.id}
                 title={p.name}
-                sub={`${p.trackCount.toLocaleString()} ${p.trackCount === 1 ? "song" : "songs"}`}
+                sub={songCount(p.trackCount)}
                 art={<PlaylistArt playlist={p} />}
                 layout={layout}
                 onOpen={() => setView({ kind: "playlist", id: p.id })}
-                onPlay={
-                  p.trackCount > 0
-                    ? () =>
-                        void attempt(async () => {
-                          const list = await getPlaylistTracks(p.id);
-                          if (list?.length) await playTracks(list, 0);
-                        })
-                    : undefined
-                }
+                onPlay={p.trackCount > 0 ? () => playPlaylist(p.id) : undefined}
               />
             );
           }}
@@ -895,7 +887,7 @@ function App() {
   );
   const onSongDeleted = useCallback(
     (track: Track) => {
-      refocus.current = true;
+      willLoseFocus();
       setDeleteSong(null);
       setNotice(`“${track.title}” is in the Recycle Bin`);
       setRefreshKey((k) => k + 1);
@@ -1431,7 +1423,7 @@ function App() {
         ) : isEmpty && isPlaylistDetail ? (
           <div className="empty">
             <h2>This playlist is empty</h2>
-            <p>Use the “+” button next to any song to add it here.</p>
+            <p>Choose “Add to playlist” in the “…” menu of any song to add it here.</p>
           </div>
         ) : noResults ? (
           <NoResultsState
