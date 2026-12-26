@@ -37,5 +37,5 @@ export function load(id, answer, { settings = {}, log = () => {} } = {}) {
     // Answers leave Iwaks' sandbox as JSON too.
     return JSON.parse(JSON.stringify((await target(args)) ?? null));
   };
-  return { search: call("search"), resolve: call("resolve") };
+  return { search: call("search"), browse: call("browse"), resolve: call("resolve") };
 }

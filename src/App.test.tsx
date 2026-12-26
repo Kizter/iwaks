@@ -54,6 +54,7 @@ const player = {
 } as PlayerState;
 
 beforeEach(() => {
+  localStorage.clear();
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -73,10 +74,16 @@ beforeEach(() => {
   ]) {
     none.mockResolvedValue([]);
   }
-  m.listPlaylists.mockResolvedValue([{ id: 1, name: "Night", trackCount: 2 }]);
+  m.listPlaylists.mockResolvedValue([{ id: 1, name: "Night", trackCount: 2, coverPath: null }]);
   m.getPlaylistTracks.mockResolvedValue(tracks.slice(0, 2));
   m.getPlayerState.mockResolvedValue(player);
   m.getRecentlyPlayed.mockResolvedValue([tracks[3], tracks[25]]);
+  m.getPicks.mockResolvedValue({
+    quick: [tracks[3], tracks[0]],
+    mixes: [{ name: "Ann", tracks: tracks.slice(5, 9) }],
+    recommended: [tracks[30]],
+  });
+  m.browseExtension.mockResolvedValue({ shelves: [], categories: [], needsVerification: false });
   m.readCover.mockResolvedValue(null);
   m.getLyrics.mockResolvedValue(null);
   m.getAudioDevice.mockResolvedValue("");
@@ -122,7 +129,7 @@ describe("navigation (issue #36)", () => {
   it("has five menus, with the queue no longer among them", async () => {
     await open();
     const items = [...document.querySelectorAll(".sidebar .nav-item")].map((b) => b.textContent);
-    expect(items).toEqual(["Home", "Library", "Repo", "Search", "Settings"]);
+    expect(items).toEqual(["Home", "Search", "Library", "Repo", "Settings"]);
   });
 
   it("opens every menu and marks it as the current page", async () => {
@@ -360,6 +367,23 @@ describe("failures are shown (issue #52)", () => {
     await screen.findByText("Song 0", { selector: ".track-title" });
   });
 
+  it("says so when a play button does nothing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(api).playTracks.mockRejectedValueOnce("playback is unavailable");
+    let tick = (_: PlayerState) => {};
+    vi.mocked(api).listenPlayer.mockImplementation(async (on) => {
+      tick = on;
+      return () => {};
+    });
+    await open();
+    await tab("Albums");
+    await userEvent.click(await screen.findByRole("button", { name: "Play Red" }));
+    await screen.findByRole("alert");
+    // The player reports its state ten times a second.
+    act(() => tick(player));
+    expect(screen.getByRole("alert")).toHaveTextContent("Playback is unavailable");
+  });
+
   it("says so when a search fails and the old rows stay", async () => {
     await open();
     vi.mocked(api).searchTracks.mockRejectedValueOnce("database is locked");
@@ -414,33 +438,41 @@ describe("failures are shown (issue #52)", () => {
 describe("home (issue #38)", () => {
   const section = async (name: string) => within(await screen.findByRole("region", { name }));
 
-  it("is where the app opens, with the last played track first", async () => {
-    render(<App />);
-    await heading("Home");
-    const played = await section("Last played");
-    expect(played.getByRole("heading", { level: 2 })).toHaveTextContent("Song 3");
-    await userEvent.click(played.getByRole("button", { name: "Play" }));
-    expect(api.playTracks).toHaveBeenCalledWith([tracks[3], tracks[25]], 0);
-    await userEvent.click(played.getByRole("button", { name: "Play Song 25" }));
-    expect(api.playTracks).toHaveBeenLastCalledWith([tracks[3], tracks[25]], 1);
-  });
-
-  it("pauses the last played track instead of restarting it", async () => {
-    vi.mocked(api).getRecentlyPlayed.mockResolvedValue([tracks[0]]);
+  it("is where the app opens, with quick play first", async () => {
     vi.mocked(api).playTracks.mockClear();
     render(<App />);
-    const played = await section("Last played");
-    await userEvent.click(await played.findByRole("button", { name: "Pause" }));
+    await heading("Home");
+    const quick = await section("Quick play");
+    await userEvent.click(quick.getByRole("button", { name: "Play Song 3" }));
+    expect(api.playTracks).toHaveBeenCalledWith([tracks[3], tracks[0]], 0);
+    // Already loaded: it goes on instead of starting over.
+    await userEvent.click(quick.getByRole("button", { name: "Pause Song 0" }));
     expect(api.playerTogglePlay).toHaveBeenCalled();
-    expect(api.playTracks).not.toHaveBeenCalled();
+    expect(api.playTracks).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens a mix, and plays recommendations", async () => {
+    render(<App />);
+    const recommended = await section("Recommended for you");
+    await userEvent.click(recommended.getByRole("button", { name: "Play Song 30" }));
+    expect(api.playTracks).toHaveBeenLastCalledWith([tracks[30]], 0);
+
+    await userEvent.click((await section("Mixes for you")).getByText("Ann mix"));
+    await heading("Ann mix");
+    expect(document.querySelector(".nav-item[aria-current='page']")).toHaveTextContent("Home");
+    await userEvent.click(screen.getByText("Song 6", { selector: ".track-title" }));
+    expect(api.playTracks).toHaveBeenLastCalledWith(tracks.slice(5, 9), 1);
+    await userEvent.click(screen.getByRole("button", { name: "Back to Home" }));
+    await heading("Home");
   });
 
   it("follows the history while it is open", async () => {
     render(<App />);
-    await section("Last played");
+    await section("Recently played");
     vi.mocked(api).getRecentlyPlayed.mockResolvedValue([tracks[7]]);
     vi.mocked(api).listenHistory.mock.lastCall![0]();
-    expect(await screen.findByRole("heading", { level: 2, name: "Song 7" })).toBeInTheDocument();
+    const played = await section("Recently played");
+    expect(await played.findByText("Song 7")).toBeInTheDocument();
   });
 
   it("shows new music once per album, and opens it even if a search was left on", async () => {
@@ -465,7 +497,7 @@ describe("home (issue #38)", () => {
     vi.mocked(api).listPlaylists.mockResolvedValue([]);
     render(<App />);
     await section("Recently added");
-    expect(screen.queryByRole("region", { name: "Last played" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Recently played" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Playlists" })).toBeNull();
   });
 
@@ -484,6 +516,161 @@ describe("home (issue #38)", () => {
     render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await section("Recently added");
+  });
+});
+
+describe("library order and layout", () => {
+  const names = (selector: string) =>
+    [...document.querySelectorAll(selector)].map((e) => e.textContent);
+
+  it("sorts each section on its own, and remembers it", async () => {
+    await open();
+    await userEvent.selectOptions(screen.getByLabelText("Sort by"), "album");
+    expect(names(".track-row .track-album")[0]).toBe("Blue");
+    await userEvent.click(screen.getByRole("button", { name: "Reverse the order" }));
+    expect(names(".track-row .track-album")[0]).toBe("Red");
+    await userEvent.click(screen.getByRole("button", { name: "Reverse the order" }));
+    await tab("Albums");
+    await waitFor(() => expect(names(".group-name")).toEqual(["Blue", "Red"]));
+    await userEvent.click(screen.getByRole("button", { name: "Reverse the order" }));
+    expect(names(".group-name")).toEqual(["Red", "Blue"]);
+    await tab("Songs");
+    expect(screen.getByLabelText("Sort by")).toHaveValue("album");
+    expect(screen.getByRole("button", { name: "Reverse the order" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it("shows songs as a grid and albums as a list", async () => {
+    vi.mocked(api).playTracks.mockClear();
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Grid" }));
+    expect(document.querySelector(".track-row")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Play Song 2" }));
+    expect(api.playTracks).toHaveBeenCalledWith(tracks, 2);
+    await tab("Albums");
+    await userEvent.click(screen.getByRole("button", { name: "List" }));
+    expect(document.querySelectorAll(".card-row")).toHaveLength(2);
+  });
+
+  it("only lets a playlist be reordered in its own order", async () => {
+    await open();
+    await tab("Playlists");
+    await userEvent.click(await screen.findByText("Night", { selector: ".group-name" }));
+    await heading("Night");
+    await waitFor(() => expect(document.querySelector("[data-track-index]")).not.toBeNull());
+    await userEvent.selectOptions(screen.getByLabelText("Sort by"), "name");
+    expect(document.querySelector("[data-track-index]")).toBeNull();
+    expect(document.querySelectorAll(".track-row")).toHaveLength(2);
+    // Only for this playlist.
+    expect(Object.keys(JSON.parse(localStorage.getItem("iwaks.library")!))).toEqual(["playlist:1"]);
+  });
+});
+
+describe("deleting a song", () => {
+  const askToDelete = async () => {
+    await userEvent.click(screen.getByRole("button", { name: "More for Song 0" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Delete song" }));
+    return within(await screen.findByRole("dialog", { name: "Delete “Song 0”?" }));
+  };
+
+  it("asks first, then deletes and reads the library again", async () => {
+    const m = vi.mocked(api);
+    m.deleteTrack.mockClear();
+    m.playTracks.mockClear();
+    await open();
+    const dialog = await askToDelete();
+    expect(dialog.getByText(tracks[0].path)).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(m.deleteTrack).not.toHaveBeenCalled();
+
+    const again = await askToDelete();
+    m.getTracks.mockResolvedValue(tracks.slice(1));
+    await userEvent.click(again.getByRole("button", { name: "Move to Recycle Bin" }));
+    expect(m.deleteTrack).toHaveBeenCalledWith(1);
+    await waitFor(() =>
+      expect(screen.queryByText("Song 0", { selector: ".track-title" })).toBeNull(),
+    );
+    expect(m.playTracks).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when Windows asked too and the answer was no", async () => {
+    vi.mocked(api).deleteTrack.mockResolvedValueOnce(false);
+    await open();
+    const dialog = await askToDelete();
+    await userEvent.click(dialog.getByRole("button", { name: "Move to Recycle Bin" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(/is in the Recycle Bin/)).toBeNull();
+  });
+
+  it("keeps the song and says why when its file cannot be moved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(api).deleteTrack.mockRejectedValueOnce(
+      "The file could not be moved to the Recycle Bin. It may be open in another app.",
+    );
+    await open();
+    const dialog = await askToDelete();
+    await userEvent.click(dialog.getByRole("button", { name: "Move to Recycle Bin" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("open in another app");
+    expect(screen.getByText("Song 0", { selector: ".track-title" })).toBeInTheDocument();
+  });
+});
+
+describe("keyboard and screen readers", () => {
+  it("leaves keys to the lists that use them", async () => {
+    vi.mocked(api).playerSeekRelative.mockClear();
+    vi.mocked(api).playerTogglePlay.mockClear();
+    await open();
+    for (const key of [" ", "ArrowRight", "n"]) {
+      fireEvent.keyDown(screen.getByLabelText("Sort by"), { key, code: key === " " ? "Space" : key });
+    }
+    expect(api.playerSeekRelative).not.toHaveBeenCalled();
+    expect(api.playerTogglePlay).not.toHaveBeenCalled();
+    await heading("Library");
+  });
+
+  it("moves the focus to the title of a page that replaced what was clicked", async () => {
+    await open();
+    await tab("Albums");
+    await userEvent.click(await screen.findByText("Red", { selector: ".group-name" }));
+    expect(await heading("Red")).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "Back to Albums" }));
+    expect(await heading("Library")).toHaveFocus();
+  });
+
+  it("plays a row from the keyboard, and says which one is playing", async () => {
+    vi.mocked(api).playTracks.mockClear();
+    await open();
+    const row = screen.getByRole("button", { name: "Play Song 0, Ann" });
+    expect(row).toHaveAttribute("aria-current", "true");
+    screen.getByRole("button", { name: "Play Song 2, Ann" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(api.playTracks).toHaveBeenCalledTimes(1);
+    expect(api.playTracks).toHaveBeenCalledWith(tracks, 2);
+  });
+
+  it("goes on with the next row after deleting one", async () => {
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "More for Song 3" }));
+    await userEvent.keyboard("{End}{Enter}");
+    vi.mocked(api).getTracks.mockResolvedValue(tracks.filter((t) => t.id !== 4));
+    await userEvent.click(await screen.findByRole("button", { name: "Move to Recycle Bin" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Play Song 4, Ann" })).toHaveFocus(),
+    );
+    expect(document.querySelector(".main > [role='status']")).toHaveTextContent(
+      "“Song 3” is in the Recycle Bin",
+    );
+  });
+
+  it("says inside the dialog why a playlist could not be created", async () => {
+    vi.mocked(api).createPlaylist.mockRejectedValueOnce("database is locked");
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Create a playlist" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "New playlist" }));
+    await userEvent.type(dialog.getByRole("textbox"), "Mine{Enter}");
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Couldn't create the playlist");
   });
 });
 

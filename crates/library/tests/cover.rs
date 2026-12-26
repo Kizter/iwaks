@@ -109,6 +109,18 @@ fn missing_cover_is_remembered_so_it_is_not_asked_again() {
 }
 
 #[test]
+fn a_missing_cover_is_asked_for_again_after_a_week() {
+    let lib = Library::open(":memory:").expect("open");
+    lib.store_cover("none", &CoverLookup::Missing).unwrap();
+    lib.store_cover("some", &CoverLookup::Found(ART.into()))
+        .unwrap();
+    let age = "UPDATE cover_cache SET checked_at = checked_at - 8 * 24 * 60 * 60";
+    lib.conn().execute_batch(age).unwrap();
+    assert_eq!(lib.cached_cover("none").unwrap(), None);
+    assert!(lib.cached_cover("some").unwrap().is_some());
+}
+
+#[test]
 fn a_later_lookup_replaces_the_stored_outcome() {
     let lib = Library::open(":memory:").expect("open");
     lib.store_cover("key", &CoverLookup::Missing).unwrap();

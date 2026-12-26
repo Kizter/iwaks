@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use iwaks_extensions::runner::{self, Runner, SearchPage};
+use iwaks_extensions::runner::{self, Feed, Runner, SearchPage};
 use iwaks_extensions::store::{self, Pending, Repo, SettingState};
 use iwaks_extensions::{ExtensionError, Manifest, Url, Version};
 use iwaks_library::db::Library;
@@ -244,6 +244,32 @@ pub async fn search_extension(
             store::save_changes(&open(&db_path)?, &id, &before, &storage).map_err(text)?;
         }
         Ok(page)
+    })
+    .await
+}
+
+/// What an extension suggests, or what is in the album, playlist, artist or
+/// category `item_id`.
+#[tauri::command]
+pub async fn browse_extension(
+    id: String,
+    kind: Option<String>,
+    item_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Feed, String> {
+    let db_path = state.db_path.clone();
+    let runner = Arc::clone(&state.extension_runner);
+    waiting(move || {
+        let extension = store::load(&open(&db_path)?, &id).map_err(text)?;
+        let before = extension.storage.clone();
+        let inside = kind.as_deref().zip(item_id.as_deref());
+        let (feed, storage) = runner
+            .browse(extension, inside)
+            .map_err(|e| e.to_string())?;
+        if storage != before {
+            store::save_changes(&open(&db_path)?, &id, &before, &storage).map_err(text)?;
+        }
+        Ok(feed)
     })
     .await
 }

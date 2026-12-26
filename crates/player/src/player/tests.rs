@@ -820,6 +820,28 @@ fn removing_the_playing_track_hands_over_to_the_following_one() {
 }
 
 #[test]
+fn removing_a_file_starts_nothing_while_stopped() {
+    if !have_libmpv() {
+        return;
+    }
+    let (tracks, _dir) = remove_fixture("remove-path");
+    let path = tracks[0].path.clone();
+    let player = start_player();
+    player.play_tracks(tracks, 0);
+    wait_for(&player, Duration::from_secs(5), |s| s.current.is_some()).expect("starts playing A");
+    player.stop();
+    wait_for(&player, Duration::from_secs(5), |s| s.stopped).expect("stops");
+
+    assert!(!player.remove_path("not in the queue"));
+    assert!(player.remove_path(&path));
+    assert_eq!(titles_of(&player), ["B", "C"]);
+    wait_for(&player, Duration::from_secs(5), |s| s.list_len == 2).expect("shorter queue");
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(player.snapshot().stopped, "nothing starts by itself");
+    player.shutdown();
+}
+
+#[test]
 fn removing_the_last_playing_track_stops_and_leaves_no_current() {
     if !have_libmpv() {
         return;

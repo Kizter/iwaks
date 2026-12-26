@@ -1,6 +1,7 @@
 //! Try an extension from its source folder, in the same sandbox Iwaks uses.
 //!
 //! `cargo run -p iwaks-extensions --example run -- <folder> search <query> [page]`
+//! `cargo run -p iwaks-extensions --example run -- <folder> browse [<kind> <id>]`
 //! `cargo run -p iwaks-extensions --example run -- <folder> resolve <id>`
 //! `cargo run -p iwaks-extensions --example run -- <folder> download <id> <quality>`
 //! `cargo run -p iwaks-extensions --example run -- <folder> verify`
@@ -45,9 +46,11 @@ fn main() -> Result<()> {
                 json!({"query": query, "page": page}),
             )
         }
+        [folder, "browse"] => (folder, Action::Browse, json!({})),
+        [folder, "browse", kind, id] => (folder, Action::Browse, json!({ "kind": kind, "id": id })),
         [folder, "resolve", id] => (folder, Action::Resolve, json!({ "id": id })),
         _ => {
-            return Err("usage: run <folder> search <query> [page] | resolve <id> | download <id> <quality> | verify".into());
+            return Err("usage: run <folder> search <query> [page] | browse [<kind> <id>] | resolve <id> | download <id> <quality> | verify".into());
         }
     };
     let folder = Path::new(folder);

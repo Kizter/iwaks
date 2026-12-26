@@ -178,10 +178,16 @@ CREATE TABLE downloads (
 CREATE INDEX idx_downloads_track ON downloads(track_id);
 ";
 
+/// Schema v8: when a cover was looked up, so that "there is none" can be
+/// asked again. Rows from before count as old.
+const SCHEMA_V8: &str = "
+ALTER TABLE cover_cache ADD COLUMN checked_at INTEGER NOT NULL DEFAULT 0;
+";
+
 /// Every step in order: `SCHEMAS[n]` takes a database from v`n` to v`n + 1`.
 /// Released steps are frozen; a change to the schema is a new step.
-const SCHEMAS: [&str; 7] = [
-    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
+const SCHEMAS: [&str; 8] = [
+    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
 ];
 const LATEST_SCHEMA: i32 = SCHEMAS.len() as i32;
 
@@ -542,6 +548,22 @@ impl Library {
         Ok(deleted)
     }
 
+    /// Wait until nothing else is writing, or fail when that takes too long.
+    pub fn wait_for_writers(&mut self) -> Result<(), LibraryError> {
+        self.conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?
+            .commit()?;
+        Ok(())
+    }
+
+    /// Where the file of a track is, or `None` when it left the library.
+    pub fn track_path(&self, id: i64) -> Result<Option<String>, LibraryError> {
+        Ok(self
+            .conn
+            .query_row("SELECT path FROM tracks WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?)
+    }
+
     pub fn track_count(&self) -> Result<i64, LibraryError> {
         Ok(self
             .conn
@@ -716,7 +738,7 @@ mod tests {
 
     #[test]
     fn every_older_database_opens_with_its_data() {
-        for version in 1..=6 {
+        for version in 1..SCHEMAS.len() {
             let tmp = TempDb::new(&format!("v{version}"));
             drop(old_database(&tmp.path(), version));
 

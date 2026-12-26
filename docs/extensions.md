@@ -98,6 +98,36 @@ Results are songs. If your source finds albums, open them and return their songs
 Leave out what you do not know, or make it `null`. A song without `id` or `title`
 is not shown.
 
+## browse({ kind, id })
+
+Optional. Without it, the Search page has no suggestions from your extension.
+
+Called without `kind` when Search opens and nothing is typed. When the user
+opens something from the answer, it is called again with its `kind` and `id`:
+`album`, `playlist` or `artist`. For a genre, `kind` is `category` and `id` is
+its name; answer with playlists.
+
+```js
+return {
+  shelves: [{
+    title: "New this week",
+    items: [{
+      kind: "album",        // required: track, album, playlist or artist
+      id: "album/7",        // required
+      title: "First Album", // required
+      artist: "My Band",
+      coverUrl: "https://example.org/cover.jpg",
+      note: "2026",         // shown when there is no artist
+    }],
+  }],
+  categories: [{ name: "Jazz", coverUrl: null }],
+};
+```
+
+An item of the kind `track` takes everything a song in `search` does, and is
+downloaded by its `id`. The answer is kept for half an hour. When no extension
+has playlists for a genre, Iwaks searches for its name instead.
+
 ## resolve({ id })
 
 Called with the `id` of a song when the user presses **Download**, and again when
@@ -130,7 +160,8 @@ return {
 - The address must give the music file itself: FLAC, WAV, AIFF, WavPack, ALAC,
   AAC, MP3, Ogg Vorbis or Opus. Iwaks reads the quality from the file, and
   refuses anything else, such as an archive or an encrypted file.
-- Covers are JPEG, PNG, GIF or WebP, at most 5 MB.
+- Covers are JPEG, PNG, GIF or WebP, at most 5 MB and 25 megapixels. They come from your `domains`,
+  or from the artwork servers of YouTube, Spotify and JioSaavn.
 
 ## What your code can use
 
@@ -150,7 +181,7 @@ log("something")                        // written to Iwaks' log file
 - `http` returns the answer directly, not a promise. `body` is always text. A
   status such as 404 is an answer; only a failed or refused request throws.
 - Names in `headers` are in lower case.
-- `search` and `resolve` may be `async`.
+- `search`, `browse` and `resolve` may be `async`.
 - To report a problem, throw an `Error`. The user sees its message, so write it
   for them: `throw new Error("the server is busy, try again later")`.
 - What was put in `storage` is lost when the call fails.
@@ -165,11 +196,13 @@ to the next.
 
 | | |
 |---|---|
-| One call of `search` or `resolve` | 30 seconds, 64 MB of memory |
+| One call | 30 seconds, 64 MB of memory |
+| Calls of `search` or of `browse` at the same time | 2 |
 | One answer of `http` | 10 MB |
 | Redirects | 5, each to an allowed domain |
 | Answer of a call | 2 MB, 500 songs, 20 options |
-| Text in an answer | 300 characters; an `id` 2000 bytes |
+| Suggestions | 30 shelves of 50 items, 80 categories; 500 items when opened |
+| Text in an answer | 300 characters; an `id` or `coverUrl` 2000 bytes |
 | Log | 50 lines per call |
 | `index.js` | 2 MB; the whole package 5 MB |
 | One download | 8 GB |
@@ -218,8 +251,11 @@ same limits and the same rule that only listed domains can be reached. Only its
 | In Mornye | In Iwaks |
 |---|---|
 | `customSearch`, `searchTracks` | Used to search. Only songs are shown, and one page of them. |
+| `getHomeFeed`, `getBrowseCategories` | Suggestions on the Search page. |
+| `getAlbum`, `getPlaylist`, `getArtist` | Used to open a suggestion. A genre is opened with `customSearch` and the filter `playlists`. |
 | `getDownloadUrl` | Asked once for each of the `qualityOptions`, with the `preparedContext` of its `getTrack` result. With no `qualityOptions`, one `DEFAULT` quality is asked for. |
 | `download` | Asked when `getDownloadUrl` gave no address, inside a folder of its own for that download. Each quality can then download the song itself. |
+| Neither of the two | The extension can only search, like those for Spotify. Iwaks then looks for the same song (title, artist and length) in the other extensions that are switched on, and the user chooses from which one it comes. |
 | WebM/Opus output | Turned into Ogg/Opus, so the library can play it. |
 | `file` | Works only inside that download's folder: `download`, `exists`, `read`, `readBytes`, `write`, `writeBytes`, `copy`, `move`, `delete` and `getSize`. It reads at most 64 MB at once, and writes at most 16 GB in all. `downloadSegments` joins plain segments, one after another. |
 | `signedSession`, `session` | There: `signedFetch`, `status`, `clear` and `completeGrant`, for `GET` and `POST`. See below. Without `signedSession` in the manifest they fail with a message. |

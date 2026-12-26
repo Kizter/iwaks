@@ -60,6 +60,8 @@ impl Default for Limits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Search,
+    /// Suggestions, or what is inside one. Extensions may leave it out.
+    Browse,
     Resolve,
     Download,
 }
@@ -68,6 +70,7 @@ impl Action {
     fn name(self) -> &'static str {
         match self {
             Action::Search => "search",
+            Action::Browse => "browse",
             Action::Resolve => "resolve",
             Action::Download => "download",
         }
@@ -130,8 +133,8 @@ pub struct Sandbox {
     manifest: Arc<Manifest>,
     script: Arc<str>,
     limits: Limits,
-    /// A call that did not stop in time.
-    stuck: Mutex<Option<JoinHandle<()>>>,
+    /// Calls that did not stop in time.
+    stuck: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Sandbox {
@@ -140,7 +143,7 @@ impl Sandbox {
             manifest: Arc::new(manifest),
             script: script.into(),
             limits,
-            stuck: Mutex::new(None),
+            stuck: Mutex::default(),
         }
     }
 
@@ -169,10 +172,13 @@ impl Sandbox {
         storage: Storage,
         options: CallOptions,
     ) -> Result<Output, CallError> {
-        if let Some(thread) = &*self.stuck() {
-            if !thread.is_finished() {
-                return Err(CallError::TimedOut);
-            }
+        let stuck = {
+            let mut all = self.stuck();
+            all.retain(|thread| !thread.is_finished());
+            !all.is_empty()
+        };
+        if stuck {
+            return Err(CallError::TimedOut);
         }
         let time = options.time.unwrap_or(self.limits.time);
         let deadline = Instant::now() + time;
@@ -207,14 +213,14 @@ impl Sandbox {
             }
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                *self.stuck() = Some(thread);
+                self.stuck().push(thread);
                 Err(CallError::TimedOut)
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(CallError::Broken),
         }
     }
 
-    fn stuck(&self) -> std::sync::MutexGuard<'_, Option<JoinHandle<()>>> {
+    fn stuck(&self) -> std::sync::MutexGuard<'_, Vec<JoinHandle<()>>> {
         self.stuck.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -617,7 +623,10 @@ mod tests {
                 "{body}"
             );
             assert!(start.elapsed() < QUICK.time + GRACE, "{body}");
-            assert!(sandbox.stuck().is_none(), "{body}: the engine must stop it");
+            assert!(
+                sandbox.stuck().is_empty(),
+                "{body}: the engine must stop it"
+            );
         }
         let while_loading = sandbox("while (true) {}", QUICK);
         assert_eq!(
@@ -634,7 +643,7 @@ mod tests {
         let start = Instant::now();
         assert_eq!(search(&sandbox, Storage::new()), Err(CallError::TimedOut));
         assert!(start.elapsed() < QUICK.time + GRACE * 2);
-        assert!(sandbox.stuck().is_some());
+        assert!(sandbox.stuck().len() == 1);
 
         let again = Instant::now();
         assert_eq!(search(&sandbox, Storage::new()), Err(CallError::TimedOut));
@@ -730,6 +739,6 @@ mod tests {
         let script = format!("function search() {{ http('{}') }}", server.url("/hold"));
         let sandbox = sandbox(&script, QUICK);
         assert_eq!(search(&sandbox, Storage::new()), Err(CallError::TimedOut));
-        assert!(sandbox.stuck().is_none());
+        assert!(sandbox.stuck().is_empty());
     }
 }

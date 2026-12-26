@@ -25,6 +25,16 @@ mod ytmusic;
 
 pub use provider::{CoverProvider, Fallback, Itunes, YtMusic};
 
+use itunes::Entity;
+
+/// The tags a cover is looked for by; any of them may be empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Song<'a> {
+    pub artist: &'a str,
+    pub album: &'a str,
+    pub title: &'a str,
+}
+
 /// The default provider chain, in order: iTunes, then YouTube Music.
 ///
 /// Only called by [`lookup_chain`]; the ordering is the feature, so it lives in
@@ -34,17 +44,60 @@ pub fn default_chain() -> Vec<Box<dyn CoverProvider>> {
 }
 
 /// Cache key for one album: normalized `artist` + `album`, so tag casing and
-/// whitespace variants share a cache row. `None` on either side yields an empty
-/// key, which callers treat as "not cacheable".
-pub fn album_key(artist: Option<&str>, album: Option<&str>) -> String {
-    let artist = artist.map(itunes::normalize).unwrap_or_default();
-    let album = album.map(itunes::normalize).unwrap_or_default();
-    if artist.is_empty() && album.is_empty() {
+/// whitespace variants share a cache row. A song without an album has a cover
+/// of its own. Without an artist nothing can be checked, so the key is empty,
+/// which callers treat as "not to be looked up".
+pub fn cover_key(song: &Song<'_>) -> String {
+    let artist = itunes::normalize(song.artist);
+    if artist.is_empty() {
         return String::new();
     }
     // U+001F (unit separator) cannot occur in tag text, so two different
     // artist/album pairs can never collide on one key.
+    let album = itunes::normalize(song.album);
+    if album.is_empty() {
+        return format!("{artist}\u{1f}\u{1f}{}", itunes::normalize(song.title));
+    }
     format!("{artist}\u{1f}{album}")
+}
+
+/// Places covers are published for anyone. A song's own cover address may
+/// instead be the user's server, which must not be told to Discord.
+const PUBLIC_HOSTS: [&str; 10] = [
+    "mzstatic.com",
+    "scdn.co",
+    "ytimg.com",
+    "googleusercontent.com",
+    "ggpht.com",
+    "sndcdn.com",
+    "dzcdn.net",
+    "saavncdn.com",
+    "qobuz.com",
+    "tidal.com",
+];
+
+/// The cover a song was downloaded with, if Discord may be told about it.
+pub fn public_cover(url: &str) -> Option<String> {
+    let host = url.strip_prefix("https://")?.split('/').next()?;
+    // Anything else ends the name earlier than the first slash: `evil.org?.scdn.co`.
+    if !host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
+    let known = PUBLIC_HOSTS.iter().any(|public| {
+        host.strip_suffix(public)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    });
+    if !known {
+        return None;
+    }
+    // Apple gives the size in the name; 3000 pixels are more than a card needs.
+    Some(match url.rsplit_once('/') {
+        Some((start, "3000x3000bb.jpg")) => format!("{start}/600x600bb.jpg"),
+        _ => url.to_string(),
+    })
 }
 
 /// Why a lookup could not be answered.
@@ -62,34 +115,47 @@ pub enum CoverError {
     Malformed,
 }
 
-/// Look up cover art for `artist` / `album` with the default provider (iTunes).
+/// Look up cover art with the default provider (iTunes): the album, then the
+/// song, which may be on a release of another name. Then the same in the
+/// Japanese store for tags that are not in Latin letters.
 ///
 /// `Ok(None)` means the provider has no matching release — a fact worth
 /// remembering. `Err` means the question could not be answered at all, so the
 /// caller must ask again later.
-pub fn lookup(artist: &str, album: &str) -> Result<Option<String>, CoverError> {
-    lookup_with(net::get, artist, album)
+pub fn lookup(song: &Song<'_>) -> Result<Option<String>, CoverError> {
+    lookup_with(net::get, song)
 }
 
 /// Look up cover art across the default fallback chain (iTunes, then YouTube
 /// Music). Same success/error contract as [`lookup`], but a miss is only
 /// reported once every provider has answered.
-pub fn lookup_chain(artist: &str, album: &str) -> Result<Option<String>, CoverError> {
-    Fallback::new(default_chain()).lookup(artist, album)
+pub fn lookup_chain(song: &Song<'_>) -> Result<Option<String>, CoverError> {
+    Fallback::new(default_chain()).lookup(song)
 }
 
 /// Decision logic, with the HTTP fetch injected so it is testable offline.
 fn lookup_with(
-    fetch: impl FnOnce(&str) -> Result<String, CoverError>,
-    artist: &str,
-    album: &str,
+    mut fetch: impl FnMut(&str) -> Result<String, CoverError>,
+    song: &Song<'_>,
 ) -> Result<Option<String>, CoverError> {
-    if artist.trim().is_empty() && album.trim().is_empty() {
+    if song.artist.trim().is_empty() {
         return Ok(None);
     }
-    let url = itunes::search_url(artist, album);
-    let body = fetch(&url)?;
-    itunes::pick_artwork(&body, artist, album)
+    let named = [(song.album, Entity::Album), (song.title, Entity::Song)];
+    let foreign = !(song.artist.is_ascii() && song.album.is_ascii() && song.title.is_ascii());
+    let stores: &[bool] = if foreign { &[false, true] } else { &[false] };
+    for &japan in stores {
+        for (name, entity) in named {
+            if name.trim().is_empty() {
+                continue;
+            }
+            let body = fetch(&itunes::search_url(song.artist, name, entity, japan))?;
+            if let Some(url) = itunes::pick_artwork(&body, song.artist, name, entity)? {
+                return Ok(Some(url));
+            }
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -102,7 +168,76 @@ mod tests {
 
     /// Ask with a canned provider answer instead of the network.
     fn ask(body: &str, artist: &str, album: &str) -> Result<Option<String>, CoverError> {
-        lookup_with(|_| Ok(body.to_string()), artist, album)
+        lookup_with(|_| Ok(body.to_string()), &song(artist, album, ""))
+    }
+
+    fn song<'a>(artist: &'a str, album: &'a str, title: &'a str) -> Song<'a> {
+        Song {
+            artist,
+            album,
+            title,
+        }
+    }
+
+    #[test]
+    fn lookup_goes_on_to_the_song_and_the_japanese_store() {
+        let mut asked = Vec::new();
+        let found = lookup_with(
+            |url| {
+                asked.push(url.to_string());
+                Ok(
+                    if url.contains("country=JP") && url.contains("entity=song") {
+                        r#"{"results":[{"artistName":"ヨルシカ","trackName":"晴る",
+                        "artworkUrl100":"https://cdn.example/jp/100x100bb.jpg"}]}"#
+                    } else {
+                        r#"{"results":[]}"#
+                    }
+                    .to_string(),
+                )
+            },
+            &song("ヨルシカ", "晴る", "晴る"),
+        );
+        assert_eq!(
+            found.unwrap().as_deref(),
+            Some("https://cdn.example/jp/600x600bb.jpg")
+        );
+        assert_eq!(asked.len(), 4);
+
+        let mut count = 0;
+        let none = lookup_with(
+            |_| {
+                count += 1;
+                Ok(r#"{"results":[]}"#.into())
+            },
+            &song("Ado", "Odo", "Odo"),
+        );
+        assert_eq!((none.unwrap(), count), (None, 2));
+    }
+
+    #[test]
+    fn only_public_covers_are_passed_on() {
+        let apple = "https://is1-ssl.mzstatic.com/image/thumb/a/b.jpg/";
+        assert_eq!(
+            public_cover(&format!("{apple}3000x3000bb.jpg")),
+            Some(format!("{apple}600x600bb.jpg"))
+        );
+        let sound = "https://i1.sndcdn.com/artworks-X-original.jpg";
+        assert_eq!(public_cover(sound).as_deref(), Some(sound));
+        for private in [
+            "https://music.my-home.org/Items/1/Images/Primary?api_key=secret",
+            "https://notscdn.co/a.jpg",
+            "https://user@evil.org/scdn.co/a.jpg",
+            "https://scdn.co:8443/a.jpg",
+            "http://i.scdn.co/a.jpg",
+            "https://evil.org?x=.scdn.co",
+            "https://evil.org#.scdn.co/a.jpg",
+            "https://evil.org\\.scdn.co/a.jpg",
+            "https://home.example?api_key=secret&x=.scdn.co/a.jpg",
+            "https://user:pw@i.scdn.co/a.jpg",
+            "nonsense",
+        ] {
+            assert_eq!(public_cover(private), None, "{private}");
+        }
     }
 
     /// Same, for the tests that only care whether a cover came back.
@@ -129,8 +264,7 @@ mod tests {
                 asked = url.to_string();
                 Ok(HIT.to_string())
             },
-            "Crayon Case",
-            "Surabaya",
+            &song("Crayon Case", "Surabaya", ""),
         )
         .expect("answered")
         .expect("artwork found");
@@ -146,8 +280,7 @@ mod tests {
         // Not `Ok(None)`: the cache must not remember this as "album has no cover".
         let err = lookup_with(
             |_| Err(CoverError::Request("offline".into())),
-            "Crayon Case",
-            "Surabaya",
+            &song("Crayon Case", "Surabaya", ""),
         )
         .expect_err("network failure is an error");
         assert!(matches!(err, CoverError::Request(_)), "{err}");
@@ -155,7 +288,7 @@ mod tests {
 
     #[test]
     fn lookup_reports_an_unusable_response_as_retryable() {
-        let err = lookup_with(|_| Ok("{".into()), "Crayon Case", "Surabaya")
+        let err = lookup_with(|_| Ok("{".into()), &song("Crayon Case", "Surabaya", ""))
             .expect_err("broken json is an error");
         assert!(matches!(err, CoverError::Malformed), "{err}");
     }
@@ -219,8 +352,7 @@ mod tests {
                 called = true;
                 Ok(HIT.to_string())
             },
-            "  ",
-            "",
+            &song("  ", "", "Title"),
         )
         .expect("answered");
         assert!(out.is_none());
@@ -230,28 +362,31 @@ mod tests {
     #[test]
     fn album_key_normalizes_case_and_whitespace() {
         assert_eq!(
-            album_key(Some("Crayon  Case"), Some(" Surabaya ")),
-            album_key(Some("crayon case"), Some("surabaya"))
+            cover_key(&song("Crayon  Case", " Surabaya ", "One")),
+            cover_key(&song("crayon case", "surabaya", "Two"))
         );
     }
 
     #[test]
-    fn album_key_is_empty_without_tags() {
-        assert_eq!(album_key(None, None), "");
-        assert_eq!(album_key(Some("  "), None), "");
+    fn cover_key_is_empty_without_an_artist() {
+        assert_eq!(cover_key(&song(" ", "", "")), "");
+        assert_eq!(cover_key(&song("", "Greatest Hits", "One")), "");
+    }
+
+    #[test]
+    fn songs_without_an_album_do_not_share_a_cover() {
+        assert_ne!(
+            cover_key(&song("Tegra*39", "", "One")),
+            cover_key(&song("Tegra*39", "", "Two"))
+        );
     }
 
     #[test]
     fn album_key_cannot_collide_across_pairs() {
         // Without a separator, ("ab", "c") and ("a", "bc") would share a key.
         assert_ne!(
-            album_key(Some("ab"), Some("c")),
-            album_key(Some("a"), Some("bc"))
+            cover_key(&song("ab", "c", "")),
+            cover_key(&song("a", "bc", ""))
         );
-    }
-
-    #[test]
-    fn album_key_survives_partial_tags() {
-        assert_ne!(album_key(Some("Crayon Case"), None), "");
     }
 }

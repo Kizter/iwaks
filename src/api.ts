@@ -10,9 +10,11 @@ import type {
   EqPreset,
   ExtensionOverview,
   ExtensionSetting,
+  Feed,
   Lyrics,
   PendingExtension,
   SearchAnswer,
+  Picks,
   PlayerState,
   ImportedPlaylist,
   Playlist,
@@ -34,6 +36,16 @@ export function getTracks(filter: TrackFilter, sort: TrackSort): Promise<Track[]
 
 export function searchTracks(query: string, filter: TrackFilter, sort: TrackSort): Promise<Track[]> {
   return invoke<Track[]>("search_tracks", { query, filter, sort });
+}
+
+/** Quick play, mixes and recommendations for Home. */
+export function getPicks(): Promise<Picks> {
+  return invoke<Picks>("get_picks");
+}
+
+/** Move a song's file to the Recycle Bin and take it out of the library. */
+export function deleteTrack(id: number): Promise<boolean> {
+  return invoke<boolean>("delete_track", { id });
 }
 
 /** The last tracks listened to, most recent first (issue #38). */
@@ -463,6 +475,15 @@ export function setExtensionSetting(
 /** Ask one extension for a page of results; pages start at 1. */
 export function searchExtension(id: string, query: string, page: number): Promise<SearchAnswer> {
   return invoke<SearchAnswer>("search_extension", { id, query, page });
+}
+
+/** What an extension suggests, or what is inside the album and so on `itemId`. */
+export function browseExtension(
+  id: string,
+  kind: string | null,
+  itemId: string | null,
+): Promise<Feed> {
+  return invoke<Feed>("browse_extension", { id, kind, itemId });
 }
 
 /** Opens a page in the browser; settles when the user is done there. */

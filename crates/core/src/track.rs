@@ -67,7 +67,7 @@ impl TagEdits {
 }
 
 /// A track as stored/returned by the library.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Track {
     pub id: i64,

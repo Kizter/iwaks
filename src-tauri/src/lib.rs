@@ -6,6 +6,7 @@ use iwaks_core::track::{TagEdits, Track};
 use iwaks_extensions::downloads::Queue;
 use iwaks_extensions::runner::Runner;
 use iwaks_library::db::{Library, TrackFilter, TrackSort};
+use iwaks_library::home::Picks;
 use iwaks_library::persist::EqPreset;
 use iwaks_library::playlists::{Imported, Playlist};
 use iwaks_library::scan::{scan, scan_files, ScanOptions, ScanProgress};
@@ -22,6 +23,7 @@ mod downloads;
 mod extensions;
 pub mod history;
 pub mod persist;
+mod recycle;
 
 /// Shared application state. `Library` connections are opened per call,
 /// so this stays `Send + Sync`. The player is `None` when libmpv failed to
@@ -88,12 +90,8 @@ fn cover_for_tick(
     db_path: &Path,
 ) -> Option<String> {
     let track = state.current.as_ref()?;
-    let (artist, album) = (
-        track.artist.clone().unwrap_or_default(),
-        track.album.clone().unwrap_or_default(),
-    );
     let key = if enabled {
-        iwaks_cover::album_key(Some(&artist), Some(&album))
+        cover::key_of(track)
     } else {
         String::new()
     };
@@ -101,7 +99,7 @@ fn cover_for_tick(
         cover::CoverAction::Known(url) => url,
         cover::CoverAction::Waiting => None,
         cover::CoverAction::Start => {
-            cover::resolve_in_background(db_path.to_path_buf(), memo.clone(), key, artist, album);
+            cover::resolve_in_background(db_path.to_path_buf(), memo.clone(), key, track.clone());
             None
         }
     }
@@ -508,6 +506,76 @@ fn get_recently_added(limit: u32, state: State<'_, AppState>) -> Result<Vec<Trac
     open_lib(&state)?
         .recently_added(limit)
         .map_err(|e| e.to_string())
+}
+
+/// Quick play, mixes and recommendations for Home. Off the main thread, as it
+/// reads the whole library.
+#[tauri::command(async)]
+fn get_picks(state: State<'_, AppState>) -> Result<Picks, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    open_lib(&state)?.picks(now).map_err(|e| e.to_string())
+}
+
+/// Move a song's file to the Recycle Bin and take it out of the library, the
+/// playlists and the queue. When it is playing, the next one starts. False when
+/// the user cancelled.
+#[tauri::command(async)]
+fn delete_track(app: AppHandle, id: i64, state: State<'_, AppState>) -> Result<bool, String> {
+    let mut lib = open_lib(&state)?;
+    let Some(path) = lib.track_path(id).map_err(|e| e.to_string())? else {
+        return Ok(true);
+    };
+    let player = player(&state);
+    let unqueue = || {
+        let removed = player.as_ref().is_some_and(|p| p.remove_path(&path));
+        if removed {
+            state.persist.touch();
+        }
+        removed
+    };
+    let mut skipped = false;
+    let deleted = recycle::delete_song(&mut lib, &path, |file| {
+        let mut result = recycle::recycle(file);
+        // The player only has what it plays or is about to play open. It lets go
+        // of the file a moment after the song left the queue.
+        let ours = player.as_ref().is_some_and(|p| {
+            p.has_prefetched() || p.snapshot().current.is_some_and(|t| t.path == path)
+        });
+        if result == Err(recycle::Kept::InUse) && ours {
+            skipped = unqueue();
+            for _ in 0..5 {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                result = recycle::recycle(file);
+                if result != Err(recycle::Kept::InUse) {
+                    break;
+                }
+            }
+        }
+        result
+    })
+    .map_err(|e| {
+        if skipped {
+            format!("{e} It did leave the queue.")
+        } else {
+            e
+        }
+    })?;
+    if !deleted {
+        return if skipped {
+            Err(
+                "The song was kept and not moved to the Recycle Bin. It did leave the queue."
+                    .into(),
+            )
+        } else {
+            Ok(false)
+        };
+    }
+    unqueue();
+    // A song that was downloaded can be downloaded again.
+    let _ = app.emit("downloads-changed", ());
+    Ok(true)
 }
 
 /// Every genre in the library, for the filter chips.
@@ -1172,6 +1240,9 @@ pub fn run() {
             extensions::search_extension,
             extensions::verify_extension,
             extensions::get_extension_cover,
+            extensions::browse_extension,
+            get_picks,
+            delete_track,
             downloads::get_download_options,
             downloads::add_download,
             downloads::get_downloads,

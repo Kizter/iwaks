@@ -7,10 +7,13 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 export function Dialog({
   title,
   onClose,
+  closedby,
   children,
 }: {
   title: string;
   onClose: () => void;
+  /** "any" also closes it with a click beside it. */
+  closedby?: "any";
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -28,10 +31,21 @@ export function Dialog({
       ref={ref}
       className="dialog"
       aria-labelledby="dialog-title"
+      closedby={closedby}
       onCancel={(e) => {
         // The owner decides; closing happens when it stops rendering this.
         e.preventDefault();
         onClose();
+      }}
+      // The browser can also close it without asking first. The owner still
+      // decides, so it comes back if it has to stay.
+      onClose={() => {
+        // The event comes late: it may have been opened again since.
+        if (!ref.current || ref.current.open) return;
+        onClose();
+        requestAnimationFrame(() => {
+          if (ref.current && !ref.current.open) ref.current.showModal();
+        });
       }}
       // Keep the player's shortcuts out of the dialog.
       onKeyDown={(e) => e.stopPropagation()}

@@ -22,11 +22,18 @@ use crate::store::Runnable;
 use crate::Manifest;
 
 const MAX_SONGS: usize = 500;
+/// Cards in one row of suggestions.
+const MAX_SUGGESTED: usize = 50;
+const MAX_URL_BYTES: usize = 2000;
+const MAX_SHELVES: usize = 30;
+const MAX_CATEGORIES: usize = 80;
 const MAX_TEXT_CHARS: usize = 300;
 const MAX_ID_BYTES: usize = 2000;
 const MAX_QUALITIES: usize = 8;
 const MAX_OPTIONS: usize = 20;
 const MAX_COVER_BYTES: u64 = 5 * 1024 * 1024;
+/// A small file can hold a picture that fills the memory. 3000 × 3000 is common.
+const MAX_COVER_PIXELS: u64 = 5000 * 5000;
 const COVER_TIME: Duration = Duration::from_secs(20);
 /// A song may take a while; the server going silent is what stops it sooner.
 const DOWNLOAD_TIME: Duration = Duration::from_secs(30 * 60);
@@ -54,6 +61,50 @@ pub struct SearchPage {
     pub next_page: Option<u32>,
     /// Nothing was searched: the user has to verify first, see
     /// [`Runner::verify`].
+    pub needs_verification: bool,
+}
+
+/// What a [`Card`] stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Track,
+    Album,
+    Playlist,
+    Artist,
+}
+
+/// A song, or something with songs in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub kind: Kind,
+    #[serde(flatten)]
+    pub song: Song,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shelf {
+    pub title: Option<String>,
+    pub items: Vec<Card>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Category {
+    pub name: String,
+    pub cover_url: Option<String>,
+}
+
+/// What an extension suggests before anything is searched for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Feed {
+    pub shelves: Vec<Shelf>,
+    pub categories: Vec<Category>,
+    /// As in [`SearchPage`].
     pub needs_verification: bool,
 }
 
@@ -120,6 +171,46 @@ impl Runner {
                     needs_verification: true,
                 };
                 Ok((page, before))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Ask for suggestions, or for what is inside a card or category (its kind
+    /// and id). Empty when the extension has none. Like [`Self::search`]
+    /// otherwise.
+    pub fn browse(
+        &self,
+        extension: Runnable,
+        inside: Option<(&str, &str)>,
+    ) -> Result<(Feed, Storage), CallError> {
+        let sandbox = self.sandbox(extension.manifest, &extension.script);
+        let args = match inside {
+            Some((kind, id)) => json!({ "kind": kind, "id": id }),
+            None => json!({}),
+        };
+        let before = extension.storage.clone();
+        match sandbox.call(
+            Action::Browse,
+            &args,
+            &extension.settings,
+            extension.storage,
+        ) {
+            Ok(output) => {
+                let cards = if inside.is_some() {
+                    MAX_SONGS
+                } else {
+                    MAX_SUGGESTED
+                };
+                Ok((feed(&output.value, cards), output.storage))
+            }
+            Err(CallError::MissingFunction(_)) => Ok((Feed::default(), before)),
+            Err(CallError::NeedsVerification) => {
+                let feed = Feed {
+                    needs_verification: true,
+                    ..Feed::default()
+                };
+                Ok((feed, before))
             }
             Err(e) => Err(e),
         }
@@ -216,6 +307,51 @@ fn search_page(answer: &Value) -> Result<SearchPage, CallError> {
     })
 }
 
+fn feed(answer: &Value, cards: usize) -> Feed {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    Feed {
+        shelves: list(&answer["shelves"])
+            .iter()
+            .map(|shelf| Shelf {
+                title: text(&shelf["title"]),
+                items: list(&shelf["items"])
+                    .iter()
+                    .filter_map(card)
+                    .take(cards)
+                    .collect(),
+            })
+            .filter(|shelf| !shelf.items.is_empty())
+            .take(MAX_SHELVES)
+            .collect(),
+        categories: list(&answer["categories"])
+            .iter()
+            .filter_map(|c| {
+                Some(Category {
+                    name: text(&c["name"])?,
+                    cover_url: address(&c["coverUrl"]),
+                })
+            })
+            .take(MAX_CATEGORIES)
+            .collect(),
+        needs_verification: false,
+    }
+}
+
+fn card(item: &Value) -> Option<Card> {
+    let kind = match item["kind"].as_str()? {
+        "track" => Kind::Track,
+        "album" => Kind::Album,
+        "playlist" => Kind::Playlist,
+        "artist" => Kind::Artist,
+        _ => return None,
+    };
+    Some(Card {
+        kind,
+        song: song(item)?,
+        note: text(&item["note"]),
+    })
+}
+
 fn song(item: &Value) -> Option<Song> {
     let id = item["id"].as_str().filter(|id| !id.is_empty())?;
     if id.len() > MAX_ID_BYTES {
@@ -231,7 +367,7 @@ fn song(item: &Value) -> Option<Song> {
             .as_f64()
             .filter(|ms| *ms >= 1.0)
             .map(|ms| ms as u64),
-        cover_url: item["coverUrl"].as_str().map(str::to_string),
+        cover_url: address(&item["coverUrl"]),
         license: text(&item["license"]),
         qualities: qualities.filter_map(text).take(MAX_QUALITIES).collect(),
     })
@@ -313,6 +449,11 @@ fn choice(item: &Value, allow_extension_download: bool) -> Option<Choice> {
     })
 }
 
+fn address(value: &Value) -> Option<String> {
+    let url = value.as_str()?;
+    (url.len() <= MAX_URL_BYTES).then(|| url.to_string())
+}
+
 /// One line of text, or nothing.
 fn text(value: &Value) -> Option<String> {
     let line: String = value
@@ -325,16 +466,88 @@ fn text(value: &Value) -> Option<String> {
     (!line.is_empty()).then(|| line.to_string())
 }
 
-/// Download a cover from a place the extension may reach. `None` when there is
-/// no picture. Returns its media type and bytes.
+/// Where the services keep their artwork. Extensions often forget to list these.
+/// They are added for covers only, which the script never sees, and which are
+/// pictures from the service itself.
+const ARTWORK_HOSTS: [&str; 8] = [
+    "yt3.googleusercontent.com",
+    "yt3.ggpht.com",
+    "lh3.googleusercontent.com",
+    "i.ytimg.com",
+    "i.scdn.co",
+    "mosaic.scdn.co",
+    "pickasso.spotifycdn.com",
+    "c.saavncdn.com",
+];
+
+/// The manifest to fetch this cover with.
+fn with_artwork(manifest: &Manifest, url: &Url) -> Manifest {
+    let mut manifest = manifest.clone();
+    let host = url.host_str().unwrap_or_default();
+    if url.scheme() == "https" && ARTWORK_HOSTS.contains(&host) {
+        manifest.domains.extend(host.to_string().try_into());
+    }
+    manifest
+}
+
+/// Download a cover from a place the extension may reach, or from an artwork
+/// server. `None` when there is no picture. Returns its media type and bytes.
 pub fn cover(manifest: &Manifest, url: &Url) -> Result<Option<(&'static str, Vec<u8>)>, NetError> {
     let deadline = Instant::now() + COVER_TIME;
-    let answer =
-        Network::of(manifest).fetch(Request::get(url.clone()), MAX_COVER_BYTES, deadline)?;
+    let answer = Network::of(&with_artwork(manifest, url)).fetch(
+        Request::get(url.clone()),
+        MAX_COVER_BYTES,
+        deadline,
+    )?;
     if answer.status != 200 {
         return Ok(None);
     }
-    Ok(picture_type(&answer.body).map(|kind| (kind, answer.body)))
+    let fits = picture_size(&answer.body)
+        .is_some_and(|(width, height)| u64::from(width) * u64::from(height) <= MAX_COVER_PIXELS);
+    Ok(picture_type(&answer.body)
+        .filter(|_| fits)
+        .map(|kind| (kind, answer.body)))
+}
+
+/// Width and height of a JPEG, PNG, GIF or WebP, from its header.
+fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let le = |at: usize, len: usize| {
+        let part = bytes.get(at..at + len)?;
+        Some(part.iter().rev().fold(0u32, |n, b| n << 8 | u32::from(*b)))
+    };
+    let be = |at: usize, len: usize| {
+        let part = bytes.get(at..at + len)?;
+        Some(part.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)))
+    };
+    match picture_type(bytes)? {
+        "image/png" => Some((be(16, 4)?, be(20, 4)?)),
+        "image/gif" => Some((le(6, 2)?, le(8, 2)?)),
+        "image/webp" => match bytes.get(12..16)? {
+            b"VP8X" => Some((le(24, 3)? + 1, le(27, 3)? + 1)),
+            b"VP8L" => {
+                let packed = le(21, 4)?;
+                Some(((packed & 0x3fff) + 1, (packed >> 14 & 0x3fff) + 1))
+            }
+            _ => Some((le(26, 2)? & 0x3fff, le(28, 2)? & 0x3fff)),
+        },
+        _ => {
+            let mut at = 2;
+            loop {
+                if *bytes.get(at)? != 0xff {
+                    return None;
+                }
+                match *bytes.get(at + 1)? {
+                    0xff => at += 1,
+                    0x01 | 0xd0..=0xd8 => at += 2,
+                    // The frame header; the others in this range are tables.
+                    0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
+                        return Some((be(at + 7, 2)?, be(at + 5, 2)?));
+                    }
+                    _ => at += 2 + be(at + 2, 2)? as usize,
+                }
+            }
+        }
+    }
 }
 
 /// Read from the bytes, not from what the server says. SVG is left out: it can
@@ -417,6 +630,65 @@ mod tests {
         }
     }
 
+    const GIF: &str = "GIF89a\u{1}\0\u{1}\0;";
+
+    #[test]
+    fn reads_how_large_a_picture_is() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\x01\0\0\0\0\x02\0";
+        assert_eq!(picture_size(png), Some((65_536, 512)));
+        assert_eq!(picture_size(GIF.as_bytes()), Some((1, 1)));
+        let jpeg = b"\xff\xd8\xff\xe0\0\x04ab\xff\xc4\0\x02\xff\xc2\0\x0b\x08\x02\0\x03\0";
+        assert_eq!(picture_size(jpeg), Some((768, 512)));
+        assert_eq!(picture_size(&jpeg[..16]), None);
+        let webp = |kind: &[u8], rest: &[u8]| [b"RIFF\0\0\0\0WEBP", kind, rest].concat();
+        let extended = webp(b"VP8X", b"\x0a\0\0\0\0\0\0\0\xff\x01\0\xff\0\0");
+        assert_eq!(picture_size(&extended), Some((512, 256)));
+        let lossless = webp(b"VP8L", b"\0\0\0\0\x2f\xff\xc1\x3f\0");
+        assert_eq!(picture_size(&lossless), Some((512, 256)));
+        let lossy = webp(b"VP8 ", b"\0\0\0\0\0\0\0\x9d\x01\x2a\0\x02\0\x01");
+        assert_eq!(picture_size(&lossy), Some((512, 256)));
+    }
+
+    #[test]
+    fn suggestions_have_a_limit() {
+        let script = "function browse() {
+            const items = Array(60).fill({ kind: 'track', id: '1', title: 'A', coverUrl: 'x'.repeat(3000) });
+            return { shelves: [{ items }] };
+        }";
+        let count = |inside| {
+            let (feed, _) = Runner::default().browse(runnable(script), inside).unwrap();
+            assert_eq!(feed.shelves[0].items[0].song.cover_url, None);
+            feed.shelves[0].items.len()
+        };
+        assert_eq!(count(None), MAX_SUGGESTED);
+        assert_eq!(count(Some(("album", "1"))), 60);
+    }
+
+    #[test]
+    fn suggestions_are_optional_and_checked() {
+        let runner = Runner::default();
+        let silent = runnable("function search() {}");
+        assert_eq!(runner.browse(silent, None).unwrap().0, Feed::default());
+
+        let script = "function browse({ kind, id }) {
+            const items = [{ kind: 'album', id: 'x', title: kind + id }, { kind: 'radio', id: 'y', title: 'Y' }, 5];
+            return { shelves: [{ title: 'New', items }, { title: 'None', items: [] }, null],
+                     categories: [{ name: 'Pop', coverUrl: 'https://a.org/p.jpg' }, {}] };
+        }";
+        let (feed, _) = runner
+            .browse(runnable(script), Some(("album", "7")))
+            .unwrap();
+        assert_eq!(feed.shelves.len(), 1);
+        assert_eq!(feed.shelves[0].items.len(), 1);
+        assert_eq!(feed.shelves[0].items[0].song.title, "album7");
+        assert_eq!(feed.categories.len(), 1);
+        let shown = serde_json::to_value(&feed.shelves[0].items[0]).unwrap();
+        assert_eq!(
+            (&shown["kind"], &shown["id"]),
+            (&json!("album"), &json!("x"))
+        );
+    }
+
     #[test]
     fn reads_what_can_be_downloaded() {
         let good = json!({
@@ -457,14 +729,14 @@ mod tests {
     #[test]
     fn covers_are_pictures_from_allowed_places() {
         let server = serve(|request| match request.split(' ').nth(1).unwrap() {
-            "/gif" => reply("200 OK", "", "GIF89a..."),
+            "/gif" => reply("200 OK", "", GIF),
             "/html" => reply("200 OK", "Content-Type: image/png\r\n", "<html>"),
             "/svg" => reply("200 OK", "Content-Type: image/svg+xml\r\n", "<svg/>"),
-            _ => reply("404 Not Found", "", "GIF89a..."),
+            _ => reply("404 Not Found", "", GIF),
         });
         let allowed = manifest(&["127.0.0.1"], true);
         let get = |path: &str| cover(&allowed, &server.url(path));
-        assert_eq!(get("/gif"), Ok(Some(("image/gif", b"GIF89a...".to_vec()))));
+        assert_eq!(get("/gif"), Ok(Some(("image/gif", GIF.into()))));
         for path in ["/html", "/svg", "/none"] {
             assert_eq!(get(path), Ok(None), "{path}");
         }
@@ -473,5 +745,19 @@ mod tests {
             cover(&other, &server.url("/gif")),
             Err(NetError::HostNotAllowed("127.0.0.1".into()))
         );
+    }
+
+    #[test]
+    fn artwork_servers_are_allowed_for_covers_only_when_encrypted() {
+        let own = manifest(&["example.org"], false);
+        let allowed = |url: &str| {
+            let url = Url::parse(url).unwrap();
+            with_artwork(&own, &url).allows_host(url.host_str().unwrap())
+        };
+        assert!(allowed("https://yt3.googleusercontent.com/a"));
+        assert!(!allowed("http://yt3.googleusercontent.com/a"));
+        assert!(!allowed("https://evil.googleusercontent.com/a"));
+        assert!(!allowed("https://yt3.googleusercontent.com.evil.org/a"));
+        assert!(!own.allows_host("yt3.googleusercontent.com"));
     }
 }

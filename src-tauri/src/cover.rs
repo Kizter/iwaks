@@ -12,13 +12,52 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use iwaks_cover::CoverError;
+use iwaks_core::track::Track;
+use iwaks_cover::{CoverError, Song};
 use iwaks_library::cover::CoverLookup;
 use iwaks_library::db::Library;
 
 /// Settings key holding the opt-in flag (`"true"` / `"false"`).
 pub const SETTING_ONLINE_COVER: &str = "discord.online_cover";
+
+/// How long to wait after a lookup that failed, before it is tried again.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// The tags a track's cover is looked for by.
+pub fn song_of(track: &Track) -> Song<'_> {
+    Song {
+        // An album by several artists is listed under the album artist.
+        artist: track
+            .artist
+            .as_deref()
+            .or(track.album_artist.as_deref())
+            .unwrap_or_default(),
+        album: track.album.as_deref().unwrap_or_default(),
+        title: &track.title,
+    }
+}
+
+/// What the answer for a track is remembered under. A song without an artist
+/// cannot be looked for, but may have been downloaded with a cover.
+pub fn key_of(track: &Track) -> String {
+    let key = iwaks_cover::cover_key(&song_of(track));
+    if key.is_empty() && track.id > 0 {
+        format!("\u{1f}{}", track.id)
+    } else {
+        key
+    }
+}
+
+/// How a lookup ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// `None` means there is no cover.
+    Settled(Option<String>),
+    /// Nobody could be asked; worth another try.
+    Failed,
+}
 
 /// What the sink should do about cover art for the track it just saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +80,8 @@ pub struct CoverMemo {
     url: Option<String>,
     /// Album key of the lookup currently in flight.
     running: Option<String>,
+    /// When `settled` is to be looked up again, after a failure.
+    retry_at: Option<Instant>,
 }
 
 impl CoverMemo {
@@ -54,7 +95,8 @@ impl CoverMemo {
         if key.is_empty() {
             return CoverAction::Known(None);
         }
-        if self.settled.as_deref() == Some(key) {
+        let retry = self.retry_at.is_some_and(|at| Instant::now() >= at);
+        if self.settled.as_deref() == Some(key) && !retry {
             return CoverAction::Known(self.url.clone());
         }
         if self.running.as_deref() == Some(key) {
@@ -67,13 +109,17 @@ impl CoverMemo {
     /// Publish the answer for a finished lookup. Answers for a track the user
     /// has already left are dropped, so a slow lookup cannot put album A's
     /// cover on album B.
-    pub fn publish(&mut self, key: &str, url: Option<String>) {
+    pub fn publish(&mut self, key: &str, answer: Answer) {
         if self.running.as_deref() != Some(key) {
             return;
         }
         self.running = None;
         self.settled = Some(key.to_string());
-        self.url = url;
+        self.retry_at = (answer == Answer::Failed).then(|| Instant::now() + RETRY_AFTER);
+        self.url = match answer {
+            Answer::Settled(url) => url,
+            Answer::Failed => None,
+        };
     }
 
     /// Forget everything — used when the feature is switched off, so a stale
@@ -88,22 +134,22 @@ pub type SharedMemo = Arc<Mutex<CoverMemo>>;
 
 /// Resolve the cover for one track off the sink thread and publish it.
 ///
-/// `key` is the cache key for the pair (`iwaks_cover::album_key`); the tags are
-/// passed separately because that is what the provider is asked about.
+/// `key` is the cache key (`key_of`); the track is passed
+/// because its tags are what the provider is asked about.
 pub fn resolve_in_background(
     db_path: std::path::PathBuf,
     memo: SharedMemo,
     key: String,
-    artist: String,
-    album: String,
+    track: Track,
 ) {
     std::thread::spawn(move || {
-        let url = resolve(&db_path, &key, &artist, &album, iwaks_cover::lookup_chain);
-        memo.lock().expect("cover memo").publish(&key, url);
+        let answer = resolve(&db_path, &key, &track, iwaks_cover::lookup_chain);
+        memo.lock().expect("cover memo").publish(&key, answer);
     });
 }
 
 /// The cached answer for one album, consulting the provider only on a miss.
+/// A song Iwaks downloaded itself came with the address of its cover.
 ///
 /// A transport failure is deliberately **not** stored: caching it would mean one
 /// offline minute hid the cover permanently. Only a successful search with no
@@ -111,40 +157,50 @@ pub fn resolve_in_background(
 pub fn resolve(
     db_path: &Path,
     key: &str,
-    artist: &str,
-    album: &str,
-    fetch: impl FnOnce(&str, &str) -> Result<Option<String>, CoverError>,
-) -> Option<String> {
+    track: &Track,
+    fetch: impl FnOnce(&Song<'_>) -> Result<Option<String>, CoverError>,
+) -> Answer {
     if key.is_empty() {
-        return None;
+        return Answer::Settled(None);
     }
-    let lib = Library::open(&db_path.to_string_lossy()).ok()?;
-    if let Some(hit) = lib.cached_cover(key).ok().flatten() {
-        return match hit {
-            CoverLookup::Found(url) => Some(url),
-            CoverLookup::Missing => None,
-        };
+    let Ok(lib) = Library::open(&db_path.to_string_lossy()) else {
+        return Answer::Failed;
+    };
+    match lib.cached_cover(key).ok().flatten() {
+        Some(CoverLookup::Found(url)) => return Answer::Settled(Some(url)),
+        known => {
+            let own = lib.downloaded_cover(track.id).ok().flatten();
+            if let Some(url) = own.and_then(|url| iwaks_cover::public_cover(&url)) {
+                let _ = lib.store_cover(key, &CoverLookup::Found(url.clone()));
+                return Answer::Settled(Some(url));
+            }
+            if known.is_some() {
+                return Answer::Settled(None);
+            }
+        }
     }
-    match fetch(artist, album) {
+    let song = song_of(track);
+    if iwaks_cover::cover_key(&song).is_empty() {
+        return Answer::Settled(None);
+    }
+    match fetch(&song) {
         Ok(found) => {
             let stored = match &found {
                 Some(url) => CoverLookup::Found(url.clone()),
                 None => CoverLookup::Missing,
             };
             let _ = lib.store_cover(key, &stored);
-            found
+            Answer::Settled(found)
         }
         Err(e) => {
-            // Deliberately not cached: a transport failure must stay retryable,
-            // so the next tick of this album asks again. Logged once here rather
-            // than in the crate — a library returns the error, the app reports it.
-            if cfg!(debug_assertions) {
-                iwaks_log::line(
-                    iwaks_log::Level::Debug,
-                    &format!("cover: lookup not cached ({e})"),
-                );
-            }
-            None
+            // Deliberately not cached: a transport failure must stay retryable.
+            // Logged once here rather than in the crate — a library returns the
+            // error, the app reports it.
+            iwaks_log::line(
+                iwaks_log::Level::Warn,
+                &format!("cover for Discord not found out: {e}"),
+            );
+            Answer::Failed
         }
     }
 }
@@ -176,6 +232,63 @@ mod tests {
 
     const ART: &str = "https://cdn.example/album/600x600bb.jpg";
 
+    fn track() -> Track {
+        Track {
+            title: "Surabaya".into(),
+            artist: Some("Crayon Case".into()),
+            album: Some("Surabaya".into()),
+            path: "C:/a.flac".into(),
+            format: "flac".into(),
+            ..Track::default()
+        }
+    }
+
+    fn found() -> Answer {
+        Answer::Settled(Some(ART.to_string()))
+    }
+
+    #[test]
+    fn a_failed_lookup_is_tried_again_later() {
+        let mut memo = CoverMemo::new();
+        memo.on_track("a");
+        memo.publish("a", Answer::Failed);
+        assert_eq!(memo.on_track("a"), CoverAction::Known(None), "not at once");
+        memo.retry_at = Some(Instant::now());
+        assert_eq!(memo.on_track("a"), CoverAction::Start);
+        memo.publish("a", found());
+        assert_eq!(memo.on_track("a"), CoverAction::Known(Some(ART.into())));
+    }
+
+    #[test]
+    fn a_downloaded_song_uses_the_cover_it_came_with() {
+        let tmp = TempDir::new("downloaded");
+        let db = tmp.db();
+        let mut lib = Library::open(&db.to_string_lossy()).unwrap();
+        let mut track = track();
+        track.id = lib.upsert_track(&track).unwrap();
+        let song = iwaks_library::downloads::NewDownload {
+            cover_url: Some("https://i.scdn.co/image/abc".into()),
+            ..Default::default()
+        };
+        let id = lib.add_download(&song).unwrap();
+        lib.download_saved(id, track.id).unwrap();
+        // Remembered as missing before: the download still knows better.
+        lib.store_cover("key", &CoverLookup::Missing).unwrap();
+        let answer = resolve(&db, "key", &track, |_| panic!("no need to ask"));
+        let expected = Answer::Settled(Some("https://i.scdn.co/image/abc".into()));
+        assert_eq!(answer, expected);
+
+        // Also when its tags are too few to look for one.
+        track.artist = None;
+        let key = key_of(&track);
+        assert!(!key.is_empty());
+        let answer = resolve(&db, &key, &track, |_| panic!("nothing to ask"));
+        assert_eq!(answer, expected);
+        track.id += 1;
+        let answer = resolve(&db, &key_of(&track), &track, |_| panic!("nothing to ask"));
+        assert_eq!(answer, Answer::Settled(None));
+    }
+
     // ---------- CoverMemo ----------
 
     #[test]
@@ -195,7 +308,7 @@ mod tests {
     fn a_published_answer_is_reused_without_another_lookup() {
         let mut memo = CoverMemo::new();
         memo.on_track("a");
-        memo.publish("a", Some(ART.to_string()));
+        memo.publish("a", found());
         assert_eq!(
             memo.on_track("a"),
             CoverAction::Known(Some(ART.to_string()))
@@ -210,7 +323,7 @@ mod tests {
     fn an_album_without_a_cover_is_a_settled_answer() {
         let mut memo = CoverMemo::new();
         memo.on_track("a");
-        memo.publish("a", None);
+        memo.publish("a", Answer::Settled(None));
         assert_eq!(memo.on_track("a"), CoverAction::Known(None));
     }
 
@@ -218,7 +331,7 @@ mod tests {
     fn changing_track_starts_a_new_lookup_and_hides_the_old_cover() {
         let mut memo = CoverMemo::new();
         memo.on_track("a");
-        memo.publish("a", Some(ART.to_string()));
+        memo.publish("a", found());
         assert_eq!(memo.on_track("b"), CoverAction::Start);
         // "Waiting" is what keeps album A's sleeve off album B while B resolves.
         assert_eq!(memo.on_track("b"), CoverAction::Waiting);
@@ -231,7 +344,7 @@ mod tests {
         let mut memo = CoverMemo::new();
         memo.on_track("a");
         memo.on_track("b");
-        memo.publish("a", Some(ART.to_string()));
+        memo.publish("a", found());
         assert_eq!(
             memo.on_track("b"),
             CoverAction::Waiting,
@@ -250,7 +363,7 @@ mod tests {
     fn clearing_forgets_the_previous_cover() {
         let mut memo = CoverMemo::new();
         memo.on_track("a");
-        memo.publish("a", Some(ART.to_string()));
+        memo.publish("a", found());
         memo.clear();
         assert_eq!(memo.on_track("a"), CoverAction::Start);
     }
@@ -266,11 +379,11 @@ mod tests {
             .unwrap();
 
         let asked = std::cell::Cell::new(false);
-        let url = resolve(&db, "key", "Crayon Case", "Surabaya", |_, _| {
+        let answer = resolve(&db, "key", &track(), |_| {
             asked.set(true);
             Ok(Some("https://other/".into()))
         });
-        assert_eq!(url.as_deref(), Some(ART));
+        assert_eq!(answer, found());
         assert!(!asked.get(), "a cached album must not hit the network");
     }
 
@@ -278,18 +391,19 @@ mod tests {
     fn a_provider_hit_is_returned_and_remembered() {
         let tmp = TempDir::new("store");
         let db = tmp.db();
-        let url = resolve(&db, "key", "Crayon Case", "Surabaya", |_, _| {
+        let answer = resolve(&db, "key", &track(), |song| {
+            assert_eq!((song.artist, song.title), ("Crayon Case", "Surabaya"));
             Ok(Some(ART.to_string()))
         });
-        assert_eq!(url.as_deref(), Some(ART));
+        assert_eq!(answer, found());
 
         // Second call must be served from the cache.
         let asked = std::cell::Cell::new(false);
-        let again = resolve(&db, "key", "Crayon Case", "Surabaya", |_, _| {
+        let again = resolve(&db, "key", &track(), |_| {
             asked.set(true);
             Ok(None)
         });
-        assert_eq!(again.as_deref(), Some(ART));
+        assert_eq!(again, found());
         assert!(!asked.get());
     }
 
@@ -298,17 +412,17 @@ mod tests {
         let tmp = TempDir::new("missing");
         let db = tmp.db();
         assert_eq!(
-            resolve(&db, "key", "Crayon Case", "Surabaya", |_, _| Ok(None)),
-            None
+            resolve(&db, "key", &track(), |_| Ok(None)),
+            Answer::Settled(None)
         );
 
         let asked = std::cell::Cell::new(false);
         assert_eq!(
-            resolve(&db, "key", "Crayon Case", "Surabaya", |_, _| {
+            resolve(&db, "key", &track(), |_| {
                 asked.set(true);
                 Ok(Some(ART.to_string()))
             }),
-            None
+            Answer::Settled(None)
         );
         assert!(!asked.get(), "an album the provider lacks stays un-asked");
     }
@@ -319,22 +433,18 @@ mod tests {
         let tmp = TempDir::new("offline");
         let db = tmp.db();
         assert_eq!(
-            resolve(&db, "key", "Crayon Case", "Surabaya", |_, _| Err(
-                CoverError::Request("offline".into())
-            )),
-            None
+            resolve(&db, "key", &track(), |_| Err(CoverError::Request(
+                "offline".into()
+            ))),
+            Answer::Failed
         );
 
         let asked = std::cell::Cell::new(false);
-        let retry = resolve(&db, "key", "Crayon Case", "Surabaya", |_, _| {
+        let retry = resolve(&db, "key", &track(), |_| {
             asked.set(true);
             Ok(Some(ART.to_string()))
         });
-        assert_eq!(
-            retry.as_deref(),
-            Some(ART),
-            "the retry must reach the provider"
-        );
+        assert_eq!(retry, found(), "the retry must reach the provider");
         assert!(asked.get());
     }
 
@@ -342,24 +452,19 @@ mod tests {
     fn an_untagged_track_never_reaches_the_provider() {
         let tmp = TempDir::new("blank");
         let asked = std::cell::Cell::new(false);
-        let url = resolve(&tmp.db(), "", "", "", |_, _| {
+        let answer = resolve(&tmp.db(), "", &Track::default(), |_| {
             asked.set(true);
             Ok(Some(ART.to_string()))
         });
-        assert_eq!(url, None);
+        assert_eq!(answer, Answer::Settled(None));
         assert!(!asked.get());
     }
 
     #[test]
     fn an_unusable_database_degrades_to_no_cover() {
         // A path that cannot be a database file: no panic, no cover.
-        let url = resolve(
-            Path::new("C:\\nul\\missing\\lib.db"),
-            "key",
-            "A",
-            "B",
-            |_, _| Ok(Some(ART.to_string())),
-        );
-        assert_eq!(url, None);
+        let path = Path::new("C:\\nul\\missing\\lib.db");
+        let answer = resolve(path, "key", &track(), |_| Ok(Some(ART.to_string())));
+        assert_eq!(answer, Answer::Failed);
     }
 }

@@ -25,6 +25,7 @@ import {
   Repeat,
   RepeatOnce,
   Shuffle,
+  SidebarSimple,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
@@ -55,12 +56,17 @@ export default function PlayerBar({
   nowPlaying,
   onToggleNowPlaying,
   onQueueSaved,
+  nowPanel,
+  onToggleNowPanel,
 }: {
   state: PlayerState | null;
   nowPlaying?: boolean;
   onToggleNowPlaying?: () => void;
   /** A playlist was created from the queue panel. */
   onQueueSaved: () => void;
+  /** The panel at the right of every page is shown. */
+  nowPanel: boolean;
+  onToggleNowPanel: () => void;
 }) {
   const [volDraft, setVolDraft] = useState<number | null>(null);
   const [panel, setPanel] = useState<PanelId | null>(null);
@@ -86,7 +92,7 @@ export default function PlayerBar({
   useEffect(() => {
     if (!panel) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || document.querySelector('[aria-modal="true"]')) return;
+      if (e.key !== "Escape" || document.querySelector("dialog[open], .song-menu")) return;
       if ((e.target as Element).closest?.("input:not([type='range']), textarea, select")) return;
       e.stopPropagation();
       closePanel();
@@ -120,7 +126,6 @@ export default function PlayerBar({
                 className="pb-open"
                 onClick={onToggleNowPlaying}
                 aria-label={nowPlaying ? "Close Now Playing" : "Open Now Playing"}
-                aria-pressed={nowPlaying}
                 title={nowPlaying ? "Close Now Playing" : "Open Now Playing"}
               >
                 <span className="pb-art">
@@ -150,6 +155,16 @@ export default function PlayerBar({
         <div className="pb-center">
           <div className="pb-controls">
             <button
+              className={`icon-btn${shuffle ? " repeat-on" : ""}`}
+              onClick={() => void playerSetShuffle(!shuffle)}
+              disabled={!state}
+              title={shuffle ? "Shuffle on — click to turn off" : "Shuffle — randomize the rest of the list"}
+              aria-label="Shuffle"
+              aria-pressed={shuffle}
+            >
+              <Shuffle size={18} aria-hidden="true" />
+            </button>
+            <button
               className="icon-btn"
               onClick={() => void playerPrev()}
               disabled={!state}
@@ -166,9 +181,9 @@ export default function PlayerBar({
               title={playing ? "Pause" : "Play"}
             >
               {playing ? (
-                <Pause size={20} aria-hidden="true" />
+                <Pause size={20} weight="fill" aria-hidden="true" />
               ) : (
-                <Play size={20} aria-hidden="true" />
+                <Play size={20} weight="fill" aria-hidden="true" />
               )}
             </button>
             <button
@@ -180,34 +195,33 @@ export default function PlayerBar({
             >
               <SkipForward size={18} aria-hidden="true" />
             </button>
+            <button
+              className={`icon-btn${repeat !== "off" ? " repeat-on" : ""}`}
+              onClick={cycleRepeat}
+              disabled={!state}
+              title={REPEAT_TITLE[repeat]}
+              aria-label={REPEAT_TITLE[repeat]}
+            >
+              {repeat === "one" ? (
+                <RepeatOnce size={18} aria-hidden="true" />
+              ) : (
+                <Repeat size={18} aria-hidden="true" />
+              )}
+            </button>
           </div>
           <SeekBar state={state} className="pb-time" />
         </div>
 
         <div className="pb-right">
           <button
-            className={`icon-btn${shuffle ? " repeat-on" : ""}`}
-            onClick={() => void playerSetShuffle(!shuffle)}
-            disabled={!state}
-            title={shuffle ? "Shuffle on — click to turn off" : "Shuffle — randomize the rest of the list"}
-            aria-label="Shuffle"
-            aria-pressed={shuffle}
+            type="button"
+            className={`icon-btn${nowPanel ? " repeat-on" : ""}`}
+            onClick={onToggleNowPanel}
+            title={nowPanel ? "Hide the Now playing panel" : "Show the Now playing panel"}
+            aria-label="Now playing panel"
+            aria-pressed={nowPanel}
           >
-            <Shuffle size={18} aria-hidden="true" />
-          </button>
-          <button
-            className={`icon-btn${repeat !== "off" ? " repeat-on" : ""}`}
-            onClick={cycleRepeat}
-            disabled={!state}
-            title={REPEAT_TITLE[repeat]}
-            aria-label={REPEAT_TITLE[repeat]}
-            aria-pressed={repeat !== "off"}
-          >
-            {repeat === "one" ? (
-              <RepeatOnce size={18} aria-hidden="true" />
-            ) : (
-              <Repeat size={18} aria-hidden="true" />
-            )}
+            <SidebarSimple className="flip" size={18} aria-hidden="true" />
           </button>
           {PANELS.map(({ id, label, icon: PanelIcon }) => {
             const active = id === "sound" && state ? soundSummary(state) : [];

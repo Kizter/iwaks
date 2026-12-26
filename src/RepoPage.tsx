@@ -21,7 +21,7 @@ import type {
 } from "./types";
 
 /** Repos, what they offer, and what is installed (issue #45). */
-export function RepoPage() {
+export function RepoPage({ messages }: { messages?: ReactNode }) {
   const [data, setData] = useState<ExtensionOverview | null>(null);
   const [address, setAddress] = useState("");
   // Both name the row they belong to, so a message appears next to its button.
@@ -101,6 +101,7 @@ export function RepoPage() {
           <h1>Repo</h1>
         </div>
       </div>
+      {messages}
       <ScrollArea memoryKey="repo">
         <form className="repo-add" onSubmit={(e) => void onAdd(e)}>
           <label htmlFor="repo-address">Repo address</label>

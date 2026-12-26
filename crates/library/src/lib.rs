@@ -11,6 +11,7 @@ pub mod db;
 pub mod downloads;
 pub mod extensions;
 pub mod history;
+pub mod home;
 pub mod persist;
 pub mod playlists;
 pub mod scan;

@@ -35,7 +35,7 @@ beforeEach(() => {
   m.listenPlayer.mockResolvedValue(() => {});
   m.readCover.mockResolvedValue(null);
   m.getQueue.mockResolvedValue([track]);
-  m.listPlaylists.mockResolvedValue([{ id: 4, name: "Night", trackCount: 1 }]);
+  m.listPlaylists.mockResolvedValue([{ id: 4, name: "Night", trackCount: 1, coverPath: null }]);
   m.getPlaylistTracks.mockResolvedValue([track]);
 });
 

@@ -1,4 +1,5 @@
 /** What the main area can show, and which menu each view belongs to (issue #36). */
+import type { Track } from "./types";
 
 export type LibraryTab = "songs" | "albums" | "artists" | "folders" | "playlists";
 
@@ -7,6 +8,7 @@ export type MenuId = "home" | "library" | "repo" | "search" | "settings";
 export type View =
   | { kind: Exclude<MenuId, "library"> }
   | { kind: LibraryTab }
+  | { kind: "mix"; name: string; tracks: Track[] }
   | { kind: "playlist"; id: number }
   | { kind: "album"; key: string }
   | { kind: "artist"; key: string }
@@ -44,6 +46,8 @@ export function menuOf(view: View): MenuId {
     case "search":
     case "settings":
       return view.kind;
+    case "mix":
+      return "home";
     default:
       return "library";
   }
@@ -51,5 +55,5 @@ export function menuOf(view: View): MenuId {
 
 /** Identity of a view, for React keys and remembered scroll positions. */
 export function viewKey(view: View): string {
-  return JSON.stringify(view);
+  return JSON.stringify(view.kind === "mix" ? [view.kind, view.name] : view);
 }

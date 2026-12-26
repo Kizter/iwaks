@@ -12,7 +12,7 @@
 
 use serde_json::Value;
 
-use crate::CoverError;
+use crate::{CoverError, Song};
 
 /// YouTube Music web origin (also the `Origin` header the endpoint expects).
 const DOMAIN: &str = "https://music.youtube.com";
@@ -24,9 +24,15 @@ const SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search?alt=json"
 const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0";
 
-/// Search for `artist` + `album` and return an upscaled thumbnail URL.
-pub(crate) fn lookup(artist: &str, album: &str) -> Result<Option<String>, CoverError> {
-    if artist.trim().is_empty() && album.trim().is_empty() {
+/// Search for the song and return an upscaled thumbnail URL.
+pub(crate) fn lookup(song: &Song<'_>) -> Result<Option<String>, CoverError> {
+    // The title finds more than the album here, as the answer lists songs.
+    let name = if song.title.trim().is_empty() {
+        song.album
+    } else {
+        song.title
+    };
+    if song.artist.trim().is_empty() {
         return Ok(None);
     }
     // Best-effort: the endpoint accepts requests without a visitor id, so a
@@ -40,9 +46,9 @@ pub(crate) fn lookup(artist: &str, album: &str) -> Result<Option<String>, CoverE
     if let Some(id) = visitor.as_deref() {
         headers.push(("x-goog-visitor-id", id));
     }
-    let body = request_body(artist, album);
+    let body = request_body(song.artist, name);
     let response = crate::net::post_json(SEARCH_URL, &body, &headers)?;
-    pick_cover(&response, artist, album)
+    pick_cover(&response, song)
 }
 
 /// The visitor id embedded in the homepage's `ytcfg.set({...})` blob.
@@ -106,17 +112,14 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 /// First matching song's thumbnail, upscaled. `Ok(None)` = the endpoint
 /// answered and nothing matched (a settled miss).
-pub(crate) fn pick_cover(
-    body: &str,
-    artist: &str,
-    album: &str,
-) -> Result<Option<String>, CoverError> {
+pub(crate) fn pick_cover(body: &str, song: &Song<'_>) -> Result<Option<String>, CoverError> {
     let parsed: Value = serde_json::from_str(body).map_err(|_| CoverError::Malformed)?;
     let mut items = Vec::new();
     collect_song_items(&parsed, &mut items);
     Ok(items.into_iter().find_map(|item| {
         let subtitle = flex_text(item, 1)?;
-        candidate_matches(artist, album, &subtitle).then(|| thumbnail_url(item))?
+        let title = flex_text(item, 0).unwrap_or_default();
+        candidate_matches(song, &title, &subtitle).then(|| thumbnail_url(item))?
     }))
 }
 
@@ -181,27 +184,20 @@ fn thumbnail_url(item: &Value) -> Option<String> {
 
 /// Does the artist/album subtitle describe the release we asked for?
 ///
-/// YouTube Music's subtitle reads `Artist • Album • Year`; match on the
-/// normalized parts, strictly, like the iTunes provider. A wrong cover on
-/// every track of an album is worse than no cover.
-pub(crate) fn candidate_matches(artist: &str, album: &str, subtitle: &str) -> bool {
-    let parts: Vec<String> = subtitle
-        .split('•')
-        .map(crate::itunes::normalize)
-        .filter(|part| !part.is_empty())
-        .collect();
-    let artist_ok = artist.trim().is_empty()
-        || parts
-            .iter()
-            .any(|part| part == &crate::itunes::normalize(artist));
-    let album_ok = album.trim().is_empty() || {
-        let want = crate::itunes::normalize(crate::itunes::base_album(album));
-        !want.is_empty()
-            && parts
-                .iter()
-                .any(|part| crate::itunes::normalize(crate::itunes::base_album(part)) == want)
+/// YouTube Music's subtitle reads `Artist • Album • Year`; match on the parts,
+/// strictly, like the iTunes provider: the artist, and the album or the title.
+/// A wrong cover on every track of an album is worse than no cover.
+pub(crate) fn candidate_matches(song: &Song<'_>, title: &str, subtitle: &str) -> bool {
+    let has = |wanted: &dyn Fn(&str) -> bool| {
+        let mut parts = subtitle.split('•').filter(|part| !part.trim().is_empty());
+        parts.any(wanted)
     };
-    artist_ok && album_ok
+    let artist_ok = has(&|part| crate::itunes::artist_matches(song.artist, part));
+    let album_ok = !song.album.trim().is_empty()
+        && has(&|part| crate::itunes::album_matches(song.album, part));
+    let title_ok = !song.title.trim().is_empty() && crate::itunes::album_matches(song.title, title);
+    let untitled = song.album.trim().is_empty() && song.title.trim().is_empty();
+    artist_ok && (album_ok || title_ok || untitled)
 }
 
 /// Raise a Google image URL's size suffix to 600px (`=w60-h60` → `=w600-h600`).
@@ -249,7 +245,15 @@ mod tests {
     }
 
     fn found(body: &str, artist: &str, album: &str) -> Option<String> {
-        pick_cover(body, artist, album).expect("parsable response")
+        pick_cover(body, &song(artist, album, "")).expect("parsable response")
+    }
+
+    fn song<'a>(artist: &'a str, album: &'a str, title: &'a str) -> Song<'a> {
+        Song {
+            artist,
+            album,
+            title,
+        }
     }
 
     #[test]
@@ -310,7 +314,7 @@ mod tests {
     #[test]
     fn pick_cover_is_a_settled_miss_for_an_empty_result_set() {
         let raw = r#"{"contents":{}}"#;
-        assert!(pick_cover(raw, "Crayon Case", "Surabaya")
+        assert!(pick_cover(raw, &song("Crayon Case", "Surabaya", ""))
             .expect("parsable")
             .is_none());
     }
@@ -318,7 +322,7 @@ mod tests {
     #[test]
     fn pick_cover_reports_unparsable_json_as_malformed() {
         assert!(matches!(
-            pick_cover("{", "A", "B"),
+            pick_cover("{", &song("A", "B", "")),
             Err(CoverError::Malformed)
         ));
     }
@@ -326,9 +330,26 @@ mod tests {
     #[test]
     fn candidate_matches_ignores_release_qualifiers() {
         assert!(candidate_matches(
-            "Crayon Case",
-            "Surabaya",
+            &song("Crayon Case", "Surabaya", ""),
+            "",
             "Crayon Case • Surabaya - Single • 2020"
+        ));
+    }
+
+    #[test]
+    fn candidate_matches_the_title_by_the_same_artist() {
+        let wanted = song("Porter Robinson, Madeon", "Unknown", "Shelter");
+        let credit = "Song • Porter Robinson & Madeon • 3:39";
+        assert!(candidate_matches(&wanted, "Shelter", credit));
+        assert!(!candidate_matches(
+            &wanted,
+            "Shelter from the Storm",
+            credit
+        ));
+        assert!(!candidate_matches(
+            &wanted,
+            "Shelter",
+            "Song • Birdy • 3:51"
         ));
     }
 

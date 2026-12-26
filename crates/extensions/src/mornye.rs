@@ -1145,7 +1145,8 @@ mod tests {
             "registerExtension({ getDownloadUrl: function () { return null; } });",
             "registerExtension({ searchTracks: function () { return []; } });",
         ] {
-            assert!(message(script).contains("can only search"), "{script}");
+            let (found, _) = Runner::default().resolve(runnable(script), "1").unwrap();
+            assert!(found.options.is_empty(), "{script}");
         }
         let failing = r#"registerExtension({ getDownloadUrl: function () {
             return { success: false, error_message: "Track not found" };
@@ -1294,6 +1295,23 @@ mod tests {
         assert!(error.to_string().contains("only comes encrypted"));
         let _ = fs::remove_dir_all(&workspace);
     }
+    #[test]
+    fn suggestions_that_failed_are_not_empty() {
+        let browse = |script: &str| Runner::default().browse(runnable(script), None);
+        let quiet = r#"registerExtension({
+            getHomeFeed: function () { log.error("offline"); return { sections: [{ title: "New", items: [] }] }; },
+        });"#;
+        assert!(browse(quiet).unwrap_err().to_string().contains("offline"));
+        // Half of it is better than nothing.
+        let half = r#"registerExtension({
+            getHomeFeed: function () { return { error: "HTTP 429" }; },
+            getBrowseCategories: function () { return { categories: [{ name: "Jazz" }] }; },
+        });"#;
+        assert_eq!(browse(half).unwrap().0.categories.len(), 1);
+        let none = "registerExtension({ getHomeFeed: function () { return { sections: [] }; } });";
+        assert!(browse(none).unwrap().0.shelves.is_empty());
+    }
+
     #[test]
     fn a_search_that_needs_verification_says_so() {
         let package = json!({

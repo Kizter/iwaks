@@ -8,14 +8,20 @@
 //! the provider actually returned — never a transport failure — otherwise one
 //! offline minute would be cached forever.
 
-use crate::db::{Library, LibraryError};
+use rusqlite::OptionalExtension;
+
+use crate::db::{now_secs, Library, LibraryError};
+
+/// How long "the provider has no such release" is believed. New releases reach
+/// the stores late, and a newer Iwaks may look better.
+const MISSING_FOR_SECS: i64 = 7 * 24 * 60 * 60;
 
 /// What the provider said about one album.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoverLookup {
     /// A cover exists at this URL, which Discord's servers can fetch.
     Found(String),
-    /// The provider has no matching release. Do not ask again.
+    /// The provider has no matching release. Do not ask again for a while.
     Missing,
 }
 
@@ -39,14 +45,26 @@ impl Library {
         Ok(())
     }
 
-    /// The remembered outcome for `album_key`: `None` = never looked up, so
-    /// ask the provider.
+    /// The remembered outcome for `album_key`: `None` = never looked up, or
+    /// long ago without success, so ask the provider.
     pub fn cached_cover(&self, album_key: &str) -> Result<Option<CoverLookup>, LibraryError> {
-        let mut stmt = self
-            .conn()
-            .prepare("SELECT artwork_url FROM cover_cache WHERE album_key = ?1")?;
-        let mut rows = stmt.query([album_key])?;
+        let mut stmt = self.conn().prepare(
+            "SELECT artwork_url FROM cover_cache
+             WHERE album_key = ?1 AND (artwork_url IS NOT NULL OR checked_at > ?2)",
+        )?;
+        let mut rows = stmt.query(rusqlite::params![album_key, now_secs() - MISSING_FOR_SECS])?;
         Ok(rows.next()?.map(cover_row).transpose()?)
+    }
+
+    /// Where the cover of a downloaded song came from.
+    pub fn downloaded_cover(&self, track_id: i64) -> Result<Option<String>, LibraryError> {
+        let url = self.conn().query_row(
+            "SELECT cover_url FROM downloads
+             WHERE track_id = ?1 AND cover_url IS NOT NULL ORDER BY id DESC LIMIT 1",
+            [track_id],
+            |row| row.get(0),
+        );
+        Ok(url.optional()?)
     }
 
     /// Remember a lookup outcome. A blank key is ignored: it means the track
@@ -61,9 +79,10 @@ impl Library {
             CoverLookup::Missing => None,
         };
         self.conn().execute(
-            "INSERT INTO cover_cache (album_key, artwork_url) VALUES (?1, ?2)
-             ON CONFLICT(album_key) DO UPDATE SET artwork_url = excluded.artwork_url",
-            rusqlite::params![album_key, url],
+            "INSERT INTO cover_cache (album_key, artwork_url, checked_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(album_key) DO UPDATE SET
+                 artwork_url = excluded.artwork_url, checked_at = excluded.checked_at",
+            rusqlite::params![album_key, url, now_secs()],
         )?;
         Ok(())
     }
