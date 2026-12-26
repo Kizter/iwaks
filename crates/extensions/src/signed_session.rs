@@ -1001,11 +1001,12 @@ button{font:inherit;padding:8px 20px;border:0;border-radius:8px;cursor:pointer}
 const url = $URL, origin = $ORIGIN;
 const status = document.getElementById("status"), button = document.getElementById("open");
 let popup = null, done = false;
-function open() {
+// Not `open`: that name would replace `window.open`.
+function openPopup() {
   popup = window.open(url, "iwaks_verify", "width=500,height=700");
   if (!popup) status.textContent = "Your browser blocked the window. Use the button to open it.";
 }
-button.addEventListener("click", open);
+button.addEventListener("click", openPopup);
 window.addEventListener("message", async (e) => {
   if (done || e.origin !== origin || e.source !== popup) return;
   if (!e.data || e.data.type !== "zarz_grant" || typeof e.data.grant !== "string") return;
@@ -1020,7 +1021,7 @@ window.addEventListener("message", async (e) => {
   }
   popup.close();
 });
-open();
+openPopup();
 </script></body></html>"#;
 
 /// `url` is always our own page: digits and a token, nothing to escape.
@@ -1231,5 +1232,9 @@ mod tests {
         assert!(page.contains(r#"origin = "https://example.org";"#));
         assert_eq!(page.matches("</script>").count(), 1);
         assert!(!page.contains("$URL") && !page.contains("$ORIGIN"));
+        assert!(
+            !page.contains("function open("),
+            "it would replace window.open"
+        );
     }
 }
