@@ -307,6 +307,8 @@ body {
 }
 
 .main {
+  /* What fills a page must not cover the sidebar and the player bar. */
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1852,6 +1854,7 @@ kbd {
 }
 
 .panel-body {
+  position: relative; /* for the empty queue */
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
