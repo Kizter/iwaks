@@ -681,6 +681,31 @@ fn reorder_queue_changes_upcoming_order_without_touching_playback() {
 }
 
 #[test]
+fn refreshing_a_track_changes_every_copy_in_the_queue() {
+    let player = bare_player(None, None);
+    *player.tracks.lock().unwrap() = vec![
+        track("a.flac", "Old", 1.0),
+        track("b.flac", "B", 1.0),
+        track("a.flac", "Old", 1.0),
+    ];
+    *player.queue.lock().unwrap() = Queue::new(3);
+    let before = player.queue_version.load(Ordering::Relaxed);
+
+    assert!(player.refresh_track(&track("a.flac", "New", 1.0)));
+    let titles: Vec<String> = player.queue_tracks().into_iter().map(|t| t.title).collect();
+    assert_eq!(titles, ["New", "B", "New"]);
+    assert!(player.queue_version.load(Ordering::Relaxed) > before);
+}
+
+#[test]
+fn refreshing_an_unknown_path_changes_nothing() {
+    let player = bare_player(None, None);
+    *player.tracks.lock().unwrap() = vec![track("a.flac", "A", 1.0)];
+    assert!(!player.refresh_track(&track("z.flac", "Z", 1.0)));
+    assert_eq!(player.queue_version.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn queue_tracks_reflects_reorder_with_shuffle_on() {
     if !have_libmpv() {
         return;
