@@ -292,8 +292,8 @@ Async commands: `get_lyrics(path) -> LyricsAnswer`, `search_lyrics(text) -> Resu
   - Setting on: a tagged Japanese and English demo song get lyrics; the second view comes from the cache; the search and "Wrong lyrics?" work.
   - A manually opened mini player survives resizing the main window.
   - Editing a tag updates the panel at once.
-  - 1.3.4 opens the same test library afterwards.
+  - 1.3.4 opens the same test library afterwards. **Not run:** only checked that the schema version is still 8.
 - [x] **Step 4:** Fresh whole-branch review. Fix what it finds and repeat Step 2.
 - [x] **Step 5:** Build with `npm run tauri build -- --bundles nsis` and give the user the installer path and SHA256.
-- [x] **Step 6: User test, required before release.** On the user's PC: lyrics for several Japanese and English songs, including Ado covers; after switching from DAC to wireless with crossfade on, the next songs stay on the wireless headphones. The user turns online lyrics on, so their titles are sent only by their own choice.
+- [x] **Step 6: User test, required before release.** The user approved the release without reporting single results, so the switch between real devices is not confirmed here. On the user's PC: lyrics for several Japanese and English songs, including Ado covers; after switching from DAC to wireless with crossfade on, the next songs stay on the wireless headphones. The user turns online lyrics on, so their titles are sent only by their own choice.
 - [x] **Step 7:** After the user confirms: PR, green CI, merge commit, tag `v1.4.0`, release notes, check SHA256.
