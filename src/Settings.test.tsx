@@ -24,6 +24,9 @@ const api = vi.hoisted(() => ({
   getLogPath: vi.fn(),
   getOnlineCover: vi.fn(),
   setOnlineCover: vi.fn(),
+  getOnlineLyrics: vi.fn(),
+  setOnlineLyrics: vi.fn(),
+  clearSavedLyrics: vi.fn(),
   getTheme: vi.fn(),
   setTheme: vi.fn(),
   listenTheme: vi.fn(),
@@ -47,6 +50,7 @@ const show = (scanning = false) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  api.getOnlineLyrics.mockResolvedValue(false);
   api.getAudioDevice.mockResolvedValue("");
   api.getAudioExclusive.mockResolvedValue(false);
   api.listAudioDevices.mockResolvedValue(devices);
@@ -132,6 +136,7 @@ describe("Settings - groups (issue #40)", () => {
       "Appearance",
       "Audio",
       "Library",
+      "Lyrics",
       "Downloads",
       "Help",
     ]);
@@ -213,5 +218,48 @@ describe("Settings - groups (issue #40)", () => {
     unmount();
     show(true);
     expect(screen.getByRole("button", { name: "Scanning…" })).toBeDisabled();
+  });
+});
+
+describe("lyrics", () => {
+  const lyricsSwitch = () => screen.findByRole("switch", { name: "Online lyrics" });
+
+  it("starts off, and says what is sent", async () => {
+    show();
+    expect((await lyricsSwitch()).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/sends the title, artist and length/)).toBeTruthy();
+    expect(screen.getByText(/also sees your IP address/)).toBeTruthy();
+  });
+
+  it("can be turned on", async () => {
+    api.setOnlineLyrics.mockResolvedValue(undefined);
+    show();
+    await userEvent.click(await lyricsSwitch());
+    expect(api.setOnlineLyrics).toHaveBeenCalledWith(true);
+    expect((await lyricsSwitch()).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("goes back when it could not be saved", async () => {
+    api.setOnlineLyrics.mockRejectedValue("database is locked");
+    show();
+    await userEvent.click(await lyricsSwitch());
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't save");
+    expect((await lyricsSwitch()).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("asks before it clears", async () => {
+    api.clearSavedLyrics.mockResolvedValue(undefined);
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Clear" }));
+    expect(api.clearSavedLyrics).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Clear lyrics" }));
+    expect(api.clearSavedLyrics).toHaveBeenCalledOnce();
+    expect(await screen.findByText("Cleared")).toBeTruthy();
+  });
+
+  it("does not call exclusive mode bit-perfect", async () => {
+    show();
+    await lyricsSwitch();
+    expect(document.body.textContent).not.toMatch(/bit-perfect/i);
   });
 });

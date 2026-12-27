@@ -22,7 +22,7 @@
 |---|--------|
 | A1 | Resampler berkualitas tinggi (soxr) aktif melalui libmpv — hampir gratis, fallback saat device tidak mendukung sample rate file |
 | A2 | Performance target: warm start < 3 dtk, scan 10.000 file < 30 dtk, RAM < 300 MB, UI responsif saat lagu hi-res diputar |
-| A3 | Privasi: tanpa telemetri; koneksi jaringan **hanya untuk aksi yang diminta user** — scan, cast (ditunda post-v1), dan **lookup cover album online** yang **opt-in** (default mati, toggle di Settings; Amendemen M6), dan sejak v1.3.0 **repo serta extension yang dipasang user** (kata pencarian hanya dikirim ke extension yang aktif). Lookup mengirim **hanya artis, album, dan judul** ke iTunes Search API publik dan YouTube Music — tidak pernah path file, tidak pernah tag lain; hasil (termasuk "tidak ada cover") di-cache lokal | foldern |
+| A3 | Privasi: tanpa telemetri; koneksi jaringan **hanya untuk aksi yang diminta user** — scan, cast (ditunda post-v1), dan **lookup cover album online** yang **opt-in** (default mati, toggle di Settings; Amendemen M6), dan sejak v1.3.0 **repo serta extension yang dipasang user** (kata pencarian hanya dikirim ke extension yang aktif). Lookup mengirim **hanya artis, album, dan judul** ke iTunes Search API publik dan YouTube Music — tidak pernah path file, tidak pernah tag lain; hasil (termasuk "tidak ada cover") di-cache lokal. Sejak v1.4.0 juga **lirik online** (LRCLIB, default mati): **hanya judul, artis, dan durasi**, atau teks yang diketik user di pencarian lirik — tidak pernah path, nama file, atau album | foldern |
 | A4 | Bahasa UI: Inggris (netral untuk berbagi GitHub); nama app "Iwaks" (final) |
 | A5 | Lisensi GitHub: MIT |
 | A6 | Reliability: file corrupt/format aneh → skip + warning, tidak pernah crash |
@@ -173,7 +173,7 @@ playlist_tracks(playlist_id, track_id, position)
   - **Discord:** album, lalu lagu, lalu toko Jepang di iTunes, lalu YouTube Music. Yang dikirim artis, album, dan judul.
 - **Amendemen v1.3.0 (UI baru, extension, download — #34–#51):** detail dan keputusan D18–D26 di `docs/design-v1.3.0.md`.
   - **Offline:** "offline murni" menjadi "**offline sampai user memasang extension**". Tanpa extension dan dengan cover online mati, Iwaks tidak membuat koneksi. Streaming tetap non-goal: yang diputar selalu file di disk.
-  - **Aturan crate jaringan:** kini ada **dua** crate yang boleh menyentuh jaringan, bukan satu seperti di Amendemen M6: `iwaks-cover` (lookup iTunes) dan `iwaks-extensions` (repo, paket, panggilan extension, cover hasil, unduhan). Di `iwaks-extensions` semua permintaan lewat `net.rs`, yang memeriksa domain di setiap redirect dan alamat IP hasil resolve. Crate lain dan halaman web tetap tanpa jaringan; CSP hanya mengizinkan IPC. `iwaks-presence` tetap tanpa library pihak ketiga.
+  - **Aturan crate jaringan:** kini ada **dua** crate yang boleh menyentuh jaringan, bukan satu seperti di Amendemen M6: `iwaks-cover` (lookup iTunes, dan lirik LRCLIB sejak v1.4.0) dan `iwaks-extensions` (repo, paket, panggilan extension, cover hasil, unduhan). Di `iwaks-extensions` semua permintaan lewat `net.rs`, yang memeriksa domain di setiap redirect dan alamat IP hasil resolve. Crate lain dan halaman web tetap tanpa jaringan; CSP hanya mengizinkan IPC. `iwaks-presence` tetap tanpa library pihak ketiga.
   - **Navigasi dan tampilan:** lima menu (Home, Library, Repo, Search, Settings) dan palet kertas-dan-tinta menggantikan §4.4 dan tabel palet §6. Queue, Sound, dan Lyrics menjadi panel dari player bar.
   - **Database:** schema v7. 0.3.0 menolak database ini, jadi file lama disalin ke `iwaks.db.v4.bak` sebelum migrasi.
   - **Tag FLAC:** ditulis oleh kode sendiri (`crates/tags/src/flac.rs`), karena `lofty` 0.22 merusak FLAC tanpa padding. Bug itu ada di 0.3.0.
@@ -242,6 +242,14 @@ playlist_tracks(playlist_id, track_id, position)
 | `--skeleton` | `#e9dfd3` | Skeleton base |
 
 Alpha-ramp aksen `--ink-a07/a09/a10/a12/a15/a16/a18/a20/a35/a45` via `color-mix(var(--ink) X%, transparent)` + token elevation warm (`--shadow-top`, `--shadow-float`, `--scrim`, `--text-a40`). Heading besar memakai `--text` monokrom; aksen rose hanya untuk elemen interaktif/state.
+
+### v1.4.0 — lirik online dan detail lagu
+
+- **Urutan lirik** (`src-tauri/src/lyrics.rs`): file milik user (`.lrc`/tag), lalu `lyrics.db`, lalu LRCLIB kalau diizinkan. `lyrics.db` terpisah dari library supaya boleh dihapus kapan saja dan Iwaks 1.3.4 tetap bisa membuka library.
+- **Pencocokan ketat:** judul, artis, dan durasi (±2 detik) harus cocok, karena cover dan versi live berbagi judul. `/api/get` kadang memberi versi tanpa waktu, jadi `/api/search` ditanya juga sebelum menyerah. Pilihan manual dengan durasi lain disimpan tanpa waktu.
+- **Kegagalan bukan "tidak ada":** hanya jawaban LRCLIB yang disimpan; "tidak ada" berlaku tujuh hari. `Retry-After` dipatuhi, satu permintaan pada satu waktu.
+- **`[offset:]` di LRC** sekarang mengikuti aturan umum: nilai positif menampilkan baris lebih awal. Sebelumnya terbalik.
+- **"Bit-perfect" dihapus dari label mode eksklusif**, karena EQ, ReplayGain, dan volume tetap bekerja. Mode bit-perfect yang sebenarnya direncanakan di v1.5.0 (`docs/brief-2026-v1.4-v1.7.md`).
 
 ## 7. Open Items (bukan blocker)
 

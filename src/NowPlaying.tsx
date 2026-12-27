@@ -175,7 +175,7 @@ export function NowPlaying({
         <section className="now-lyrics" aria-label="Lyrics">
           <h2 className="now-lyrics-title">Lyrics</h2>
           <div className="now-lyrics-body">
-            <LyricsPanel path={cur?.path ?? null} position={position} />
+            <LyricsPanel track={cur ?? null} position={position} />
           </div>
         </section>
       </div>

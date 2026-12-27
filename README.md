@@ -58,7 +58,9 @@ Iwaks runs on 64-bit Windows and uses WebView2, which comes with Windows 11.
 
 **Around it**
 
-- Lyrics from tags or `.lrc` files, highlighted in time with the music
+- Lyrics from tags or `.lrc` files, highlighted in time with the music. Missing ones can be looked
+  up on [LRCLIB](https://lrclib.net) if you turn that on
+- Song and file details beside the page
 - Mini player, light and dark theme, and Discord Rich Presence
 
 ### Keyboard shortcuts
@@ -92,7 +94,8 @@ To make your own, see [Make an extension](docs/extensions.md).
 
 ## Privacy
 
-Until you add a repo, and with Discord covers off, Iwaks makes no internet connections.
+Until you add a repo, and with Discord covers and online lyrics off, Iwaks makes no internet
+connections.
 
 - **Search:** opening it asks the extensions that are on for suggestions, and they receive what
   you type. Choose **Library** there to keep it on your computer.
@@ -100,6 +103,10 @@ Until you add a repo, and with Discord covers off, Iwaks makes no internet conne
   of YouTube, Spotify and JioSaavn.
 - **Album art on Discord** is off by default. When on, it sends artist, album and title to Apple
   and YouTube Music to find a cover.
+- **Online lyrics** are off by default. When on, opening the lyrics of a song that has none sends its
+  title, artist and length to LRCLIB, and a lyrics search sends what you type. LRCLIB also sees your
+  IP address. Songs without a title and artist tag are not looked up. What is found is kept on your
+  computer until you clear it in Settings.
 
 ## Development
 
@@ -139,7 +146,7 @@ cargo test --workspace
 | `crates/library` | Database, search and scanner |
 | `crates/tags` | Reading and writing tags, covers and lyrics |
 | `crates/extensions` | Repos, the sandbox and downloads |
-| `crates/cover`, `crates/presence` | Discord covers and Rich Presence |
+| `crates/cover`, `crates/presence` | Discord covers, online lyrics and Rich Presence |
 | `crates/core`, `crates/log` | Shared logic and the log file |
 
 Design decisions are recorded in [docs/design.md](docs/design.md), in Indonesian.

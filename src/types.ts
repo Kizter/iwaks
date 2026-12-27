@@ -156,6 +156,45 @@ export interface Lyrics {
   plain: string | null;
 }
 
+/** Mirrors `LyricsReply` in src-tauri/src/lyrics.rs. */
+export type LyricsReply = {
+  /** Looking online is allowed. */
+  online: boolean;
+} & (
+  | { kind: "found"; lyrics: Lyrics; source: "file" | "saved" | "online" }
+  | {
+      kind:
+        | "instrumental"
+        | "notFound"
+        | "off"
+        | "needsTags"
+        | "tooLong"
+        | "fileError"
+        | "offline";
+    }
+  | { kind: "busy"; seconds: number }
+);
+
+/** Mirrors iwaks_cover::lyrics::LyricsHit. */
+export interface LyricsHit {
+  id: number;
+  title: string;
+  artist: string;
+  album: string;
+  /** Seconds. */
+  duration: number;
+  instrumental: boolean;
+  synced: string | null;
+  plain: string | null;
+}
+
+/** Mirrors iwaks_tags::details::SongDetails. */
+export interface SongDetails {
+  composer: string | null;
+  /** "2019", "2019-12" or "2019-12-15". */
+  releaseDate: string | null;
+}
+
 /**
  * Mirrors iwaks_core::track::TagEdits (serde camelCase). Blank title removes
  * the title tag; `null` fields remove those tags from the file.

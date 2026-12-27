@@ -5,7 +5,9 @@ import {
   getCrossfade,
   getDownloadFolder,
   getLogPath,
+  clearSavedLyrics,
   getOnlineCover,
+  getOnlineLyrics,
   getTheme,
   listAudioDevices,
   pickFolder,
@@ -14,9 +16,11 @@ import {
   setCrossfade,
   setDownloadFolder,
   setOnlineCover,
+  setOnlineLyrics,
   setTheme,
   type AudioDevice,
 } from "./api";
+import { Dialog } from "./Dialog";
 import { extensionError, friendlyError } from "./format";
 import { ScrollArea } from "./scrollMemory";
 import { Switch } from "./Switch";
@@ -45,7 +49,7 @@ const SHORTCUTS: Array<{ keys: string; what: string }> = [
   { keys: "Alt + ↑ / ↓", what: "Move the queue item up / down" },
 ];
 
-type Group = "appearance" | "audio" | "library" | "downloads";
+type Group = "appearance" | "audio" | "library" | "lyrics" | "downloads";
 
 /** Settings, in groups (issue #40). */
 export default function Settings({
@@ -62,6 +66,8 @@ export default function Settings({
   // wrong state (and stays disabled while the write is in flight).
   const [onlineCover, setOnline] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
+  const [onlineLyrics, setLyrics] = useState<boolean | null>(null);
+  const [clearing, setClearing] = useState<"ask" | "busy" | "done" | null>(null);
   // Shown in the group it belongs to, next to the control that failed.
   const [error, setError] = useState<{ group: Group; text: string } | null>(null);
   const [logFile, setLogFile] = useState<string | null>(null);
@@ -91,6 +97,20 @@ export default function Settings({
       .catch(() => {
         // Leave the switch off; the flag defaults to off on the Rust side too.
         if (alive) setOnline(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    getOnlineLyrics()
+      .then((on) => {
+        if (alive) setLyrics(on);
+      })
+      .catch(() => {
+        if (alive) setLyrics(false);
       });
     return () => {
       alive = false;
@@ -274,6 +294,27 @@ export default function Settings({
       .finally(() => setSaving(false));
   };
 
+  const toggleLyrics = (next: boolean) => {
+    const previous = onlineLyrics;
+    setLyrics(next);
+    setError(null);
+    void setOnlineLyrics(next).catch((e: unknown) => {
+      setLyrics(previous);
+      setError({ group: "lyrics", text: `Couldn't save that setting - ${friendlyError(e)}` });
+    });
+  };
+
+  const clearLyrics = () => {
+    setClearing("busy");
+    setError(null);
+    void clearSavedLyrics()
+      .then(() => setClearing("done"))
+      .catch((e: unknown) => {
+        setClearing(null);
+        setError({ group: "lyrics", text: `Couldn't clear the lyrics - ${friendlyError(e)}` });
+      });
+  };
+
   const errorIn = (group: Group) =>
     error?.group === group && (
       <p className="set-error" role="alert">
@@ -341,7 +382,7 @@ export default function Settings({
           <Row
             id="set-exclusive"
             title="Exclusive mode"
-            note="Bit-perfect output for hi-res playback. Other apps are silent while Iwaks holds the device; turning this off hands it back straight away."
+            note="Gives Iwaks the device to itself, so other apps are silent. The equalizer, ReplayGain and volume still change the sound. Turning this off hands the device back straight away."
           >
             <Switch labelledBy="set-exclusive" on={exclusive} onChange={toggleExclusive} />
           </Row>
@@ -416,6 +457,47 @@ export default function Settings({
               onChange={toggle}
             />
           </Row>
+        </section>
+
+        <section className="set-group" aria-labelledby="set-lyrics">
+          <h2 id="set-lyrics">Lyrics</h2>
+          {errorIn("lyrics")}
+          <Row
+            id="set-online-lyrics"
+            title="Online lyrics"
+            note="Looks for lyrics on LRCLIB when a song has none of its own. Iwaks sends the title, artist and length of the song, or what you type into a lyrics search. LRCLIB also sees your IP address. Your music files are not changed."
+          >
+            <Switch labelledBy="set-online-lyrics" on={onlineLyrics} onChange={toggleLyrics} />
+          </Row>
+          <Row
+            id="set-saved-lyrics"
+            title="Downloaded lyrics"
+            note="Removes saved lyrics and the ones you picked. Lyrics in your music files stay."
+          >
+            <button
+              type="button"
+              className="btn-ghost"
+              aria-describedby="set-saved-lyrics"
+              disabled={clearing === "busy"}
+              onClick={() => setClearing("ask")}
+            >
+              Clear
+            </button>
+            <span role="status">{clearing === "done" ? "Cleared" : ""}</span>
+          </Row>
+          {clearing === "ask" && (
+            <Dialog title="Clear downloaded lyrics?" onClose={() => setClearing(null)}>
+              <p>Lyrics you picked by hand are removed too. This can't be undone.</p>
+              <div className="dialog-actions">
+                <button type="button" className="btn-ghost" onClick={() => setClearing(null)}>
+                  Cancel
+                </button>
+                <button type="button" className="btn-danger" onClick={clearLyrics}>
+                  Clear lyrics
+                </button>
+              </div>
+            </Dialog>
+          )}
         </section>
 
         <section className="set-group" aria-labelledby="set-downloads">

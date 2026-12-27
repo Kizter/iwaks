@@ -13,7 +13,7 @@ import { playFailure } from "./format";
 import { NowPanel } from "./NowPanel";
 import PlayerBar from "./PlayerBar";
 import { PlaylistArt } from "./PlaylistArt";
-import type { Playlist, PlayerState } from "./types";
+import type { Playlist, PlayerState, Track } from "./types";
 import { isFlag, useStored } from "./useStored";
 import type { MenuId, View } from "./views";
 
@@ -109,6 +109,7 @@ export function Shell({
   onNewPlaylist,
   nowPlaying,
   onToggleNowPlaying,
+  onEditTrack,
   onQueueSaved,
 }: {
   children: ReactNode;
@@ -123,6 +124,7 @@ export function Shell({
   onNewPlaylist: () => void;
   nowPlaying: boolean;
   onToggleNowPlaying: () => void;
+  onEditTrack: (track: Track) => void;
   onQueueSaved: () => void;
 }) {
   // Playback can fail on any page, so it is reported around all of them.
@@ -223,6 +225,7 @@ export function Shell({
           track={playerState?.current ?? null}
           queue={queue}
           onExpand={onToggleNowPlaying}
+          onEdit={onEditTrack}
           onClose={hidePanel}
         />
       )}

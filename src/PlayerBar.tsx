@@ -298,7 +298,7 @@ export default function PlayerBar({
             onClose={closePanel}
           >
             <div className="panel-body">
-              <LyricsPanel path={cur?.path ?? null} position={position} />
+              <LyricsPanel track={cur ?? null} position={position} />
             </div>
           </Panel>
         </>

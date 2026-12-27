@@ -1021,6 +1021,7 @@ function App() {
       onNewPlaylist={() => setCreating(true)}
       nowPlaying={nowPlaying}
       onToggleNowPlaying={toggleNowPlaying}
+      onEditTrack={setEditTarget}
       onQueueSaved={refreshPlaylists}
     >
       {content}

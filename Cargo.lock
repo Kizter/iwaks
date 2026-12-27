@@ -1640,14 +1640,14 @@ dependencies = [
 
 [[package]]
 name = "iwaks-core"
-version = "1.3.4"
+version = "1.4.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "iwaks-cover"
-version = "1.3.4"
+version = "1.4.0"
 dependencies = [
  "iwaks-log",
  "serde",
@@ -1658,7 +1658,7 @@ dependencies = [
 
 [[package]]
 name = "iwaks-extensions"
-version = "1.3.4"
+version = "1.4.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -1684,7 +1684,7 @@ dependencies = [
 
 [[package]]
 name = "iwaks-library"
-version = "1.3.4"
+version = "1.4.0"
 dependencies = [
  "iwaks-core",
  "iwaks-tags",
@@ -1697,11 +1697,11 @@ dependencies = [
 
 [[package]]
 name = "iwaks-log"
-version = "1.3.4"
+version = "1.4.0"
 
 [[package]]
 name = "iwaks-player"
-version = "1.3.4"
+version = "1.4.0"
 dependencies = [
  "iwaks-core",
  "iwaks-log",
@@ -1712,7 +1712,7 @@ dependencies = [
 
 [[package]]
 name = "iwaks-presence"
-version = "1.3.4"
+version = "1.4.0"
 dependencies = [
  "iwaks-log",
  "serde",
@@ -1723,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "iwaks-tags"
-version = "1.3.4"
+version = "1.4.0"
 dependencies = [
  "encoding_rs",
  "iwaks-core",
