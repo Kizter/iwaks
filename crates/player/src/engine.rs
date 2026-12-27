@@ -234,6 +234,17 @@ impl Engine {
         self.options.audio_exclusive = on;
     }
 
+    /// The device cores created from now on open; empty is the system default.
+    pub fn audio_device(&self) -> &str {
+        &self.options.audio_device
+    }
+
+    /// Remember a device change, so the next prefetched core does not open the
+    /// device the session started on.
+    pub fn set_audio_device(&mut self, name: &str) {
+        self.options.audio_device = name.to_string();
+    }
+
     /// The `af` chain the free core was given, if any.
     pub fn idle_af(&self) -> Option<&str> {
         self.idle_af.as_deref()
@@ -368,6 +379,17 @@ mod tests {
     #[test]
     fn default_is_an_empty_engine() {
         assert!(Engine::default().is_empty());
+    }
+
+    #[test]
+    fn a_new_output_device_is_used_by_later_cores() {
+        // A crossfade after switching devices used to open the device the
+        // session started on.
+        let mut engine = Engine::empty();
+        engine.set_audio_device("wasapi/{dac}");
+        assert_eq!(engine.audio_device(), "wasapi/{dac}");
+        engine.set_audio_device("");
+        assert_eq!(engine.audio_device(), "", "empty is the system default");
     }
 
     #[test]

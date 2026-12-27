@@ -1252,6 +1252,30 @@ fn a_prefetched_core_is_given_the_current_eq() {
 }
 
 #[test]
+fn a_prefetched_core_follows_a_device_change() {
+    if !have_libmpv() {
+        return;
+    }
+    let (_dirs, tracks) = crossfade_fixture("xf-device", 6.0);
+    let player = start_player();
+    player.set_crossfade(Crossfade {
+        enabled: true,
+        seconds: DEFAULT_CROSSFADE_SECONDS,
+    });
+    player.play_tracks(tracks, 0);
+    wait_for(&player, Duration::from_secs(10), |s| s.prefetched).expect("prefetched");
+
+    player.set_audio_device("null/test");
+    let idle = player.engine.lock().unwrap().idle().expect("still there");
+    wait_for(&player, Duration::from_secs(2), |_| {
+        idle.get_string("audio-device").as_deref() == Ok("null/test")
+    })
+    .expect("the waiting song plays on the new device too");
+    assert_eq!(player.engine.lock().unwrap().audio_device(), "null/test");
+    player.shutdown();
+}
+
+#[test]
 fn changing_the_queue_drops_a_prefetched_track() {
     if !have_libmpv() {
         return;
