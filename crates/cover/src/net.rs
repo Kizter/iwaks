@@ -19,6 +19,46 @@ fn agent() -> ureq::Agent {
         .new_agent()
 }
 
+/// An answer whose status matters to the caller.
+pub(crate) struct Response {
+    pub status: u16,
+    /// Seconds from a `Retry-After` header, when it holds a number.
+    pub retry_after: Option<u64>,
+    pub body: String,
+}
+
+/// Lyrics are text; more than this is something else.
+const MAX_BODY: u64 = 2 * 1024 * 1024;
+
+/// GET over HTTPS only, naming the app. Any status is an answer here.
+pub(crate) fn get_response(url: &str, user_agent: &str) -> Result<Response, CoverError> {
+    let failed = |e: ureq::Error| CoverError::Request(e.to_string());
+    let mut response = ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .https_only(true)
+        .max_redirects(3)
+        .http_status_as_error(false)
+        .user_agent(user_agent)
+        .build()
+        .new_agent()
+        .get(url)
+        .call()
+        .map_err(failed)?;
+    Ok(Response {
+        status: response.status().as_u16(),
+        retry_after: response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok()?.trim().parse().ok()),
+        body: response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BODY)
+            .read_to_string()
+            .map_err(failed)?,
+    })
+}
+
 /// GET a URL and return the body as text.
 pub(crate) fn get(url: &str) -> Result<String, CoverError> {
     finish(agent().get(url).call())
