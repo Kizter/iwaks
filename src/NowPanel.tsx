@@ -3,6 +3,7 @@ import { ArrowsOutSimple, X } from "@phosphor-icons/react";
 import { getQueue } from "./api";
 import { Cover } from "./Cover";
 import { formatTech } from "./format";
+import { SongDetails } from "./SongDetails";
 import type { Track } from "./types";
 
 /** Songs shown after the current one. */
@@ -16,12 +17,14 @@ export const NowPanel = memo(function NowPanel({
   track,
   queue,
   onExpand,
+  onEdit,
   onClose,
 }: {
   track: Track | null;
   /** Changes when the queue does. */
   queue: string;
   onExpand: () => void;
+  onEdit: (track: Track) => void;
   onClose: () => void;
 }) {
   const [next, setNext] = useState<Track[]>([]);
@@ -77,6 +80,7 @@ export const NowPanel = memo(function NowPanel({
           <p className="now-side-tech">
             {[formatTech(track), track.genre, track.year].filter(Boolean).join(" · ")}
           </p>
+          <SongDetails track={track} onEdit={onEdit} />
           {next.length > 0 && (
             <section className="now-side-next" aria-label="Next in the queue">
               <h4>Next in the queue</h4>

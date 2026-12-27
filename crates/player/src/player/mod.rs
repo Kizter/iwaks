@@ -662,6 +662,23 @@ impl Player {
             .collect()
     }
 
+    /// Take over edited tags for every copy of a file in the queue. Order,
+    /// position and playback stay as they are. False when it is not in there.
+    pub fn refresh_track(&self, track: &Track) -> bool {
+        let mut found = false;
+        for queued in self.tracks.lock().unwrap().iter_mut() {
+            if queued.path == track.path {
+                *queued = track.clone();
+                found = true;
+            }
+        }
+        if found {
+            self.bump_queue_version();
+            self.push(Cmd::Refresh);
+        }
+        found
+    }
+
     /// Move the track at queue position `from` to `to`. The currently playing
     /// track follows its new slot, so playback is untouched — only the
     /// upcoming order changes (touch-queue only, no mpv calls).
@@ -1078,11 +1095,20 @@ impl Player {
                 } else {
                     name.as_str()
                 };
-                if let Err(e) = self.api().command(&["set", "audio-device", value]) {
-                    iwaks_log::line(
+                match self.api().command(&["set", "audio-device", value]) {
+                    Ok(()) => {
+                        // Same as exclusive mode below: a song waiting to fade
+                        // in, and every later one, belongs on the new device.
+                        let mut engine = self.engine.lock().unwrap();
+                        if let Some(idle) = engine.idle() {
+                            let _ = idle.command(&["set", "audio-device", value]);
+                        }
+                        engine.set_audio_device(&name);
+                    }
+                    Err(e) => iwaks_log::line(
                         iwaks_log::Level::Warn,
                         &format!("audio-device '{value}' rejected by mpv ({e})"),
-                    );
+                    ),
                 }
                 self.emit();
             }

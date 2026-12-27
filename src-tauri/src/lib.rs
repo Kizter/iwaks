@@ -22,6 +22,8 @@ pub mod cover;
 mod downloads;
 mod extensions;
 pub mod history;
+mod lyrics;
+mod mini;
 pub mod persist;
 mod recycle;
 
@@ -45,6 +47,10 @@ pub struct AppState {
     extension_runner: Arc<Runner>,
     /// Songs being downloaded (issue #49).
     downloads: Arc<Queue>,
+    /// The mini player opened because the main window was minimized.
+    mini_automatic: AtomicBool,
+    /// Lyrics lookups and whether they may go online.
+    lyrics: Arc<lyrics::LyricsState>,
 }
 
 /// Payload pushed to the frontend during / after a scan.
@@ -605,18 +611,16 @@ fn read_cover(path: String) -> Option<String> {
     ))
 }
 
-/// Lyrics for a track: `.lrc`/embedded LRC timed lines plus embedded plain
-/// text (USLT / Vorbis `LYRICS`). `null` when the file has none.
-#[tauri::command]
-fn get_lyrics(path: String) -> Option<iwaks_tags::lyrics::Lyrics> {
-    iwaks_tags::lyrics::read_lyrics(std::path::Path::new(&path))
-        .ok()
-        .flatten()
+/// Composer and release date, which the library does not store.
+#[tauri::command(async)]
+fn get_song_details(path: String) -> Result<iwaks_tags::details::SongDetails, String> {
+    iwaks_tags::details::read_details(Path::new(&path)).map_err(|e| e.to_string())
 }
 
 /// Write the 8 editable tag fields of a track file (`.bak` backup first, via
 /// `iwaks-tags`), then refresh the library row from the tags that landed on
-/// disk. Returns the updated track. Playback is never touched.
+/// disk, and the queue's copy of it. Returns the updated track. Playback is
+/// never touched.
 #[tauri::command]
 fn write_tags(path: String, edits: TagEdits, state: State<'_, AppState>) -> Result<Track, String> {
     let file_path = std::path::Path::new(&path);
@@ -635,6 +639,9 @@ fn write_tags(path: String, edits: TagEdits, state: State<'_, AppState>) -> Resu
         .map_err(|e| e.to_string())?;
     let mut updated = track;
     updated.id = id;
+    if let Some(player) = player(&state) {
+        player.refresh_track(&updated);
+    }
     Ok(updated)
 }
 
@@ -898,8 +905,9 @@ fn open_mini_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Open the mini player when the main window is minimized, close it when
-/// the main window comes back.
+/// Open the mini player when the main window is minimized, close that one when
+/// the main window comes back. `Resized` also fires for an ordinary resize, which
+/// must leave a mini player the user opened alone.
 ///
 /// The open/close is **deferred off the window-event callback**: creating a
 /// WebView2 window synchronously inside `Resized` (which Windows fires mid
@@ -917,10 +925,20 @@ fn sync_mini(app: &AppHandle) {
                 .get_webview_window("main")
                 .map(|w| w.is_minimized().unwrap_or(false))
                 .unwrap_or(false);
-            if minimized {
-                let _ = open_mini_window(&inner);
-            } else if let Some(mini) = inner.get_webview_window(MINI_LABEL) {
-                let _ = mini.close();
+            let automatic = &inner.state::<AppState>().mini_automatic;
+            let open = inner.get_webview_window(MINI_LABEL);
+            match mini::next(minimized, open.is_some(), automatic.load(Ordering::Relaxed)) {
+                mini::MiniAction::Open => {
+                    if open_mini_window(&inner).is_ok() {
+                        automatic.store(true, Ordering::Relaxed);
+                    }
+                }
+                mini::MiniAction::Close => {
+                    if let Some(window) = open {
+                        let _ = window.close();
+                    }
+                }
+                mini::MiniAction::Keep => {}
             }
         });
     });
@@ -930,7 +948,8 @@ fn sync_mini(app: &AppHandle) {
 /// `async` keeps it off the main thread: creating a window from a synchronous
 /// command deadlocks on Windows and freezes the whole app.
 #[tauri::command(async)]
-fn toggle_mini_player(app: AppHandle) -> Result<(), String> {
+fn toggle_mini_player(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.mini_automatic.store(false, Ordering::Relaxed);
     if let Some(mini) = app.get_webview_window(MINI_LABEL) {
         let _ = mini.close();
     } else {
@@ -1192,6 +1211,7 @@ pub fn run() {
             let downloads = downloads::start(app.handle(), &db_path, &extension_runner);
 
             app.manage(AppState {
+                lyrics: lyrics::LyricsState::new(&db_path),
                 db_path,
                 scanning: Arc::new(AtomicBool::new(false)),
                 player: player_cell,
@@ -1201,6 +1221,7 @@ pub fn run() {
                 pending_extension: Default::default(),
                 extension_runner,
                 downloads,
+                mini_automatic: AtomicBool::new(false),
             });
 
             // Auto-open the mini player while the main window is minimized,
@@ -1288,7 +1309,13 @@ pub fn run() {
             set_crossfade,
             stop_playback,
             get_player_state,
-            get_lyrics,
+            lyrics::get_lyrics,
+            lyrics::search_lyrics,
+            lyrics::pick_lyrics,
+            lyrics::get_online_lyrics,
+            lyrics::set_online_lyrics,
+            lyrics::clear_saved_lyrics,
+            get_song_details,
             write_tags,
             toggle_mini_player,
             list_playlists,

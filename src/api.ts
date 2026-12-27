@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
@@ -11,13 +12,15 @@ import type {
   ExtensionOverview,
   ExtensionSetting,
   Feed,
-  Lyrics,
+  LyricsHit,
+  LyricsReply,
   PendingExtension,
   SearchAnswer,
   Picks,
   PlayerState,
   ImportedPlaylist,
   Playlist,
+  SongDetails,
   RepeatMode,
   ReplayGainMode,
   ScanEvent,
@@ -289,9 +292,68 @@ export function setOnlineCover(enabled: boolean): Promise<void> {
   return invoke<void>("set_online_cover", { enabled });
 }
 
-/** Lyrics for a track (embedded / `.lrc` sidecar), or `null` when absent. */
-export function getLyrics(path: string): Promise<Lyrics | null> {
-  return invoke<Lyrics | null>("get_lyrics", { path });
+/** Lyrics from the file, from an earlier lookup, or online when allowed. */
+export function getLyrics(path: string): Promise<LyricsReply> {
+  return invoke<LyricsReply>("get_lyrics", { path });
+}
+
+/**
+ * Run once the window is on screen: now, or when it is no longer minimized. The
+ * page cannot tell by itself, WebView2 reports it as visible all the time.
+ * Returns how to give up waiting.
+ */
+export function whenOnScreen(run: () => void): () => void {
+  const window = getCurrentWindow();
+  let waiting = true;
+  let unlisten: (() => void) | null = null;
+  const stop = () => {
+    waiting = false;
+    unlisten?.();
+  };
+  const check = async () => {
+    // Not knowing is no reason to show nothing.
+    const minimized = await window.isMinimized().catch(() => false);
+    if (minimized || !waiting) return;
+    stop();
+    run();
+  };
+  void window
+    .onResized(() => void check())
+    .then((off) => {
+      if (waiting) unlisten = off;
+      else off();
+    })
+    .catch(() => {});
+  void check();
+  return stop;
+}
+
+/** Search LRCLIB for typed text. Rejects with a sentence for the user. */
+export function searchLyrics(text: string): Promise<LyricsHit[]> {
+  return invoke<LyricsHit[]>("search_lyrics", { text });
+}
+
+/** Use this search result for this file from now on. */
+export function pickLyrics(path: string, hit: LyricsHit): Promise<LyricsReply> {
+  return invoke<LyricsReply>("pick_lyrics", { path, hit });
+}
+
+export function getOnlineLyrics(): Promise<boolean> {
+  return invoke<boolean>("get_online_lyrics");
+}
+
+export function setOnlineLyrics(enabled: boolean): Promise<void> {
+  return invoke<void>("set_online_lyrics", { enabled });
+}
+
+/** Forget downloaded and picked lyrics. */
+export function clearSavedLyrics(): Promise<void> {
+  return invoke<void>("clear_saved_lyrics");
+}
+
+/** Composer and release date, read from the file. */
+export function getSongDetails(path: string): Promise<SongDetails> {
+  return invoke<SongDetails>("get_song_details", { path });
 }
 
 /**

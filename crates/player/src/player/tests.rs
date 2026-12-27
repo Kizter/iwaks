@@ -681,6 +681,31 @@ fn reorder_queue_changes_upcoming_order_without_touching_playback() {
 }
 
 #[test]
+fn refreshing_a_track_changes_every_copy_in_the_queue() {
+    let player = bare_player(None, None);
+    *player.tracks.lock().unwrap() = vec![
+        track("a.flac", "Old", 1.0),
+        track("b.flac", "B", 1.0),
+        track("a.flac", "Old", 1.0),
+    ];
+    *player.queue.lock().unwrap() = Queue::new(3);
+    let before = player.queue_version.load(Ordering::Relaxed);
+
+    assert!(player.refresh_track(&track("a.flac", "New", 1.0)));
+    let titles: Vec<String> = player.queue_tracks().into_iter().map(|t| t.title).collect();
+    assert_eq!(titles, ["New", "B", "New"]);
+    assert!(player.queue_version.load(Ordering::Relaxed) > before);
+}
+
+#[test]
+fn refreshing_an_unknown_path_changes_nothing() {
+    let player = bare_player(None, None);
+    *player.tracks.lock().unwrap() = vec![track("a.flac", "A", 1.0)];
+    assert!(!player.refresh_track(&track("z.flac", "Z", 1.0)));
+    assert_eq!(player.queue_version.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn queue_tracks_reflects_reorder_with_shuffle_on() {
     if !have_libmpv() {
         return;
@@ -1248,6 +1273,30 @@ fn a_prefetched_core_is_given_the_current_eq() {
         eq_af_chain(-2.0, &gains).expect("the chain we asked for"),
         "the incoming track is filtered exactly like the current one"
     );
+    player.shutdown();
+}
+
+#[test]
+fn a_prefetched_core_follows_a_device_change() {
+    if !have_libmpv() {
+        return;
+    }
+    let (_dirs, tracks) = crossfade_fixture("xf-device", 6.0);
+    let player = start_player();
+    player.set_crossfade(Crossfade {
+        enabled: true,
+        seconds: DEFAULT_CROSSFADE_SECONDS,
+    });
+    player.play_tracks(tracks, 0);
+    wait_for(&player, Duration::from_secs(10), |s| s.prefetched).expect("prefetched");
+
+    player.set_audio_device("null/test");
+    let idle = player.engine.lock().unwrap().idle().expect("still there");
+    wait_for(&player, Duration::from_secs(2), |_| {
+        idle.get_string("audio-device").as_deref() == Ok("null/test")
+    })
+    .expect("the waiting song plays on the new device too");
+    assert_eq!(player.engine.lock().unwrap().audio_device(), "null/test");
     player.shutdown();
 }
 

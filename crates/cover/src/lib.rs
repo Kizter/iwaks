@@ -1,4 +1,4 @@
-//! Album-art lookup for the Discord Rich Presence.
+//! Album-art lookup for the Discord Rich Presence, and [`lyrics`] lookup.
 //!
 //! Besides `iwaks-extensions`, the only crate that opens a network connection —
 //! `iwaks-presence` stays dependency-light and pipe-only. It is opt-in: nothing
@@ -19,6 +19,7 @@
 //! unofficial endpoint it uses.
 
 mod itunes;
+pub mod lyrics;
 mod net;
 mod provider;
 mod ytmusic;
