@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getLyrics, setOnlineLyrics } from "./api";
+import { getLyrics, setOnlineLyrics, whenOnScreen } from "./api";
 import { friendlyError } from "./format";
 import { LyricsSearch } from "./LyricsSearch";
 import type { Lyrics, LyricsReply, Track } from "./types";
@@ -71,9 +71,7 @@ export function LyricsPanel({ track, position }: { track: Track | null; position
     if (!path) return;
     let alive = true;
     // Nobody reads along in a minimized window, so nothing is sent for it.
-    const look = () => {
-      if (document.hidden) return;
-      document.removeEventListener("visibilitychange", look);
+    const stop = whenOnScreen(() => {
       getLyrics(path)
         .then((reply) => {
           if (alive) setShown(reply);
@@ -82,12 +80,10 @@ export function LyricsPanel({ track, position }: { track: Track | null; position
           console.error(e);
           if (alive) setShown("failed");
         });
-    };
-    document.addEventListener("visibilitychange", look);
-    look();
+    });
     return () => {
       alive = false;
-      document.removeEventListener("visibilitychange", look);
+      stop();
     };
     // Edited tags can make a song findable.
   }, [path, title, artist, attempt]);

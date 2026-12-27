@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
@@ -294,6 +295,37 @@ export function setOnlineCover(enabled: boolean): Promise<void> {
 /** Lyrics from the file, from an earlier lookup, or online when allowed. */
 export function getLyrics(path: string): Promise<LyricsReply> {
   return invoke<LyricsReply>("get_lyrics", { path });
+}
+
+/**
+ * Run once the window is on screen: now, or when it is no longer minimized. The
+ * page cannot tell by itself, WebView2 reports it as visible all the time.
+ * Returns how to give up waiting.
+ */
+export function whenOnScreen(run: () => void): () => void {
+  const window = getCurrentWindow();
+  let waiting = true;
+  let unlisten: (() => void) | null = null;
+  const stop = () => {
+    waiting = false;
+    unlisten?.();
+  };
+  const check = async () => {
+    // Not knowing is no reason to show nothing.
+    const minimized = await window.isMinimized().catch(() => false);
+    if (minimized || !waiting) return;
+    stop();
+    run();
+  };
+  void window
+    .onResized(() => void check())
+    .then((off) => {
+      if (waiting) unlisten = off;
+      else off();
+    })
+    .catch(() => {});
+  void check();
+  return stop;
 }
 
 /** Search LRCLIB for typed text. Rejects with a sentence for the user. */

@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   setOnlineLyrics: vi.fn(),
   searchLyrics: vi.fn(),
   pickLyrics: vi.fn(),
+  whenOnScreen: vi.fn(),
 }));
 vi.mock("./api", () => api);
 
@@ -53,6 +54,7 @@ const show = () => render(<LyricsPanel track={track} position={2} />);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.whenOnScreen.mockImplementation((run: () => void) => (run(), () => {}));
   Element.prototype.scrollTo = vi.fn();
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
 });
@@ -194,16 +196,18 @@ describe("LyricsPanel", () => {
   });
 
   it("looks nothing up while the window is minimized", async () => {
-    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    let restored!: () => void;
+    const stop = vi.fn();
+    api.whenOnScreen.mockImplementation((run: () => void) => ((restored = run), stop));
     api.getLyrics.mockResolvedValue(found("Later", "online"));
-    show();
+    const { unmount } = show();
     await act(async () => {});
     expect(api.getLyrics).not.toHaveBeenCalled();
-    hidden.mockReturnValue(false);
-    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    act(() => restored());
     expect(await screen.findByText("Later")).toBeTruthy();
     expect(api.getLyrics).toHaveBeenCalledOnce();
-    hidden.mockRestore();
+    unmount();
+    expect(stop).toHaveBeenCalled();
   });
 
   it("says why a search failed, and when it found nothing", async () => {

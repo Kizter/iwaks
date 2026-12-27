@@ -86,6 +86,7 @@ beforeEach(() => {
   m.browseExtension.mockResolvedValue({ shelves: [], categories: [], needsVerification: false });
   m.readCover.mockResolvedValue(null);
   m.getLyrics.mockResolvedValue({ online: false, tagged: true, kind: "off" });
+  m.whenOnScreen.mockImplementation((run) => (run(), () => {}));
   m.getOnlineLyrics.mockResolvedValue(false);
   m.getSongDetails.mockResolvedValue({ composer: null, releaseDate: null });
   m.getAudioDevice.mockResolvedValue("");
