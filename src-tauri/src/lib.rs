@@ -22,6 +22,7 @@ pub mod cover;
 mod downloads;
 mod extensions;
 pub mod history;
+mod mini;
 pub mod persist;
 mod recycle;
 
@@ -45,6 +46,8 @@ pub struct AppState {
     extension_runner: Arc<Runner>,
     /// Songs being downloaded (issue #49).
     downloads: Arc<Queue>,
+    /// The mini player opened because the main window was minimized.
+    mini_automatic: AtomicBool,
 }
 
 /// Payload pushed to the frontend during / after a scan.
@@ -898,8 +901,9 @@ fn open_mini_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Open the mini player when the main window is minimized, close it when
-/// the main window comes back.
+/// Open the mini player when the main window is minimized, close that one when
+/// the main window comes back. `Resized` also fires for an ordinary resize, which
+/// must leave a mini player the user opened alone.
 ///
 /// The open/close is **deferred off the window-event callback**: creating a
 /// WebView2 window synchronously inside `Resized` (which Windows fires mid
@@ -917,10 +921,20 @@ fn sync_mini(app: &AppHandle) {
                 .get_webview_window("main")
                 .map(|w| w.is_minimized().unwrap_or(false))
                 .unwrap_or(false);
-            if minimized {
-                let _ = open_mini_window(&inner);
-            } else if let Some(mini) = inner.get_webview_window(MINI_LABEL) {
-                let _ = mini.close();
+            let automatic = &inner.state::<AppState>().mini_automatic;
+            let open = inner.get_webview_window(MINI_LABEL);
+            match mini::next(minimized, open.is_some(), automatic.load(Ordering::Relaxed)) {
+                mini::MiniAction::Open => {
+                    if open_mini_window(&inner).is_ok() {
+                        automatic.store(true, Ordering::Relaxed);
+                    }
+                }
+                mini::MiniAction::Close => {
+                    if let Some(window) = open {
+                        let _ = window.close();
+                    }
+                }
+                mini::MiniAction::Keep => {}
             }
         });
     });
@@ -930,7 +944,8 @@ fn sync_mini(app: &AppHandle) {
 /// `async` keeps it off the main thread: creating a window from a synchronous
 /// command deadlocks on Windows and freezes the whole app.
 #[tauri::command(async)]
-fn toggle_mini_player(app: AppHandle) -> Result<(), String> {
+fn toggle_mini_player(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.mini_automatic.store(false, Ordering::Relaxed);
     if let Some(mini) = app.get_webview_window(MINI_LABEL) {
         let _ = mini.close();
     } else {
@@ -1201,6 +1216,7 @@ pub fn run() {
                 pending_extension: Default::default(),
                 extension_runner,
                 downloads,
+                mini_automatic: AtomicBool::new(false),
             });
 
             // Auto-open the mini player while the main window is minimized,
