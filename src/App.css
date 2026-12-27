@@ -2308,8 +2308,7 @@ input[type="range"].eq-preamp-slider {
 }
 
 .now-grid {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 1 0 auto; /* a low window scrolls instead of squeezing the lyrics away */
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr);
   gap: 28px;
@@ -2427,6 +2426,7 @@ input[type="range"].eq-preamp-slider {
 }
 
 .now-lyrics {
+  contain: size; /* as tall as the song beside it, however long the lyrics are */
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -2465,9 +2465,13 @@ input[type="range"].eq-preamp-slider {
   max-height: none;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 860px) {
   .now-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .now-lyrics {
+    height: max(260px, 50vh);
   }
 
   .now-art {

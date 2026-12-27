@@ -474,6 +474,7 @@ export default function Settings({
             title="Downloaded lyrics"
             note="Removes saved lyrics and the ones you picked. Lyrics in your music files stay."
           >
+            <span role="status">{clearing === "done" ? "Cleared" : ""}</span>
             <button
               type="button"
               className="btn-ghost"
@@ -483,7 +484,6 @@ export default function Settings({
             >
               Clear
             </button>
-            <span role="status">{clearing === "done" ? "Cleared" : ""}</span>
           </Row>
           {clearing === "ask" && (
             <Dialog title="Clear downloaded lyrics?" onClose={() => setClearing(null)}>
