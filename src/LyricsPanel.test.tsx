@@ -34,6 +34,7 @@ const track: Track = {
 
 const found = (text: string, source: "file" | "saved" | "online"): LyricsReply => ({
   online: true,
+  tagged: true,
   kind: "found",
   source,
   lyrics: { timed: [{ time: 1, text }], plain: null },
@@ -132,7 +133,7 @@ describe("LyricsPanel", () => {
   });
 
   it("searches only on request, and shows the pick at once", async () => {
-    api.getLyrics.mockResolvedValue({ kind: "notFound", online: true });
+    api.getLyrics.mockResolvedValue({ kind: "notFound", online: true, tagged: true });
     api.searchLyrics.mockResolvedValue([hit, { ...hit, id: 8, synced: null, plain: "x" }]);
     api.pickLyrics.mockResolvedValue(found("Picked", "saved"));
     show();
@@ -153,14 +154,60 @@ describe("LyricsPanel", () => {
   });
 
   it("does not suggest the file name of an untagged song", async () => {
-    api.getLyrics.mockResolvedValue({ kind: "needsTags", online: true });
+    api.getLyrics.mockResolvedValue({ kind: "needsTags", online: true, tagged: false });
     show();
     await userEvent.click(await screen.findByRole("button", { name: "Search by hand" }));
     expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
   });
 
+  it("does not suggest it after a pick or an unreadable file either", async () => {
+    api.getLyrics.mockResolvedValue({ ...found("Picked", "saved"), tagged: false });
+    const { unmount } = show();
+    await userEvent.click(await screen.findByRole("button", { name: "Wrong lyrics?" }));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
+    expect(document.querySelector("dialog")!.textContent).not.toContain("Hello");
+    unmount();
+    api.getLyrics.mockResolvedValue({ kind: "fileError", online: true, tagged: false });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Search by hand" }));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
+  });
+
+  it("keeps the search open for its song when the next one starts", async () => {
+    api.getLyrics.mockResolvedValue({ kind: "notFound", online: true, tagged: true });
+    api.searchLyrics.mockResolvedValue([hit]);
+    let picked!: (r: LyricsReply) => void;
+    api.pickLyrics.mockReturnValue(new Promise((done) => (picked = done)));
+    const { rerender } = show();
+    await userEvent.click(await screen.findByRole("button", { name: "Search by hand" }));
+    api.getLyrics.mockResolvedValue(found("Next song", "online"));
+    rerender(<LyricsPanel track={{ ...track, path: "b.flac", title: "Next" }} position={2} />);
+    await screen.findByText("Next song");
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("Hello Adele");
+    await userEvent.click(screen.getByRole("button", { name: "Search" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Synced/ }));
+    expect(api.pickLyrics).toHaveBeenCalledWith(track.path, hit);
+    await act(async () => picked(found("For the old song", "saved")));
+    expect(screen.queryByText("For the old song")).toBeNull();
+    expect(screen.getByText("Next song")).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("looks nothing up while the window is minimized", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    api.getLyrics.mockResolvedValue(found("Later", "online"));
+    show();
+    await act(async () => {});
+    expect(api.getLyrics).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(await screen.findByText("Later")).toBeTruthy();
+    expect(api.getLyrics).toHaveBeenCalledOnce();
+    hidden.mockRestore();
+  });
+
   it("says why a search failed, and when it found nothing", async () => {
-    api.getLyrics.mockResolvedValue({ kind: "notFound", online: true });
+    api.getLyrics.mockResolvedValue({ kind: "notFound", online: true, tagged: true });
     api.searchLyrics.mockRejectedValueOnce("LRCLIB could not be reached.");
     api.searchLyrics.mockResolvedValue([]);
     show();

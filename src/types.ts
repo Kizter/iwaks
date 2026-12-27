@@ -160,6 +160,8 @@ export interface Lyrics {
 export type LyricsReply = {
   /** Looking online is allowed. */
   online: boolean;
+  /** The song has a title tag; otherwise its title is the file name. */
+  tagged: boolean;
 } & (
   | { kind: "found"; lyrics: Lyrics; source: "file" | "saved" | "online" }
   | {

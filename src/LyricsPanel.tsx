@@ -57,7 +57,8 @@ function explain(shown: Exclude<Shown, "loading">): { text: string; action: Acti
 export function LyricsPanel({ track, position }: { track: Track | null; position: number }) {
   const [shown, setShown] = useState<Shown>("loading");
   const [attempt, setAttempt] = useState(0);
-  const [searching, setSearching] = useState(false);
+  // The song the search was opened for, which may be over by now.
+  const [searching, setSearching] = useState<{ track: Track; tagged: boolean } | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -66,20 +67,27 @@ export function LyricsPanel({ track, position }: { track: Track | null; position
   const artist = track?.artist;
   useEffect(() => {
     setShown("loading");
-    setSearching(false);
     setError(null);
     if (!path) return;
     let alive = true;
-    getLyrics(path)
-      .then((reply) => {
-        if (alive) setShown(reply);
-      })
-      .catch((e: unknown) => {
-        console.error(e);
-        if (alive) setShown("failed");
-      });
+    // Nobody reads along in a minimized window, so nothing is sent for it.
+    const look = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", look);
+      getLyrics(path)
+        .then((reply) => {
+          if (alive) setShown(reply);
+        })
+        .catch((e: unknown) => {
+          console.error(e);
+          if (alive) setShown("failed");
+        });
+    };
+    document.addEventListener("visibilitychange", look);
+    look();
     return () => {
       alive = false;
+      document.removeEventListener("visibilitychange", look);
     };
     // Edited tags can make a song findable.
   }, [path, title, artist, attempt]);
@@ -93,9 +101,12 @@ export function LyricsPanel({ track, position }: { track: Track | null; position
     return () => clearTimeout(t);
   }, [busy]);
 
+  const now = useRef(path);
+  now.current = path;
+
   const run = (action: Action) => {
     if (action === "search") {
-      setSearching(true);
+      if (track) setSearching({ track, tagged: typeof shown === "object" && shown.tagged });
       return;
     }
     setError(null);
@@ -108,19 +119,16 @@ export function LyricsPanel({ track, position }: { track: Track | null; position
       .catch((e: unknown) => setError(`Couldn't save that setting - ${friendlyError(e)}`));
   };
 
-  if (!track) return <p className="lyr-empty">Play something to see its lyrics.</p>;
-  if (shown === "loading") {
-    return (
-      <p className="lyr-empty" role="status">
-        Looking for lyrics…
-      </p>
-    );
-  }
-
-  const found = shown !== "failed" && shown.kind === "found" ? shown : null;
-  const why = found ? null : explain(shown);
+  const found = typeof shown === "object" && shown.kind === "found" ? shown : null;
+  const why = found || shown === "loading" ? null : explain(shown);
   return (
     <>
+      {!track && <p className="lyr-empty">Play something to see its lyrics.</p>}
+      {track && shown === "loading" && (
+        <p className="lyr-empty" role="status">
+          Looking for lyrics…
+        </p>
+      )}
       {found && <LyricsText lyrics={found.lyrics} position={position} />}
       {found && found.source !== "file" && (
         <p className="lyr-source">
@@ -152,13 +160,13 @@ export function LyricsPanel({ track, position }: { track: Track | null; position
       )}
       {searching && (
         <LyricsSearch
-          track={track}
-          tagged={shown !== "failed" && shown.kind !== "needsTags"}
+          track={searching.track}
+          tagged={searching.tagged}
           onPicked={(reply) => {
-            setSearching(false);
-            setShown(reply);
+            setSearching(null);
+            if (now.current === searching.track.path) setShown(reply);
           }}
-          onClose={() => setSearching(false)}
+          onClose={() => setSearching(null)}
         />
       )}
     </>

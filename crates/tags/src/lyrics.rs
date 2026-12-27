@@ -104,7 +104,11 @@ fn decode(bytes: &[u8]) -> Option<String> {
     encoding_rs::UTF_8
         .decode_without_bom_handling_and_without_replacement(bytes)
         .or_else(|| {
-            encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes)
+            encoding_rs::SHIFT_JIS
+                .decode_without_bom_handling_and_without_replacement(bytes)
+                // Chinese and accented Latin text can pass for Shift-JIS, but
+                // hardly ever comes out with kana, which Japanese lyrics have.
+                .filter(|text| text.chars().any(|c| ('\u{3041}'..='\u{30fa}').contains(&c)))
         })
         .map(|text| text.into_owned())
 }
@@ -444,6 +448,20 @@ mod tests {
         let mut be = vec![0xFE, 0xFF];
         be.extend(JAPANESE.encode_utf16().flat_map(u16::to_be_bytes));
         assert_eq!(sidecar_line("bom16be", &be), "夜に駆ける");
+    }
+
+    #[test]
+    fn other_encodings_are_not_taken_for_japanese() {
+        for encoding in [encoding_rs::WINDOWS_1252, encoding_rs::GBK] {
+            let text = if encoding == encoding_rs::GBK {
+                "[00:01.00]我爱你"
+            } else {
+                "[00:01.00]Corazón niña"
+            };
+            let (bytes, _, failed) = encoding.encode(text);
+            assert!(!failed);
+            assert_eq!(decode(&bytes), None, "{text}");
+        }
     }
 
     #[test]

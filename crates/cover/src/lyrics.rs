@@ -203,7 +203,10 @@ fn ask(
             let seconds = response.retry_after.unwrap_or(DEFAULT_WAIT).min(MAX_WAIT);
             let wait = Duration::from_secs(seconds).mul_f64(1.0 + 0.3 * jitter());
             gate.blocked_until = Some(Instant::now() + wait);
-            Err(LyricsError::Busy { seconds })
+            // What is announced must be enough.
+            Err(LyricsError::Busy {
+                seconds: wait.as_secs_f64().ceil() as u64,
+            })
         }
         status => Err(LyricsError::Unavailable(format!("status {status}"))),
     }
@@ -404,15 +407,27 @@ mod tests {
 
     #[test]
     fn status_429_and_503_say_how_long_to_wait() {
+        let wait = |status, retry_after| match find_in(&YORU, status, retry_after, "") {
+            Err(LyricsError::Busy { seconds }) => seconds,
+            other => panic!("{other:?}"),
+        };
         for status in [429, 503] {
-            assert_eq!(
-                find_in(&YORU, status, Some(7), ""),
-                Err(LyricsError::Busy { seconds: 7 })
-            );
-            assert_eq!(
-                find_in(&YORU, status, None, ""),
-                Err(LyricsError::Busy { seconds: 60 })
-            );
+            assert!((7..=10).contains(&wait(status, Some(7))));
+            assert!((60..=79).contains(&wait(status, None)));
+        }
+    }
+
+    #[test]
+    fn asking_again_after_the_announced_wait_works() {
+        for _ in 0..3 {
+            let gate = gate();
+            let busy = |_: &str| Ok(answer(429, Some(1), ""));
+            let Err(LyricsError::Busy { seconds }) = find_with(&gate, busy, || true, &YORU) else {
+                panic!("not busy");
+            };
+            std::thread::sleep(Duration::from_secs(seconds));
+            let free = |_: &str| Ok(answer(404, None, ""));
+            assert_eq!(find_with(&gate, free, || true, &YORU), Ok(None));
         }
     }
 

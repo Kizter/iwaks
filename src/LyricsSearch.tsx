@@ -63,8 +63,8 @@ export function LyricsSearch({
         </button>
       </form>
       <p className="lyr-note">
-        What you type is sent to LRCLIB. This song is {formatDuration(track.durationMs)} long;
-        lyrics of another length are shown without timing.
+        What you type is sent to LRCLIB. {tagged ? `“${track.title}”` : "This song"} is{" "}
+        {formatDuration(track.durationMs)} long; lyrics of another length are shown without timing.
       </p>
       {error && (
         <p className="set-error" role="alert">

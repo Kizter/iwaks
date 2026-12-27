@@ -223,6 +223,22 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_file_is_an_error_and_not_a_miss() {
+        let dir = std::env::temp_dir().join(format!("iwaks-lyrics-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lyrics.db");
+        let (cache, other) = (
+            LyricsCache::open(&path).unwrap(),
+            LyricsCache::open(&path).unwrap(),
+        );
+        other.conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert!(cache.get("a", "k").unwrap_err().is_busy());
+        assert!(cache.store("k", &found("x")).unwrap_err().is_busy());
+        drop((cache, other));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn it_survives_a_restart_and_a_damaged_file_is_an_error() {
         let dir = std::env::temp_dir().join(format!("iwaks-lyrics-cache-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

@@ -54,6 +54,9 @@ pub enum LyricsAnswer {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LyricsReply {
     online: bool,
+    /// The title is a tag. Otherwise it is the file name, which the page must not
+    /// suggest as a search.
+    tagged: bool,
     #[serde(flatten)]
     answer: LyricsAnswer,
 }
@@ -85,9 +88,10 @@ impl LyricsState {
         logged("open the saved lyrics", LyricsCache::open(&self.cache))
     }
 
-    fn reply(&self, answer: LyricsAnswer) -> LyricsReply {
+    fn reply(&self, song: Option<&AudioMetadata>, answer: LyricsAnswer) -> LyricsReply {
         LyricsReply {
             online: self.is_online(),
+            tagged: has_title(song),
             answer,
         }
     }
@@ -113,6 +117,10 @@ fn cache_key(song: Option<&AudioMetadata>) -> String {
 
 fn tag(value: &Option<String>) -> Option<&str> {
     value.as_deref().map(str::trim).filter(|v| !v.is_empty())
+}
+
+fn has_title(song: Option<&AudioMetadata>) -> bool {
+    song.is_some_and(|s| tag(&s.title).is_some())
 }
 
 fn seconds(song: &AudioMetadata) -> i64 {
@@ -267,15 +275,16 @@ pub async fn get_lyrics(path: String, state: State<'_, AppState>) -> Result<Lyri
     blocking(move || {
         let file = Path::new(&path);
         let wanted = || shared.is_online() && *shared.wanted.lock().unwrap() == path;
+        let song = iwaks_tags::read::read_metadata(file).ok();
         let answer = resolve(
             &path,
             iwaks_tags::lyrics::read_lyrics(file),
-            iwaks_tags::read::read_metadata(file).ok().as_ref(),
+            song.as_ref(),
             shared.open_cache().as_ref(),
             &|| shared.is_online(),
             &|query| iwaks_cover::lyrics::find(query, wanted),
         );
-        shared.reply(answer)
+        shared.reply(song.as_ref(), answer)
     })
     .await
 }
@@ -309,9 +318,9 @@ pub async fn pick_lyrics(
     }
     let shared = Arc::clone(&state.lyrics);
     blocking(move || {
-        let song = iwaks_tags::read::read_metadata(Path::new(&path));
+        let song = iwaks_tags::read::read_metadata(Path::new(&path)).ok();
         // Without a length the times cannot be trusted either.
-        let length = song.map_or(0.0, |s| s.duration_ms as f64 / 1000.0);
+        let length = song.as_ref().map_or(0.0, |s| s.duration_ms as f64 / 1000.0);
         let text = picked(&hit, length);
         shared
             .open_cache()
@@ -319,7 +328,7 @@ pub async fn pick_lyrics(
             .ok_or(
                 "Iwaks couldn't save your choice. Clearing downloaded lyrics in Settings may help.",
             )?;
-        Ok(shared.reply(shown(&text, Source::Saved)))
+        Ok(shared.reply(song.as_ref(), shown(&text, Source::Saved)))
     })
     .await?
 }
@@ -607,14 +616,40 @@ mod tests {
     }
 
     #[test]
+    fn a_song_counts_as_tagged_only_with_its_own_title() {
+        assert!(has_title(Some(&song())));
+        for title in [None, Some("  ".to_string())] {
+            let untagged = AudioMetadata { title, ..song() };
+            assert!(!has_title(Some(&untagged)));
+        }
+        assert!(!has_title(None), "unreadable");
+    }
+
+    #[test]
+    fn a_cache_that_fails_later_does_not_stop_lyrics() {
+        let dir = std::env::temp_dir().join(format!("iwaks-lyrics-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lyrics.db");
+        let cache = LyricsCache::open(&path).unwrap();
+        std::fs::write(&path, b"garbage, not a database".repeat(1000)).unwrap();
+        assert!(cache.get("a", "k").is_err());
+        let find = |_: &LyricsQuery<'_>| Ok(Some(hit(295.0)));
+        let answer = resolve("a", Ok(None), Some(&song()), Some(&cache), &|| true, &find);
+        assert_eq!(source(answer), Source::Online);
+        drop(cache);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn the_page_gets_one_flat_object() {
         let reply = LyricsReply {
             online: true,
+            tagged: false,
             answer: LyricsAnswer::Busy { seconds: 7 },
         };
         assert_eq!(
             serde_json::to_value(reply).unwrap(),
-            serde_json::json!({"online": true, "kind": "busy", "seconds": 7})
+            serde_json::json!({"online": true, "tagged": false, "kind": "busy", "seconds": 7})
         );
     }
 }
