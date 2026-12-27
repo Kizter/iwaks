@@ -14,7 +14,7 @@ use crate::db::{now_secs, Library, LibraryError};
 
 /// How long "the provider has no such release" is believed. New releases reach
 /// the stores late, and a newer Iwaks may look better.
-const MISSING_FOR_SECS: i64 = 7 * 24 * 60 * 60;
+pub(crate) const MISSING_FOR_SECS: i64 = 7 * 24 * 60 * 60;
 
 /// What the provider said about one album.
 #[derive(Debug, Clone, PartialEq, Eq)]

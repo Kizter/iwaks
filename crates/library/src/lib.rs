@@ -12,6 +12,7 @@ pub mod downloads;
 pub mod extensions;
 pub mod history;
 pub mod home;
+pub mod lyrics_cache;
 pub mod persist;
 pub mod playlists;
 pub mod scan;
