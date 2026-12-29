@@ -18,7 +18,7 @@ initTheme();
 for (const type of ["dragover", "drop"] as const) {
   window.addEventListener(type, (e) => {
     const files = e.dataTransfer?.types.includes("Files");
-    const field = (e.target as Element).closest?.("input, textarea");
+    const field = (e.target as Element).closest?.("input:not([type='range']), textarea");
     if (!e.dataTransfer || (!files && (e.defaultPrevented || field))) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "none";

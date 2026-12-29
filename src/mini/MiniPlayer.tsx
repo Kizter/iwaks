@@ -7,6 +7,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { CaretDown } from "@phosphor-icons/react";
 import {
   getPlayerState,
+  listenMiniAbove,
   listenPlayer,
   miniOpensAbove,
   miniRescaled,
@@ -66,6 +67,11 @@ export function MiniPlayer({ initial = "compact" }: { initial?: MiniShape }) {
     };
   }, []);
 
+  useEffect(() => {
+    const listening = listenMiniAbove(setAbove);
+    return () => void listening.then((stop) => stop());
+  }, []);
+
   useEffect(() => onFailedAttempt(setError), []);
   useEffect(() => {
     if (!error) return;
@@ -91,11 +97,12 @@ export function MiniPlayer({ initial = "compact" }: { initial?: MiniShape }) {
       change(async () => {
         const wanted = next(shown.current);
         if (wanted === shown.current) return;
+        const focused = document.activeElement as HTMLElement | null;
+        if (wanted && !focused?.closest(".mini-panel")) opener.current = focused;
         if (!wanted) {
           await setMiniPanel(false);
           if (document.activeElement?.closest(".mini-panel")) opener.current?.focus();
         } else if (!shown.current) {
-          opener.current = document.activeElement as HTMLElement | null;
           // Known before the window grows, so the player does not jump.
           setAbove(await miniOpensAbove());
           await setMiniPanel(true);

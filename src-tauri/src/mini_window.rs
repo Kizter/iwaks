@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use iwaks_library::db::Library;
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, Monitor, State, Theme, WebviewWindow, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, Monitor, State, Theme, WebviewWindow, WindowEvent,
+};
 
 use crate::mini::{self, MiniAction, Rect, Screen, Shape, Stored};
 use crate::{read_setting, AppState, SETTING_THEME};
@@ -70,6 +72,12 @@ fn text_scale() -> f64 {
 #[cfg(not(windows))]
 fn text_scale() -> f64 {
     1.0
+}
+
+/// Without the scale of the screen, which the window adds itself.
+fn min_size() -> LogicalSize<f64> {
+    let scale = text_scale();
+    LogicalSize::new(mini::MIN_SIZE.0 * scale, mini::MIN_SIZE.1 * scale)
 }
 
 /// The scale is the one of the page, `devicePixelRatio`.
@@ -202,10 +210,7 @@ fn open(app: &AppHandle, focus: bool) -> Result<(), String> {
     let window = tauri::WebviewWindowBuilder::new(app, LABEL, tauri::WebviewUrl::App(page.into()))
         .title("Iwaks Mini Player")
         // Its size comes from `place` below.
-        .min_inner_size(
-            mini::MIN_SIZE.0 * text_scale(),
-            mini::MIN_SIZE.1 * text_scale(),
-        )
+        .min_inner_size(min_size().width, min_size().height)
         .resizable(true)
         .maximizable(false)
         .always_on_top(true)
@@ -273,13 +278,16 @@ fn settle(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let (now, screen) = here(app, &window)?;
-    let settled = {
+    let (settled, above) = {
         let state = app.state::<AppState>();
         let mut mini = state.mini.window.lock().unwrap();
-        mini.settle(now, &screen)
+        (mini.settle(now, &screen), mini.is_above())
     };
     if let Some(rect) = settled {
+        // The text size may be smaller than when the window was made.
+        window.set_min_size(Some(min_size())).map_err(text)?;
         place(&window, rect)?;
+        app.emit_to(LABEL, "mini-above", above).map_err(text)?;
         save(app);
     }
     Ok(())

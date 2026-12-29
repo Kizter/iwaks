@@ -422,6 +422,11 @@ export function miniRescaled(): Promise<void> {
   return invoke<void>("mini_rescaled");
 }
 
+/** The open panel is above or below the player now. */
+export function listenMiniAbove(onAbove: (above: boolean) => void): Promise<UnlistenFn> {
+  return listen<boolean>("mini-above", (e) => onAbove(e.payload));
+}
+
 /** Bring back the main window; the mini player closes. */
 export function openMain(): Promise<void> {
   return invoke<void>("open_main");

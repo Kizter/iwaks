@@ -296,7 +296,9 @@ impl Window {
         if open == self.panel {
             return now;
         }
-        let base = self.base(now, self.scale_of(now, screen));
+        // A change by the user may not have been noticed yet.
+        let now = self.settle(now, screen).unwrap_or(now);
+        let base = self.base(now, screen.scale);
         self.panel = open;
         self.fit(base, screen)
     }
@@ -315,7 +317,8 @@ impl Window {
         if shape == self.stored.shape {
             return now;
         }
-        let base = self.base(now, self.scale_of(now, screen));
+        let now = self.settle(now, screen).unwrap_or(now);
+        let base = self.base(now, screen.scale);
         self.stored.shape = shape;
         self.fit(base, screen)
     }
@@ -352,8 +355,12 @@ impl Window {
         if self.has_room_for_panel() {
             size.1 = px(PANEL_HEIGHT, scale).min(screen.area.height);
         }
-        self.scale = scale;
         self.last = snapped(now, &self.last, size);
+        if scale != self.scale {
+            // Windows resized it as well, and maybe out of the screen.
+            self.last = inside(self.last, &screen.area);
+        }
+        self.scale = scale;
         let base = self.base(self.last, scale);
         self.stored.at = Some((base.x, base.y));
         Some(self.last)
@@ -500,6 +507,45 @@ mod tests {
         assert_eq!(w.settle(low, &LAPTOP), Some(low));
         let closed = w.set_panel(false, low, &LAPTOP);
         assert_eq!(closed, rect(100, 1720 - 223, 878, 223));
+    }
+
+    #[test]
+    fn a_new_width_counts_at_once() {
+        let start = rect(100, 100, 878, 223);
+        let wide = Rect {
+            width: 1200,
+            ..start
+        };
+        for shape in [None, Some(Shape::Square)] {
+            let mut w = window(Shape::Compact);
+            w.settle(start, &LAPTOP);
+            match shape {
+                None => assert_eq!(w.set_panel(true, wide, &LAPTOP).width, 1200),
+                Some(shape) => {
+                    let square = w.set_shape(shape, wide, &LAPTOP);
+                    let back = w.set_shape(Shape::Compact, square, &LAPTOP);
+                    assert_eq!(back.width, 1200);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_that_grew_with_the_screen_scale_stays_on_the_screen() {
+        let large = Screen {
+            scale: 2.0,
+            ..LAPTOP
+        };
+        let mut w = window(Shape::Compact);
+        let at = w.open(&[LAPTOP], LAPTOP);
+        let grown = Rect {
+            width: 1040,
+            height: 264,
+            ..at
+        };
+        let now = w.settle(grown, &large).unwrap();
+        assert_eq!((now.right(), now.bottom()), (2880, 1720));
+        assert_eq!((now.width, now.height), (1040, 264));
     }
 
     #[test]

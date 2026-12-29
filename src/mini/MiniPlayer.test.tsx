@@ -50,6 +50,7 @@ beforeEach(() => {
     call.mockResolvedValue();
   m.getPlayerState.mockResolvedValue(playing);
   m.listenPlayer.mockResolvedValue(() => {});
+  m.listenMiniAbove.mockResolvedValue(() => {});
   m.readCover.mockResolvedValue(null);
   m.getQueue.mockResolvedValue([track]);
   m.listPlaylists.mockResolvedValue([{ id: 4, name: "Night", trackCount: 1, coverPath: null }]);
@@ -217,6 +218,7 @@ describe("mini player", () => {
 
   it("gives the keyboard back when a panel closes", async () => {
     await start();
+    await click("Lyrics");
     await click("Queue");
     await screen.findByRole("region", { name: "Queue" });
     button("Close queue").focus();

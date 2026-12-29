@@ -83,7 +83,7 @@ Sizes are in CSS px. The user's screen has 1707x960 of them.
 **Files:** modify `src-tauri/src/lib.rs`, `mini.rs`, `capabilities/mini.json`
 
 - [x] Commands `set_mini_shape`, `set_mini_panel`, `mini_opens_above`, `mini_rescaled`, `open_main`. The first shape is in the address of the page
-- [x] Moves and resizes by the user are stored 250 ms after the last one and once the mouse is released, but not those Iwaks made itself or while a panel is open
+- [x] Moves and resizes by the user are stored 250 ms after the last one and once the mouse is released, but not those Iwaks made itself. With an open panel the place of the player counts
 - [x] Square stays square: the size snaps when the user lets go
 - [x] Created hidden with the background of the theme and shown at its place, so nothing flashes white or jumps
 - [x] Remove `core:window:allow-set-size` from the page's rights
