@@ -24,6 +24,7 @@ mod extensions;
 pub mod history;
 mod lyrics;
 mod mini;
+mod mini_window;
 pub mod persist;
 mod recycle;
 mod shapes;
@@ -49,8 +50,8 @@ pub struct AppState {
     extension_runner: Arc<Runner>,
     /// Songs being downloaded (issue #49).
     downloads: Arc<Queue>,
-    /// The mini player opened because the main window was minimized.
-    mini_automatic: AtomicBool,
+    /// Shape and place of the mini player.
+    mini: mini_window::MiniState,
     /// Lyrics lookups and whether they may go online.
     lyrics: Arc<lyrics::LyricsState>,
     /// Switches between Original and Adjusted.
@@ -826,89 +827,6 @@ impl Drop for ScanGuard {
     }
 }
 
-/// Label of the always-on-top mini player window.
-const MINI_LABEL: &str = "mini";
-
-/// Create the mini player window if it doesn't exist yet. It loads the same
-/// frontend with `#mini` in the URL; `App` switches to the mini layout. The
-/// whole window surface is a drag region (CSS `data-tauri-drag-region`), so
-/// it can be dragged anywhere even though it is frameless.
-fn open_mini_window(app: &AppHandle) -> Result<(), String> {
-    if app.get_webview_window(MINI_LABEL).is_some() {
-        return Ok(());
-    }
-    tauri::WebviewWindowBuilder::new(
-        app,
-        MINI_LABEL,
-        tauri::WebviewUrl::App("index.html#mini".into()),
-    )
-    .title("Iwaks Mini Player")
-    .inner_size(320.0, 160.0)
-    .min_inner_size(280.0, 145.0)
-    .resizable(true)
-    .maximizable(false)
-    .minimizable(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .decorations(false)
-    .build()
-    .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// Open the mini player when the main window is minimized, close that one when
-/// the main window comes back. `Resized` also fires for an ordinary resize, which
-/// must leave a mini player the user opened alone.
-///
-/// The open/close is **deferred off the window-event callback**: creating a
-/// WebView2 window synchronously inside `Resized` (which Windows fires mid
-/// minimize-transition) blocks the main thread's loop → the main app becomes
-/// unclickable and the mini window arrives as a white, not-responding screen.
-/// We wait for the transition to settle, re-check `is_minimized()`, then run
-/// the create/close on the main loop via `run_on_main_thread`.
-fn sync_mini(app: &AppHandle) {
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let inner = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
-            let minimized = inner
-                .get_webview_window("main")
-                .map(|w| w.is_minimized().unwrap_or(false))
-                .unwrap_or(false);
-            let automatic = &inner.state::<AppState>().mini_automatic;
-            let open = inner.get_webview_window(MINI_LABEL);
-            match mini::next(minimized, open.is_some(), automatic.load(Ordering::Relaxed)) {
-                mini::MiniAction::Open => {
-                    if open_mini_window(&inner).is_ok() {
-                        automatic.store(true, Ordering::Relaxed);
-                    }
-                }
-                mini::MiniAction::Close => {
-                    if let Some(window) = open {
-                        let _ = window.close();
-                    }
-                }
-                mini::MiniAction::Keep => {}
-            }
-        });
-    });
-}
-
-/// Manual toggle from the player bar (independent of the minimized state).
-/// `async` keeps it off the main thread: creating a window from a synchronous
-/// command deadlocks on Windows and freezes the whole app.
-#[tauri::command(async)]
-fn toggle_mini_player(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    state.mini_automatic.store(false, Ordering::Relaxed);
-    if let Some(mini) = app.get_webview_window(MINI_LABEL) {
-        let _ = mini.close();
-    } else {
-        open_mini_window(&app)?;
-    }
-    Ok(())
-}
-
 // ---------- playlists (M4 slice 1) ----------
 
 #[tauri::command]
@@ -1210,6 +1128,7 @@ pub fn run() {
 
             app.manage(AppState {
                 lyrics: lyrics::LyricsState::new(&db_path),
+                mini: mini_window::MiniState::new(&db_path),
                 db_path,
                 scanning: Arc::new(AtomicBool::new(false)),
                 player: player_cell,
@@ -1219,7 +1138,6 @@ pub fn run() {
                 pending_extension: Default::default(),
                 extension_runner,
                 downloads,
-                mini_automatic: AtomicBool::new(false),
                 sound,
             });
 
@@ -1230,13 +1148,11 @@ pub fn run() {
                 main.on_window_event(move |event| match event {
                     tauri::WindowEvent::Resized(_) => {
                         // Re-check the actual minimize state after the
-                        // transition settles — see `sync_mini`.
-                        sync_mini(&main_handle);
+                        // transition settles — see `mini_window::sync`.
+                        mini_window::sync(&main_handle);
                     }
                     tauri::WindowEvent::Destroyed => {
-                        if let Some(mini) = main_handle.get_webview_window(MINI_LABEL) {
-                            let _ = mini.close();
-                        }
+                        mini_window::close(&main_handle);
                         main_handle.exit(0);
                     }
                     _ => {}
@@ -1322,7 +1238,11 @@ pub fn run() {
             lyrics::clear_saved_lyrics,
             get_song_details,
             write_tags,
-            toggle_mini_player,
+            mini_window::toggle_mini_player,
+            mini_window::set_mini_shape,
+            mini_window::set_mini_panel,
+            mini_window::mini_opens_above,
+            mini_window::open_main,
             list_playlists,
             create_playlist,
             rename_playlist,
