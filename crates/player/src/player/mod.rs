@@ -933,7 +933,13 @@ impl Player {
 
         match new_current {
             // Nothing was playing, and nothing starts by itself.
-            Some(_) if self.stopped.load(Ordering::SeqCst) => self.push(Cmd::Refresh),
+            Some(_) if self.stopped.load(Ordering::SeqCst) => {
+                if was_current {
+                    // The position in there belongs to the song that is gone.
+                    self.clear_failure();
+                }
+                self.push(Cmd::Refresh);
+            }
             Some(track) if was_current => self.advance_to(track),
             None if was_current => self.push(Cmd::Stop),
             _ => self.push(Cmd::Refresh),

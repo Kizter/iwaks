@@ -701,37 +701,29 @@ fn add_files(paths: Vec<String>, state: State<'_, AppState>) -> Result<ScanProgr
 // ---------- playback (libmpv via iwaks-player) ----------
 
 /// Play `tracks` starting at `index`; the queue is rebuilt from this list.
-#[tauri::command]
+#[tauri::command(async)]
 fn play_tracks(tracks: Vec<Track>, index: usize, state: State<'_, AppState>) -> Result<(), String> {
-    player(&state)
-        .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
-        .play_tracks(tracks, index);
+    sound_mode::ready_to_play(&state)?.play_tracks(tracks, index);
     state.persist.touch();
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn toggle_play(state: State<'_, AppState>) -> Result<(), String> {
-    player(&state)
-        .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
-        .toggle_play();
+    sound_mode::ready_to_play(&state)?.toggle_play();
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn next_track(state: State<'_, AppState>) -> Result<(), String> {
-    player(&state)
-        .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
-        .next();
+    sound_mode::ready_to_play(&state)?.next();
     state.persist.touch();
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn prev_track(state: State<'_, AppState>) -> Result<(), String> {
-    player(&state)
-        .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
-        .prev();
+    sound_mode::ready_to_play(&state)?.prev();
     state.persist.touch();
     Ok(())
 }
@@ -1160,7 +1152,12 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("iwaks.db");
-            app.manage(only_one(&data_dir)?);
+            match only_one(&data_dir) {
+                Ok(lock) => app.manage(lock),
+                // Better not to open than two at a time.
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::process::exit(0),
+                Err(e) => return Err(e.into()),
+            };
 
             // Album art for the presence card. Read once here so the playback
             // sink never opens the database; the opt-in lives in settings and

@@ -114,16 +114,22 @@ fn taken_away(state: &PlayerState) -> f64 {
         _ => (-state.replaygain_db).max(LOUD_SONG_DB),
     };
     let preamp = (-state.eq_preamp).max(0.0);
-    let bands = state.eq.iter().fold(0.0, |most: f64, g| most.max(-g));
+    let bands = strongest(state, -1.0);
     volume + replaygain + preamp + bands
+}
+
+/// The strongest cut (`sign` -1) or boost (1) of the equalizer.
+fn strongest(state: &PlayerState, sign: f64) -> f64 {
+    state.eq.iter().fold(0.0, |most, g| most.max(sign * g))
 }
 
 /// How loud the choices of the user are in Adjusted, whatever song is loaded.
 fn own_level(state: &PlayerState) -> f64 {
-    -taken_away(&PlayerState {
+    let taken_away = taken_away(&PlayerState {
         replaygain_db: 0.0,
         ..state.clone()
-    })
+    });
+    state.eq_preamp.max(0.0) + strongest(state, 1.0) - taken_away
 }
 
 /// The device volume for Original, and how much louder it still gets.
@@ -463,6 +469,21 @@ pub fn set_sound_mode(
     done.map_err(|e| e.to_string())
 }
 
+/// The player, for a command that makes it play. When the output was lost, its
+/// Windows volume may still be low from Original: put that back now, and not
+/// after the user turned everything else up to make up for it.
+pub fn ready_to_play(state: &AppState) -> Result<std::sync::Arc<Player>, String> {
+    let p = live(state)?;
+    let now = p.snapshot();
+    if now.sound_mode == SoundMode::Adjusted && now.failure.is_some_and(|f| f.output) {
+        state
+            .sound
+            .session(&p, &state.db_path)
+            .heal(&now.audio_device);
+    }
+    Ok(p)
+}
+
 /// After the output was lost: use the device again. If that brings back
 /// Original it waits for the user, otherwise the song goes on.
 #[tauri::command(async)]
@@ -636,6 +657,7 @@ mod tests {
             ..full.clone()
         };
         assert_eq!(taken_away(&boosted), 0.0);
+        assert_eq!(own_level(&boosted), 5.0);
         // This song has no tag; the next one may be loud.
         let untagged = PlayerState {
             replaygain: ReplayGainMode::Track,
