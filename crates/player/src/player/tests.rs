@@ -746,6 +746,30 @@ fn removing_a_queued_track_keeps_playing_and_drops_it_from_the_order() {
 }
 
 #[test]
+fn choosing_a_queued_track_plays_it_and_keeps_the_order() {
+    if !have_libmpv() {
+        return;
+    }
+    let (tracks, _dir) = remove_fixture("play-queued");
+    let player = start_player();
+    player.set_shuffle(true);
+    player.play_tracks(tracks, 0);
+    wait_for(&player, Duration::from_secs(5), |s| s.current.is_some()).expect("starts");
+    let order = titles_of(&player);
+    player.toggle_play();
+    wait_for(&player, Duration::from_secs(5), |s| s.paused).expect("pauses");
+
+    player.play_queue_at(99);
+    player.play_queue_at(2);
+    wait_for(&player, Duration::from_secs(5), |s| {
+        !s.paused && s.current.as_ref().map(|t| t.title.as_str()) == Some(order[2].as_str())
+    })
+    .expect("plays the chosen track");
+    assert_eq!(titles_of(&player), order);
+    player.shutdown();
+}
+
+#[test]
 fn removing_the_playing_track_hands_over_to_the_following_one() {
     if !have_libmpv() {
         return;

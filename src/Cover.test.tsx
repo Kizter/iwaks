@@ -28,6 +28,8 @@ it("reads artwork only once it comes near the screen", async () => {
 
   act(() => arrive());
   await waitFor(() => expect(shown(container)).toBe("data:one"));
+  // Rows are dragged by their cover too.
+  expect(container.querySelector("img")).toHaveAttribute("draggable", "false");
 
   // Scrolled past before it could settle.
   vi.mocked(api.readCover).mockClear();

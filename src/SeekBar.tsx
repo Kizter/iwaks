@@ -4,7 +4,16 @@ import { formatDuration } from "./format";
 import type { PlayerState } from "./types";
 
 /** Elapsed time, seek slider and length; shared by both player windows. */
-export function SeekBar({ state, className }: { state: PlayerState | null; className: string }) {
+export function SeekBar({
+  state,
+  className,
+  remaining = false,
+}: {
+  state: PlayerState | null;
+  className: string;
+  /** Show the time that is left instead of the length. */
+  remaining?: boolean;
+}) {
   // While dragging, the thumb follows the pointer; one seek lands on release.
   const [drag, setDrag] = useState<number | null>(null);
   const duration = state?.duration ?? 0;
@@ -38,7 +47,11 @@ export function SeekBar({ state, className }: { state: PlayerState | null; class
         onBlur={commit}
         onPointerCancel={commit}
       />
-      <span>{formatDuration(duration * 1000)}</span>
+      <span>
+        {remaining
+          ? `-${formatDuration((Math.floor(duration) - Math.floor(shown)) * 1000)}`
+          : formatDuration(duration * 1000)}
+      </span>
     </div>
   );
 }

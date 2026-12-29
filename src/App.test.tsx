@@ -252,6 +252,8 @@ describe("player bar panels (issue #37)", () => {
     await userEvent.click(await queue.findByRole("button", { name: "Remove Song 1 from the queue" }));
     expect(api.removeFromQueue).toHaveBeenCalledWith(1);
 
+    fireEvent.click(queue.getByText("Song 2"));
+    await waitFor(() => expect(api.playQueueAt).toHaveBeenCalledWith(2));
     fireEvent.keyDown(queue.getByText("Song 2").closest("li")!, { key: "ArrowUp", altKey: true });
     await waitFor(() => expect(api.reorderQueue).toHaveBeenCalledWith(2, 1));
 

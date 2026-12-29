@@ -1,9 +1,10 @@
 //! Where a song's lyrics come from: its own files first, then what was saved
 //! before, and only then the internet, if the user allowed that.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use iwaks_core::track::AudioMetadata;
 use iwaks_cover::lyrics::{LyricsError, LyricsHit, LyricsQuery, SAME_LENGTH};
@@ -66,7 +67,20 @@ pub struct LyricsState {
     pub online: AtomicBool,
     /// The file whose lyrics are on screen; lookups for others are pointless.
     wanted: Mutex<String>,
+    /// The files being looked up right now.
+    busy: Mutex<HashSet<String>>,
+    done: Condvar,
     cache: PathBuf,
+}
+
+/// Until this is dropped, others wait who want the lyrics of the same file.
+struct Turn<'a>(&'a LyricsState, &'a str);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.busy.lock().unwrap().remove(self.1);
+        self.0.done.notify_all();
+    }
 }
 
 impl LyricsState {
@@ -75,8 +89,22 @@ impl LyricsState {
         Arc::new(Self {
             online: AtomicBool::new(online),
             wanted: Mutex::default(),
+            busy: Mutex::default(),
+            done: Condvar::new(),
             cache: db_path.with_file_name("lyrics.db"),
         })
+    }
+
+    /// Two windows can show the same song. The second one then finds what the
+    /// first one saved, instead of asking LRCLIB again.
+    fn turn<'a>(&'a self, path: &'a str) -> Turn<'a> {
+        let busy = self.busy.lock().unwrap();
+        let mut busy = self
+            .done
+            .wait_while(busy, |busy| busy.contains(path))
+            .unwrap();
+        busy.insert(path.to_owned());
+        Turn(self, path)
     }
 
     fn is_online(&self) -> bool {
@@ -273,6 +301,7 @@ pub async fn get_lyrics(path: String, state: State<'_, AppState>) -> Result<Lyri
     let shared = Arc::clone(&state.lyrics);
     *shared.wanted.lock().unwrap() = path.clone();
     blocking(move || {
+        let _turn = shared.turn(&path);
         let file = Path::new(&path);
         let wanted = || shared.is_online() && *shared.wanted.lock().unwrap() == path;
         let song = iwaks_tags::read::read_metadata(file).ok();
@@ -419,6 +448,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn one_song_is_looked_up_by_one_window_at_a_time() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("iwaks-lyrics-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = LyricsState::new(&dir.join("iwaks.db"));
+        let (inside, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let _turn = state.turn("a.flac");
+                    most.fetch_max(inside.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(20));
+                    inside.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert_eq!(most.into_inner(), 1);
+
+        // Another song does not wait.
+        let _a = state.turn("a.flac");
+        drop(state.turn("b.flac"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn the_users_own_lyrics_come_first() {
         let cache = memory();

@@ -18,11 +18,13 @@ function GripIcon() {
 export function QueueList({
   tracks,
   playingPath,
+  onPlay,
   onReorder,
   onRemove,
 }: {
   tracks: Track[];
   playingPath: string | null;
+  onPlay: (position: number) => void;
   onReorder: (from: number, to: number) => void;
   onRemove?: (position: number) => void;
 }) {
@@ -101,9 +103,17 @@ export function QueueList({
         title={t.path}
         tabIndex={0}
         data-queue-index={i}
-        aria-label={`${t.title}${t.artist ? ` — ${t.artist}` : ""}, position ${i + 1} of ${tracks.length}${isPlaying ? ", now playing" : ""}. Alt+Up or Alt+Down to reorder.${onRemove ? " Press Delete to drop it from the queue." : ""}`}
+        aria-label={`${t.title}${t.artist ? ` — ${t.artist}` : ""}, position ${i + 1} of ${tracks.length}${isPlaying ? ", now playing" : ""}. Enter plays it. Alt+Up or Alt+Down to reorder.${onRemove ? " Press Delete to drop it from the queue." : ""}`}
         aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+        onClick={(e) => {
+          if (!(e.target as Element).closest("button, .queue-handle")) onPlay(i);
+        }}
         onKeyDown={(e) => {
+          // On its button, Enter is for the button.
+          if (e.key === "Enter" && e.target === e.currentTarget) {
+            onPlay(i);
+            return;
+          }
           if (onRemove && (e.key === "Delete" || e.key === "Backspace")) {
             e.preventDefault();
             onRemove(i);

@@ -1,0 +1,370 @@
+/* The always-on-top mini player. The backend decides the size of the window
+   (`mini.rs`): the compact player is 132px high there and here. */
+
+.mini {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--text);
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.mini[data-above="true"] {
+  flex-direction: column-reverse;
+}
+
+.mini-player {
+  position: relative;
+  flex: none;
+  display: flex;
+  gap: 14px;
+  height: 132px;
+  padding: 12px 14px 8px 12px;
+}
+
+.mini-art {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 112px;
+  height: 112px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--mint);
+  color: var(--ink-soft);
+}
+.mini-art .cover,
+.mini-blur .cover {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+.mini-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.mini-song {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.mini-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-shape="compact"] .mini-title-line {
+  padding-right: 116px; /* the window buttons */
+}
+.mini-title {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--family-display);
+  font-size: var(--font-lg);
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mini-sub {
+  min-width: 0;
+  font-size: var(--font-sm);
+  line-height: 1.4;
+  color: var(--text-dim);
+}
+.mini-error {
+  color: var(--danger);
+}
+
+.mini-time {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+/* Three columns, so the transport stays in the middle. */
+.mini-controls {
+  position: relative; /* for the flyouts */
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+}
+.mini-side,
+.mini-transport {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.mini-side.end {
+  justify-content: flex-end;
+}
+.mini-transport {
+  gap: 4px;
+}
+
+.mini-flyout-anchor {
+  display: flex;
+}
+/* Over the left of the row; its first button lies on the one of the volume. */
+.mini-flyout {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  z-index: 2;
+  min-width: 100%;
+  height: calc(100% + 2px);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 12px;
+  translate: 0 -50%;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: 0 2px 10px var(--shadow-float);
+}
+.mini-flyout input[type="range"].vol {
+  flex: 1;
+  width: 0;
+}
+
+.mini-window {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  gap: 1px;
+}
+.mini-window .icon-btn {
+  width: 26px;
+  height: 26px;
+  color: var(--text-dim);
+}
+
+/* ---- text that is too long ---- */
+
+.marquee {
+  display: block;
+  overflow: hidden;
+}
+.marquee-track {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-moving="true"] > .marquee-track {
+  display: inline-block;
+  overflow: visible;
+  animation: marquee linear infinite;
+}
+[data-moving="true"] .marquee-text {
+  margin-right: 48px; /* GAP in Marquee.tsx */
+}
+[data-running="false"] > .marquee-track {
+  animation-play-state: paused;
+}
+/* Rests at the start, to be read. */
+@keyframes marquee {
+  0%,
+  20% {
+    transform: none;
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+/* ---- lyrics, queue and playlists ---- */
+
+.mini-panel {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-top: 1px solid var(--line);
+}
+[data-above="true"] > .mini-panel {
+  border-top: none;
+  border-bottom: 1px solid var(--line);
+}
+.mini-panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+}
+.mini-panel-head .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+.mini-panel-head h2 {
+  margin: 0;
+  font-size: var(--font-md);
+  font-weight: 600;
+}
+.mini-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.mini-queue .panel-body {
+  overflow: hidden; /* the list inside scrolls */
+}
+.mini-lyrics .lyr-plain {
+  max-height: none;
+  padding: 0 8px;
+}
+.mini .track-row {
+  padding: 0 8px;
+  gap: 10px;
+}
+
+.mini-source-list {
+  min-height: 0;
+  padding: 0 8px 8px;
+  overflow-y: auto;
+}
+.mini-source-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mini-source-list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--font-md);
+  text-align: left;
+  cursor: pointer;
+}
+.mini-source-list button:hover {
+  background: var(--mint);
+}
+.mini-source-list button[aria-current] {
+  background: var(--ice);
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+.mini-source-list button:focus-visible {
+  outline-offset: -2px;
+}
+.mini-source-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mini-source-count {
+  font-size: var(--font-sm);
+  color: var(--text-dim);
+}
+
+/* ---- square: the cover fills the window ---- */
+
+/* What lies on the picture is the same in both themes. */
+[data-shape="square"] .mini-player {
+  --text: var(--on-art);
+  --text-dim: var(--on-art-dim);
+  --ink: var(--on-art);
+  --on-ink: var(--art-ink);
+  --danger: var(--on-art);
+  --surface: var(--art-ink);
+  --mint: color-mix(in srgb, var(--on-art) 22%, transparent);
+  --ice: color-mix(in srgb, var(--on-art) 22%, transparent);
+  --line: color-mix(in srgb, var(--on-art) 45%, transparent);
+  --text-a40: color-mix(in srgb, var(--on-art) 60%, transparent);
+  --info: 142px;
+
+  position: absolute;
+  inset: 0;
+  height: auto;
+  padding: 0;
+  color: var(--text);
+}
+[data-shape="square"] .mini-art {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+}
+/* A still picture: nothing is blurred again while a song plays. */
+.mini-blur {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  mask-image: linear-gradient(to top, black var(--info), transparent calc(var(--info) + 40px));
+}
+.mini-blur .cover {
+  filter: blur(24px);
+  scale: 1.6; /* the soft edges of the blur stay outside */
+}
+.mini-blur::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--art-scrim);
+}
+[data-shape="square"] .mini-info {
+  position: absolute;
+  inset: auto 0 0;
+  height: var(--info);
+  padding: 8px 14px 10px;
+}
+[data-shape="square"] .mini-window {
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--art-scrim);
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+}
+.mini:hover .mini-window,
+.mini:focus-within .mini-window,
+.mini[data-panel="true"] .mini-window {
+  opacity: 1;
+}
+[data-shape="square"] .mini-window .icon-btn {
+  color: var(--text);
+}
+[data-shape="square"] > .mini-panel {
+  position: absolute;
+  inset: 0 0 142px;
+  border: none;
+  background: var(--surface);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-moving="true"] > .marquee-track {
+    display: block;
+    overflow: hidden;
+    animation: none;
+  }
+  [data-moving="true"] .marquee-text {
+    margin: 0;
+  }
+  .marquee-text[aria-hidden] {
+    display: none;
+  }
+}
