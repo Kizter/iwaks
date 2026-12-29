@@ -7,7 +7,7 @@ import type { OriginalPreview, PlayerState, Signal, SoundMode as Mode } from "./
 const REFUSED: Record<NonNullable<OriginalPreview["refusal"]>, string> = {
   noDevice: "Choose your DAC under Output device in Settings to use Original.",
   bluetooth: "Bluetooth always changes the sound, so Original is not available on this device.",
-  notConnected: "Your output device is not connected.",
+  notConnected: "Your output device is not connected, or can't play Original.",
 };
 
 const quality = (bits: number, rate: number) => `${bits}-bit/${rate / 1000} kHz`;
@@ -55,7 +55,7 @@ export function SoundMode({ state }: { state: PlayerState }) {
 
   return (
     <section className="sound-group">
-      <h3 id="sound-mode">Sound</h3>
+      <h3 id="sound-mode">Mode</h3>
       <div className="segmented" role="group" aria-labelledby="sound-mode">
         <button
           type="button"

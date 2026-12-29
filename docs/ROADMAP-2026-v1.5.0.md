@@ -31,6 +31,13 @@ status: "planned"
 - Tests that open a real device run only with `IWAKS_LIVE_AUDIO=1`, use a silent file, and need the user's agreement first.
 - Work only in `C:\project-2\iwaks`. Do not touch `C:\project-2\iwaks-extensions`.
 
+## Changed while building
+
+- The device volume is read and set through Windows in `sound_mode.rs`, not through mpv's `ao-volume`. It also works before a song is loaded, so the player does not need to know about it.
+- The output is opened again before a song of another format, not with `ao-reload` after it started: nothing is cut or interrupted.
+- The order of the steps in Task 2 is fixed in the code of `apply_device_and_mode` and `SoundOutput::switch`, without a separate `transition` function.
+- Found on the way: Iwaks always started the last song from its beginning, and a song chosen while paused stayed paused. Both are fixed.
+
 ## Facts this plan rests on
 
 | Fact | Source |

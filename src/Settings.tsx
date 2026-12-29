@@ -361,7 +361,7 @@ export default function Settings({
           <Row
             id="set-device"
             title="Output device"
-            note="The list is read each time you open this page, so a device you just plugged in is here. Each device remembers whether it plays in Original or Adjusted, which you choose in the Sound panel."
+            note="Just plugged one in? Open this page again. Each device remembers its mode, Original or Adjusted, from the Sound panel."
           >
             {/* Disabled only until the stored choice arrives, so the control
                 never flashes "System default" over a saved device. Never

@@ -251,6 +251,15 @@ Alpha-ramp aksen `--ink-a07/a09/a10/a12/a15/a16/a18/a20/a35/a45` via `color-mix(
 - **`[offset:]` di LRC** sekarang mengikuti aturan umum: nilai positif menampilkan baris lebih awal. Sebelumnya terbalik.
 - **"Bit-perfect" dihapus dari label mode eksklusif**, karena EQ, ReplayGain, dan volume tetap bekerja. Mode bit-perfect yang sebenarnya direncanakan di v1.5.0 (`docs/brief-2026-v1.4-v1.7.md`).
 
+**Amendemen v1.5.0 (mode suara Original dan Adjusted):**
+
+- **Pilihan pengguna dipisah dari yang diterapkan.** `output_plan` (`crates/player/src/output.rs`) menghitung setelan mpv dari pilihan dan mode. `speed` dan `replaygain` di `PlayerState` adalah pilihan pengguna dan tidak lagi dibaca balik dari mpv, supaya Original tidak menimpanya.
+- **Original** = eksklusif, tanpa `af`, ReplayGain, atau speed, volume mpv 100, `gapless-audio=weak`. Kalau sample rate atau bit depth berganti, output dibuka ulang (`no` sampai lagu berjalan), karena `weak` saja mempertahankan 16-bit untuk lagu 24-bit. Jeda singkat di antara lagu berbeda format memang mungkin.
+- **"Bit-perfect" hanya dari `verdict`:** codec lossless, rate dan kanal sama, bit cukup. 32-bit dan WavPack selalu "tidak bisa dipastikan". Yang dijamin hanya sampai driver perangkat; dongle wireless tampak sama seperti DAC USB.
+- **Pengaman volume** (`src-tauri/src/sound_mode.rs`): sebelum masuk Original, volume hardware perangkat diturunkan sebesar yang tadinya dikurangi Iwaks, lalu dikembalikan saat keluar. Tanpa volume hardware, dialog menyebut kenaikan dB. Setiap perpindahan dari atau ke Original dijeda.
+- Mode per perangkat ada di setting `sound.devices.v1`, dengan nama perangkat mpv (endpoint ID). DAC di port USB lain bisa dianggap perangkat baru dan mulai dari Adjusted.
+- **Lagu terakhir kini kembali di posisinya.** `seek` tepat setelah `loadfile` diabaikan mpv; posisi sekarang dikirim lewat opsi `start`.
+
 ## 7. Open Items (bukan blocker)
 
 - Skill `rust-architect` (nanlong) — 21 install, opsional; default pakai tauri-v2 + clean-code.

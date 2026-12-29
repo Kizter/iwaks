@@ -532,6 +532,11 @@ body {
 }
 
 /* Failure: warm red wash. Stays until dismissed. */
+.banner button {
+  flex: none;
+  white-space: nowrap;
+}
+
 .banner.error {
   background: var(--danger-a09);
   color: var(--danger);
@@ -1914,6 +1919,7 @@ kbd {
 fieldset.sound-group {
   min-width: 0;
   margin: 0;
+  padding: 0;
   border: 0;
 }
 
