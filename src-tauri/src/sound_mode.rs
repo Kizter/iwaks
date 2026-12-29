@@ -219,7 +219,8 @@ impl Session<'_> {
     /// Play on `device`, in the mode the user chose for it.
     fn use_device(&mut self, device: &str) -> Result<(), OutputError> {
         let now = self.player.snapshot();
-        if now.audio_device != device {
+        // At launch the player has no sound of its own to keep yet.
+        if !self.starting && self.is_another(device) {
             shapes::save_before_leaving(self.db_path, &now.audio_device, &now.shape);
         }
         if stored(self.db_path, device).mode == SoundMode::Original {
@@ -236,7 +237,8 @@ impl Session<'_> {
     /// Whether `device` brings its own sound. On the one in use, what is stored
     /// may be older than what is heard.
     fn is_another(&self, device: &str) -> bool {
-        self.starting || self.player.snapshot().audio_device != device
+        let now = self.player.snapshot().audio_device;
+        self.starting || shapes::key(&now) != shapes::key(device)
     }
 
     fn adjusted(&mut self, device: &str) -> Result<(), OutputError> {
@@ -439,7 +441,10 @@ pub fn set_audio_device(name: String, state: State<'_, AppState>) -> Result<(), 
     };
     let mut session = state.sound.session(&p, &state.db_path);
     save()?;
-    session.use_device(&name).map_err(|e| e.to_string())
+    let done = session.use_device(&name).map_err(|e| e.to_string());
+    // A device seen for the first time takes over the sound in use.
+    state.persist.touch();
+    done
 }
 
 #[derive(Debug, Serialize)]
@@ -720,6 +725,62 @@ mod tests {
             ..state()
         };
         assert_eq!(taken_away(&silent), 60.0, "a number, not infinity");
+    }
+
+    /// Every launch, whatever libmpv calls the system default.
+    #[test]
+    fn the_sound_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("iwaks-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("settings.db");
+        let _ = std::fs::remove_file(&db);
+        let start = || {
+            let options = iwaks_player::Options {
+                ao_null: true,
+                audio_exclusive: false,
+                audio_device: String::new(),
+            };
+            // Without libmpv there is nothing to test.
+            let player = Player::start(&options, Box::new(|_| {})).ok()?;
+            let unread = crate::persist::restore_settings(&player, &db);
+            assert!(unread.is_none());
+            restore(&SoundOutput::default(), &player, &db);
+            player.sync();
+            Some(player)
+        };
+        let lib = Library::open(&db.to_string_lossy()).unwrap();
+        let old = crate::persist::settings_from(&PlayerState {
+            shape: Shape::from_ten_bands(0.0, &[4.0; 10]),
+            ..state()
+        });
+        lib.save_player_settings(&old).unwrap();
+        let Some(player) = start() else { return };
+        assert_eq!(
+            player.snapshot().shape,
+            Shape::from_ten_bands(0.0, &[4.0; 10]),
+            "after the update from 1.5.0, as loud as it was"
+        );
+        player.shutdown();
+
+        let mine = Shape {
+            bass: 4.0,
+            headroom: true,
+            limiter: true,
+            ..Shape::from_ten_bands(0.0, &[8.0; 10])
+        };
+        shapes::save(&lib, "auto", &mine, true).unwrap();
+        for _ in 0..2 {
+            let player = start().unwrap();
+            assert_eq!(player.snapshot().shape, mine);
+            player.shutdown();
+        }
+
+        // A device whose sound was never stored must not be louder.
+        lib.set_setting(SETTING_AUDIO_DEVICE, "wasapi/{new}")
+            .unwrap();
+        let player = start().unwrap();
+        assert!(player.snapshot().shape.headroom);
+        player.shutdown();
     }
 
     #[test]

@@ -19,8 +19,8 @@ use crate::shape::{Command, Filters, Format, LABEL};
 const DIP_EDGE: Duration = Duration::from_millis(200);
 /// libmpv is this far ahead of what is heard, so the new chain takes a while.
 const DIP_REST: Duration = Duration::from_millis(350);
-/// Ticks a chain may be deaf to commands before it counts as broken: right
-/// after a seek there is none for a moment.
+/// Ticks a chain may be deaf to commands before it counts as broken. Only those
+/// in which the song moves on: after a seek there is none until data arrives.
 const DEAF_TICKS: u32 = 5;
 
 /// What one core runs.
@@ -48,12 +48,28 @@ struct Dip {
     built: bool,
 }
 
+impl Dip {
+    /// What is left of the sound, 0 to 1.
+    fn amplitude(&self) -> f64 {
+        let edge = DIP_EDGE.as_secs_f64();
+        let at = self.since.elapsed().as_secs_f64();
+        let left = if self.built {
+            (at - DIP_REST.as_secs_f64()) / edge
+        } else {
+            1.0 - at / edge
+        };
+        left.clamp(0.0, 1.0)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Effects {
     slots: [Slot; CORES],
     dip: Option<Dip>,
     /// Ticks without an answer from the audible chain.
     deaf: u32,
+    /// Where the song was at the last tick.
+    position: Option<f64>,
     /// The song plays without the chain, because libmpv could not build it.
     failed: bool,
 }
@@ -74,6 +90,13 @@ impl Player {
         let Some(core) = self.engine.lock().unwrap().core(slot) else {
             return true;
         };
+        let unfolds = {
+            let built = &self.effects.lock().unwrap().slots[slot].built;
+            built
+                .as_ref()
+                .zip(filters.as_ref())
+                .is_some_and(|(old, new)| old.unfolds_into(new))
+        };
         let filters = filters.filter(|f| !f.is_flat());
         let unchanged = {
             let s = &self.effects.lock().unwrap().slots[slot];
@@ -84,6 +107,10 @@ impl Player {
             if let Err(e) = core.command(&["set", "af", &text]) {
                 iwaks_log::line(iwaks_log::Level::Warn, &format!("mpv refused {text} ({e})"));
                 return false;
+            }
+            if unfolds {
+                // Gapless playback would keep the output at two channels.
+                let _ = core.command(&["ao-reload"]);
             }
         }
         let mut effects = self.effects.lock().unwrap();
@@ -105,6 +132,7 @@ impl Player {
             if slot == self.engine.lock().unwrap().active_slot() {
                 effects.failed = false;
                 effects.deaf = 0;
+                effects.position = None;
             }
         }
         self.build(slot, self.target(format));
@@ -113,7 +141,12 @@ impl Player {
     /// Before a seek: libmpv builds the chain again from its text.
     pub(super) fn renew_chain(&self) {
         let slot = self.engine.lock().unwrap().active_slot();
-        let s = self.effects.lock().unwrap().slots[slot].clone();
+        let s = {
+            let mut effects = self.effects.lock().unwrap();
+            effects.deaf = 0;
+            effects.position = None;
+            effects.slots[slot].clone()
+        };
         if let Some(running) = s.glide.map(|g| g.to).or(s.running) {
             self.build(slot, Some(running));
         }
@@ -161,8 +194,12 @@ impl Player {
                 _ if heard && slot == active && !fading => {
                     let mut effects = self.effects.lock().unwrap();
                     if effects.dip.as_ref().is_none_or(|dip| dip.built) {
+                        // From where the volume is, if it is still coming up.
+                        let level = effects.dip.as_ref().map_or(1.0, Dip::amplitude);
+                        let now = Instant::now();
+                        let done = DIP_EDGE.mul_f64(1.0 - level);
                         effects.dip = Some(Dip {
-                            since: Instant::now(),
+                            since: now.checked_sub(done).unwrap_or(now),
                             built: false,
                         });
                     }
@@ -170,10 +207,24 @@ impl Player {
                 _ => all &= self.build(slot, target),
             }
         }
-        if at_once {
+        let waiting = {
+            let effects = self.effects.lock().unwrap();
+            effects.dip.as_ref().is_some_and(|dip| !dip.built)
+        };
+        if at_once && waiting {
             self.end_dip();
         }
         all
+    }
+
+    /// Silence now, and the volume back once a new output surely plays what
+    /// was set up for it.
+    pub(super) fn hush(&self) {
+        self.effects.lock().unwrap().dip = Some(Dip {
+            since: Instant::now(),
+            built: true,
+        });
+        self.apply_volume_to_audible();
     }
 
     /// One step of whatever is under way. True while there is more to do, so
@@ -237,18 +288,8 @@ impl Player {
     /// What a dip leaves of the volume, 0 to 1.
     pub(super) fn dip_level(&self) -> f64 {
         let effects = self.effects.lock().unwrap();
-        let Some(dip) = effects.dip.as_ref() else {
-            return 1.0;
-        };
-        let edge = DIP_EDGE.as_secs_f64();
-        let at = dip.since.elapsed().as_secs_f64();
-        let amplitude = if dip.built {
-            (at - DIP_REST.as_secs_f64()) / edge
-        } else {
-            1.0 - at / edge
-        };
         // libmpv's volume is cubic; even steps in amplitude click least.
-        amplitude.clamp(0.0, 1.0).cbrt()
+        effects.dip.as_ref().map_or(1.0, |d| d.amplitude().cbrt())
     }
 
     fn go_to(&self, slot: usize, next: Filters) {
@@ -269,6 +310,7 @@ impl Player {
         if self.stopped.load(Ordering::SeqCst)
             || self.opening.load(Ordering::SeqCst)
             || self.effects.lock().unwrap().dip.is_some()
+            || self.queue.lock().unwrap().current().is_none()
         {
             return;
         }
@@ -296,8 +338,15 @@ impl Player {
         let mut deaf = 0;
         if !api.get_flag("pause").unwrap_or(true) {
             let alive = commands.iter().filter(|c| send(&api, c)).count() > 0;
+            let now = api.get_double("playback-time").ok();
             let mut effects = self.effects.lock().unwrap();
-            effects.deaf = if alive { 0 } else { effects.deaf + 1 };
+            let last = std::mem::replace(&mut effects.position, now);
+            let moves = last.zip(now).is_some_and(|(last, now)| now > last);
+            if alive {
+                effects.deaf = 0;
+            } else if moves {
+                effects.deaf += 1;
+            }
             deaf = effects.deaf;
         }
         if deaf >= DEAF_TICKS {
@@ -305,6 +354,9 @@ impl Player {
                 iwaks_log::Level::Warn,
                 &format!("the sound settings do not work here: {}", built.chain()),
             );
+            // Without the settings it may be a lot louder than the user wants, so
+            // going on is up to them.
+            self.set_pause_everywhere(true);
             self.build(slot, None);
             self.effects.lock().unwrap().failed = true;
         }

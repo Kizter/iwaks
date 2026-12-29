@@ -84,7 +84,7 @@ export function SoundPanel({ state }: { state: PlayerState }) {
 
       {(error || (state.shapeFailed && !original)) && (
         <p className="eq-error" role="alert">
-          {error ?? "This song plays without the settings below. The player could not use them here."}
+          {error ?? "The player could not use the settings below for this song. It was paused, because it plays without them and may be louder."}
         </p>
       )}
       <Equalizer shape={shape} disabled={original} change={change} />

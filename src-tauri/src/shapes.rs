@@ -21,13 +21,15 @@ use tauri_plugin_dialog::DialogExt;
 use crate::{open_lib, player, AppState, PLAYER_UNAVAILABLE};
 
 const SETTING_SHAPES: &str = "sound.shapes.v1";
+/// A copy of what could not be read, before it was replaced.
+const SETTING_UNREAD: &str = "sound.shapes.unread";
 const SETTING_PRESETS: &str = "sound.presets.v1";
 
 /// Each entry on its own: one Iwaks can't read does not cost the others.
 type Stored = BTreeMap<String, Value>;
 
 /// libmpv calls the system default `auto`.
-fn key(device: &str) -> &str {
+pub(crate) fn key(device: &str) -> &str {
     if device == "auto" {
         ""
     } else {
@@ -36,8 +38,17 @@ fn key(device: &str) -> &str {
 }
 
 fn parse(raw: Option<&str>) -> Stored {
-    raw.and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or_default()
+    read_all(raw).unwrap_or_default()
+}
+
+/// `None` when something is there and can't be read.
+fn read_all(raw: Option<&str>) -> Option<Stored> {
+    raw.map_or(Some(Stored::new()), |raw| serde_json::from_str(raw).ok())
+}
+
+/// Whether 1.6.0 or later was used before.
+pub fn exist(db_path: &Path) -> bool {
+    crate::read_setting(db_path, SETTING_SHAPES).is_some()
 }
 
 /// The sound of this device, if it has one of its own.
@@ -56,9 +67,22 @@ pub fn load(db_path: &Path, device: &str) -> Option<Shape> {
     }
 }
 
-pub fn save(lib: &Library, device: &str, shape: &Shape) -> Result<(), String> {
+/// What can't be read may belong to a newer Iwaks. It stays until the user
+/// changes the sound of that device (`edited`), and then as a copy.
+pub fn save(lib: &Library, device: &str, shape: &Shape, edited: bool) -> Result<(), String> {
     let raw = lib.setting(SETTING_SHAPES).map_err(|e| e.to_string())?;
-    let mut all = parse(raw.as_deref());
+    let all = read_all(raw.as_deref());
+    let entry = all.as_ref().and_then(|all| all.get(key(device)));
+    let readable = all.is_some()
+        && entry.is_none_or(|value| serde_json::from_value::<Shape>(value.clone()).is_ok());
+    if !readable {
+        if !edited {
+            return Ok(());
+        }
+        lib.set_setting(SETTING_UNREAD, raw.as_deref().unwrap_or_default())
+            .map_err(|e| e.to_string())?;
+    }
+    let mut all = all.unwrap_or_default();
     let value = serde_json::to_value(shape).map_err(|e| e.to_string())?;
     if all.get(key(device)) == Some(&value) {
         return Ok(());
@@ -70,16 +94,10 @@ pub fn save(lib: &Library, device: &str, shape: &Shape) -> Result<(), String> {
 }
 
 /// Before another device is used: what was changed a moment ago is not lost.
-/// An entry that can't be read is left alone, for a newer Iwaks may own it.
 pub fn save_before_leaving(db_path: &Path, device: &str, shape: &Shape) {
-    let raw = crate::read_setting(db_path, SETTING_SHAPES);
-    let there = parse(raw.as_deref()).contains_key(key(device));
-    if there && load(db_path, device).is_none() {
-        return;
-    }
     let saved = Library::open(&db_path.to_string_lossy())
         .map_err(|e| e.to_string())
-        .and_then(|lib| save(&lib, device, shape));
+        .and_then(|lib| save(&lib, device, shape, false));
     if let Err(e) = saved {
         iwaks_log::line(
             iwaks_log::Level::Warn,
@@ -143,12 +161,12 @@ pub fn set_sound_presets(presets: Vec<Preset>, state: State<'_, AppState>) -> Re
         .map_err(|e| e.to_string())
 }
 
-/// Equalizer, tone, balance and dynamics for the device in use.
+/// Equalizer, tone, balance and dynamics for `device`, if it is still in use.
 #[tauri::command]
-pub fn set_shape(shape: Shape, state: State<'_, AppState>) -> Result<(), String> {
+pub fn set_shape(shape: Shape, device: String, state: State<'_, AppState>) -> Result<(), String> {
     player(&state)
         .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
-        .set_shape(&shape);
+        .set_shape_for(&device, &shape);
     state.persist.touch();
     Ok(())
 }
@@ -221,8 +239,8 @@ mod tests {
     fn every_device_has_its_own_sound() {
         let db = Db::new("shapes");
         assert_eq!(load(&db.0, "dac"), None);
-        save(&db.lib(), "dac", &bass(3.0)).unwrap();
-        save(&db.lib(), "auto", &bass(-2.0)).unwrap();
+        save(&db.lib(), "dac", &bass(3.0), true).unwrap();
+        save(&db.lib(), "auto", &bass(-2.0), true).unwrap();
         assert_eq!(load(&db.0, "dac"), Some(bass(3.0)));
         assert_eq!(load(&db.0, ""), Some(bass(-2.0)), "the system default");
         assert_eq!(load(&db.0, "other"), None);
@@ -236,10 +254,23 @@ mod tests {
         assert_eq!(load(&db.0, "new"), None);
         assert_eq!(load(&db.0, "dac"), Some(bass(3.0)));
         save_before_leaving(&db.0, "new", &bass(1.0));
-        save(&db.lib(), "third", &bass(2.0)).unwrap();
+        save(&db.lib(), "third", &bass(2.0), false).unwrap();
         let after = parse(db.lib().setting(SETTING_SHAPES).unwrap().as_deref());
         assert_eq!(after["new"], serde_json::json!({"bands": "many"}));
         assert_eq!(after.len(), 3);
+
+        // Changed by the user, so theirs from now on.
+        save(&db.lib(), "new", &bass(1.0), true).unwrap();
+        assert_eq!(load(&db.0, "new"), Some(bass(1.0)));
+        let copy = db.lib().setting(SETTING_UNREAD).unwrap().unwrap();
+        assert!(copy.contains("many") && copy.contains("dac"));
+
+        db.lib().set_setting(SETTING_SHAPES, "[1]").unwrap();
+        save(&db.lib(), "dac", &bass(1.0), false).unwrap();
+        assert_eq!(db.lib().setting(SETTING_SHAPES).unwrap().unwrap(), "[1]");
+        save(&db.lib(), "dac", &bass(1.0), true).unwrap();
+        assert_eq!(db.lib().setting(SETTING_UNREAD).unwrap().unwrap(), "[1]");
+        assert_eq!(load(&db.0, "dac"), Some(bass(1.0)));
     }
 
     #[test]

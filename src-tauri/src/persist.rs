@@ -14,6 +14,7 @@ use std::time::Duration;
 use iwaks_core::track::Track;
 use iwaks_library::db::{Library, LibraryError};
 use iwaks_library::persist::{PlayerSettings, SessionSnapshot};
+use iwaks_player::shape::Format;
 use iwaks_player::{Player, PlayerState, RepeatMode, ReplayGainMode, Shape, SoundMode};
 
 use crate::shapes;
@@ -99,7 +100,9 @@ impl Writer {
         let now = (state.audio_device.clone(), state.shape.clone());
         let mut shape = self.shape.lock().unwrap();
         if shape.as_ref() != Some(&now) {
-            match shapes::save(&lib, &now.0, &now.1) {
+            // On a device that just came into use the user changed nothing yet.
+            let edited = shape.as_ref().is_some_and(|last| last.0 == now.0);
+            match shapes::save(&lib, &now.0, &now.1, edited) {
                 Ok(()) => *shape = Some(now),
                 Err(e) => iwaks_log::line(
                     iwaks_log::Level::Warn,
@@ -185,6 +188,15 @@ pub fn restore_settings(player: &Player, db_path: &Path) -> Option<PlayerSetting
         Ok(settings) => {
             if let Some(settings) = settings {
                 apply_settings(player, &settings);
+                if shapes::exist(db_path) {
+                    // Not an update from 1.5.0. Should the device have no sound
+                    // of its own, this one must not be louder than it was.
+                    let shape = Shape::from_ten_bands(settings.eq_preamp, &settings.eq);
+                    player.set_shape(&Shape {
+                        headroom: true,
+                        ..shape
+                    });
+                }
             }
             None
         }
@@ -206,6 +218,19 @@ pub fn restore_queue(player: &Player, db_path: &Path) {
     }
 }
 
+/// 1.5.0 has no headroom of its own, and would play boosts louder.
+fn preamp_with_headroom(shape: &Shape) -> f64 {
+    let bands = Shape {
+        bands: 10,
+        imported: None,
+        bass: 0.0,
+        treble: 0.0,
+        ..shape.clone()
+    };
+    let headroom = bands.filters(Format::default()).headroom;
+    ((shape.preamp - headroom).max(-12.0) * 10.0).round() / 10.0
+}
+
 /// Map a live player snapshot to the persisted settings struct.
 pub fn settings_from(state: &PlayerState) -> PlayerSettings {
     PlayerSettings {
@@ -216,7 +241,7 @@ pub fn settings_from(state: &PlayerState) -> PlayerSettings {
         speed: state.speed,
         replaygain: replaygain_name(state.replaygain).to_string(),
         // For 1.5.0, which knows no more than this.
-        eq_preamp: state.shape.preamp,
+        eq_preamp: preamp_with_headroom(&state.shape),
         eq: state.shape.curve(10),
         sleep_seconds: state.sleep_remaining,
     }
@@ -371,6 +396,12 @@ pub(crate) mod tests {
         assert_eq!(s.eq_preamp, -2.0);
         assert_eq!(s.eq, vec![1.0; 10]);
         assert_eq!(s.sleep_seconds, Some(300.0));
+
+        let roomy = Shape {
+            headroom: true,
+            ..Shape::from_ten_bands(0.0, &[6.0; 10])
+        };
+        assert_eq!(preamp_with_headroom(&roomy), -9.6, "not louder in 1.5.0");
     }
 
     #[test]

@@ -2135,6 +2135,10 @@ fn a_chain_that_cannot_be_built_is_reported_and_taken_out() {
     player.api().command(&["set", "af", broken]).unwrap();
     let s = wait_for(&player, SOON, |s| s.shape_failed).expect("noticed");
     assert_eq!(s.shape, curve(3.0), "still what the user wants");
+    assert!(
+        player.api().get_flag("pause").unwrap(),
+        "may be louder without"
+    );
     assert_eq!(text(&player), "");
     player.set_shape(&curve(4.0));
     wait_for(&player, SOON, |s| !s.shape_failed && settled(&player)).expect("tried again");
@@ -2179,6 +2183,21 @@ fn a_device_brings_its_own_sound() {
         .unwrap();
     assert_eq!(player.snapshot().shape, curve(-4.0));
     assert!(text(&player).contains("g=-4.000"), "at once");
+    assert_eq!(
+        player.api().get_double("volume"),
+        Ok(0.0),
+        "and silent first"
+    );
+    wait_for(&player, SOON, |_| settled(&player)).expect("comes back");
+    assert_eq!(player.api().get_double("volume"), Ok(80.0));
+
+    player.set_shape_for("wasapi/{other}", &curve(9.0));
+    player.sync();
+    assert_eq!(player.snapshot().shape, curve(-4.0), "meant for another");
+    player.set_shape_for("auto", &curve(-5.0));
+    player.sync();
+    assert_eq!(player.snapshot().shape, curve(-5.0));
+    player.set_shape(&curve(-4.0));
     player.set_output("", SoundMode::Original).unwrap();
     assert_eq!(text(&player), "");
     assert_eq!(player.snapshot().shape, curve(-4.0), "kept");
@@ -2263,4 +2282,150 @@ fn the_formulas_match_what_libmpv_plays() {
             );
         }
     }
+}
+
+/// Six channels of silence.
+fn six(dir: &Path, name: &str, seconds: f64) -> Track {
+    let path = dir.join(format!("{name}.wav"));
+    let (rate, ch) = (48_000u32, 6u16);
+    let frame = 12u32;
+    let n = (rate as f64 * seconds) as u32;
+    let data = n * frame;
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(60 + data).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&40u32.to_le_bytes());
+    w.extend_from_slice(&0xFFFEu16.to_le_bytes());
+    w.extend_from_slice(&ch.to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * frame).to_le_bytes());
+    w.extend_from_slice(&(frame as u16).to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(&22u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(&0x3Fu32.to_le_bytes());
+    w.extend_from_slice(&[
+        1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71,
+    ]);
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data.to_le_bytes());
+    w.resize(w.len() + data as usize, 0);
+    std::fs::write(&path, w).unwrap();
+    Track {
+        sample_rate: Some(48_000),
+        ..track(path.to_str().unwrap(), name, seconds)
+    }
+}
+
+#[test]
+fn balance_does_not_fold_a_surround_song() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("shape-six");
+    let player = start_player();
+    player.set_shape(&Shape {
+        balance: 0.5,
+        ..curve(3.0)
+    });
+    player.play_tracks(vec![six(&dir, "s", 20.0)], 0);
+    std::thread::sleep(Duration::from_millis(1_500));
+    wait_for(&player, SOON, |_| settled(&player)).expect("settles");
+    assert!(!text(&player).contains("stereotools"));
+    assert_eq!(mpv_value(&player, "audio-out-params/channel-count"), "6");
+    player.shutdown();
+}
+
+#[test]
+fn without_a_song_nothing_has_failed() {
+    if !have_libmpv() {
+        return;
+    }
+    let player = start_player();
+    player.set_shape(&curve(3.0));
+    std::thread::sleep(Duration::from_millis(1_200));
+    assert!(!player.snapshot().shape_failed);
+    player.shutdown();
+}
+
+#[test]
+fn a_change_during_a_dip_never_jumps_up() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("shape-dip-twice");
+    let player = start_player();
+    player.play_tracks(vec![tone(&dir, "a", 44_100, 30.0)], 0);
+    wait_for(&player, SOON, |s| s.position > 0.4).expect("plays");
+    player.set_shape(&curve(3.0));
+    // Silent, and waiting for the new chain.
+    std::thread::sleep(Duration::from_millis(400));
+    player.set_shape(&Shape {
+        limiter: true,
+        ..curve(3.0)
+    });
+    for _ in 0..15 {
+        std::thread::sleep(Duration::from_millis(10));
+        let level = player.api().get_double("volume").unwrap();
+        assert!(level < 5.0, "{level}");
+    }
+    wait_for(&player, SOON, |_| settled(&player)).expect("over");
+    assert!(text(&player).contains("alimiter"));
+    player.shutdown();
+}
+
+/// A drive that has to wake up: nothing comes for a while after a seek.
+#[test]
+fn a_slow_seek_keeps_the_sound_settings() {
+    use std::io::{Read, Write};
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("shape-slow");
+    let song = tone(&dir, "slow", 44_100, 60.0);
+    let bytes = Arc::new(std::fs::read(&song.path).unwrap());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut c in listener.incoming().flatten() {
+            let bytes = Arc::clone(&bytes);
+            std::thread::spawn(move || {
+                let mut request = [0u8; 4_096];
+                let n = c.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..n]).to_lowercase();
+                let from: usize = request
+                    .split("range: bytes=")
+                    .nth(1)
+                    .and_then(|r| r.split('-').next()?.parse().ok())
+                    .unwrap_or(0);
+                if from > 1_000_000 {
+                    std::thread::sleep(Duration::from_millis(2_500));
+                }
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{}/{}\r\nConnection: close\r\n\r\n",
+                    bytes.len() - from,
+                    bytes.len() - 1,
+                    bytes.len()
+                );
+                for part in bytes[from..].chunks(20_000) {
+                    if c.write_all(part).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            });
+        }
+    });
+    let player = start_player();
+    player.set_shape(&curve(-12.0));
+    let path = format!("http://127.0.0.1:{port}/slow.wav");
+    player.play_tracks(vec![Track { path, ..song }], 0);
+    wait_for(&player, Duration::from_secs(10), |s| s.position > 0.6).expect("plays");
+    player.seek(40.0);
+    wait_for(&player, Duration::from_secs(10), |s| s.position > 41.0).expect("goes on");
+    assert!(!player.snapshot().shape_failed);
+    assert!(text(&player).contains("g=-12.000"));
+    player.shutdown();
 }

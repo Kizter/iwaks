@@ -325,7 +325,11 @@ enum Cmd {
     ToggleMute,
     SetMute(bool),
     SetSpeed(f64),
-    SetShape(Box<Shape>),
+    SetShape {
+        shape: Box<Shape>,
+        /// Only while this is the output device.
+        device: Option<String>,
+    },
     SetReplayGain(ReplayGainMode),
     SetShuffle(bool),
     Reshuffle,
@@ -685,7 +689,18 @@ impl Player {
 
     /// Equalizer, tone, balance and dynamics; out of range is brought back.
     pub fn set_shape(&self, shape: &Shape) {
-        self.push(Cmd::SetShape(Box::new(shape.tidied())));
+        self.push(Cmd::SetShape {
+            shape: Box::new(shape.tidied()),
+            device: None,
+        });
+    }
+
+    /// The same, unless another device came into use since it was made.
+    pub fn set_shape_for(&self, device: &str, shape: &Shape) {
+        self.push(Cmd::SetShape {
+            shape: Box::new(shape.tidied()),
+            device: Some(device.to_string()),
+        });
     }
 
     /// ReplayGain mode; applied by libmpv from the next loaded file onward.
@@ -1146,7 +1161,15 @@ impl Player {
                 self.apply_output();
                 self.emit();
             }
-            Cmd::SetShape(shape) => {
+            Cmd::SetShape { shape, device } => {
+                // libmpv calls the system default `auto`.
+                let name = |device: &str| {
+                    Some(device.to_string()).filter(|d| d != "auto" && !d.is_empty())
+                };
+                let now = self.engine.lock().unwrap().audio_device().to_string();
+                if device.is_some_and(|d| name(&d) != name(&now)) {
+                    return self.emit();
+                }
                 *self.shape.lock().unwrap() = *shape;
                 self.update_effects(false);
                 self.emit();
@@ -1298,10 +1321,27 @@ impl Player {
             *self.mode.lock().unwrap() = mode;
             self.apply_volume_to_audible();
         }
+        // Between two devices in Adjusted the music goes on, so the new one has
+        // to start silent and with its own sound.
+        let old = self.shape.lock().unwrap().clone();
+        let brings =
+            shape.is_some() && before == SoundMode::Adjusted && mode == SoundMode::Adjusted;
+        if brings {
+            self.abandon_fade();
+            self.clear_prefetch();
+            self.hush();
+        }
+        if let Some(shape) = shape {
+            *self.shape.lock().unwrap() = *shape;
+        }
+        if brings {
+            self.update_effects(true);
+        }
         // libmpv reads an empty `audio-device` as "let the OS choose".
         let value = if device.is_empty() { "auto" } else { device };
         if let Err(e) = self.api().command(&["set", "audio-device", value]) {
             // The mode may be Adjusted by now; its effects belong to it.
+            *self.shape.lock().unwrap() = old;
             self.apply_output();
             self.update_effects(true);
             return Err(format!("mpv refused the device '{value}' ({e})"));
@@ -1314,8 +1354,9 @@ impl Player {
             }
             engine.set_audio_device(device);
         }
-        if let Some(shape) = shape {
-            *self.shape.lock().unwrap() = *shape;
+        if brings {
+            // From when it opened, however long that took.
+            self.hush();
         }
         *self.mode.lock().unwrap() = mode;
         self.apply_output();

@@ -72,8 +72,12 @@ export const builtinFor = (preset: (typeof BUILTIN_PRESETS)[number], count: numb
 
 /** The equalizer of a preset. Bass, treble and the rest stay as they are. */
 export function applyPreset(shape: Shape, preset: SoundPreset): Shape {
-  // Its own preamp is in the preset; the one on top starts at 0.
-  if ("imported" in preset) return { ...shape, preamp: 0, imported: preset.imported };
+  if ("imported" in preset) {
+    // Its own preamp is in the preset; the one on top starts at 0. Headroom
+    // takes nothing from one that leaves room, and a file without a preamp
+    // could be very loud.
+    return { ...shape, preamp: 0, headroom: true, imported: preset.imported };
+  }
   const count = preset.gains.length;
   return {
     ...shape,

@@ -207,10 +207,10 @@ describe("Presets", () => {
   it("imports a file, uses and saves it, and goes back to the bands", async () => {
     const curve = { 10: Array(10).fill(2) };
     api.importEqPreset.mockResolvedValue(hd650);
-    await open({ shape: { ...flat, preamp: 3, gains: curve } });
+    await open({ shape: { ...flat, headroom: false, preamp: 3, gains: curve } });
     await userEvent.click(button("Import…"));
     await soon(() => expect(preset()).toHaveDisplayValue("HD 650"));
-    expect(sent()).toMatchObject({ imported: hd650, preamp: 0, gains: curve });
+    expect(sent()).toMatchObject({ imported: hd650, preamp: 0, headroom: true, gains: curve });
     expect(api.setSoundPresets).toHaveBeenCalledWith([{ name: "HD 650", imported: hd650 }]);
     const filters = within(screen.getByRole("list", { name: "Filters of this preset" }));
     expect(filters.getByText("Low shelf · 105 Hz · +6.4 dB · Q 0.7")).toBeInTheDocument();
@@ -267,7 +267,7 @@ describe("Dynamics", () => {
   it("tells when the player could not use the settings, and what is in use", async () => {
     const shape = { ...flat, bass: 1, limiter: true };
     await open({ shape, shapeFailed: true });
-    expect(screen.getByRole("alert")).toHaveTextContent("plays without the settings below");
+    expect(screen.getByRole("alert")).toHaveTextContent("could not use the settings below");
     expect(soundSummary({ ...base, shape })).toEqual(["tone changed", "limiter on"]);
     expect(soundSummary(base)).toEqual([]);
   });

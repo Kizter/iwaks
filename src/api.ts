@@ -195,9 +195,9 @@ export function playerSetSleepTimer(seconds: number | null): Promise<void> {
   return invoke<void>("set_sleep_timer", { seconds });
 }
 
-/** Equalizer, tone, balance and dynamics, for the device in use. */
-export function playerSetShape(shape: Shape): Promise<void> {
-  return invoke<void>("set_shape", { shape });
+/** Equalizer, tone, balance and dynamics. Ignored once `device` is not in use. */
+export function playerSetShape(shape: Shape, device: string): Promise<void> {
+  return invoke<void>("set_shape", { shape, device });
 }
 
 /** Path of this session's log file, or `null` when disk logging is off. */

@@ -288,7 +288,7 @@ describe("player bar panels (issue #37)", () => {
     expect(api.playerSetShape).toHaveBeenCalledWith({
       ...flatShape,
       gains: { 10: [3, 2, 1, 2, -1, -1, 0, 1, 2, 3] },
-    });
+    }, "");
     await userEvent.selectOptions(sound.getByLabelText("ReplayGain mode"), "album");
     expect(api.playerSetReplayGain).toHaveBeenCalledWith("album");
     expect(sound.getAllByRole("slider")).toHaveLength(14); // bands, tone, balance, preamp

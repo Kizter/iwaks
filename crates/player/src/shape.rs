@@ -217,7 +217,12 @@ impl Shape {
                 })
                 .collect(),
             imported: self.imported.clone().map(|preset| Imported {
-                preamp: tidy(preset.preamp, -MOST_IMPORTED_DB, MOST_IMPORTED_DB, 0.0),
+                // Not rounded: a preset runs as it was written.
+                preamp: if preset.preamp.is_nan() {
+                    0.0
+                } else {
+                    preset.preamp.clamp(-MOST_IMPORTED_DB, MOST_IMPORTED_DB)
+                },
                 filters: preset
                     .filters
                     .into_iter()
@@ -272,9 +277,16 @@ impl Shape {
         };
         bands.push(tone(Kind::LowShelf, BASS_HZ, self.bass));
         bands.push(tone(Kind::HighShelf, TREBLE_HZ, self.treble));
-        bands.retain(|b| b.freq < format.rate as f64 * HIGHEST);
+        let fits = |b: &Band| b.freq < format.rate as f64 * HIGHEST;
+        // A low shelf above everything in the song is the same as a gain.
+        let shelves: f64 = bands
+            .iter()
+            .filter(|b| !fits(b) && b.kind == Kind::LowShelf)
+            .map(|b| b.gain)
+            .sum();
+        bands.retain(fits);
 
-        let preamp = self.preamp + self.imported.as_ref().map_or(0.0, |p| p.preamp);
+        let preamp = self.preamp + shelves + self.imported.as_ref().map_or(0.0, |p| p.preamp);
         let headroom = if self.headroom {
             (preamp + extremes(&bands, format.rate).1).max(0.0)
         } else {
@@ -288,6 +300,7 @@ impl Shape {
             // The filter would fold surround into stereo.
             balance: (self.balance != 0.0 && format.channels <= 2).then_some(self.balance),
             limiter: self.limiter,
+            surround: format.channels > 2,
         }
     }
 }
@@ -320,6 +333,8 @@ pub struct Filters {
     compressor: Option<Compressor>,
     balance: Option<f64>,
     limiter: bool,
+    /// The song has more channels than balance can handle.
+    surround: bool,
 }
 
 /// How loud Adjusted can be, in dB against the file.
@@ -343,6 +358,12 @@ fn amplitude(db: f64) -> f64 {
 }
 
 impl Filters {
+    /// Whether a song folded into stereo by `self` has all its channels in
+    /// `next`.
+    pub fn unfolds_into(&self, next: &Filters) -> bool {
+        self.balance.is_some() && next.surround
+    }
+
     /// Whether the sound stays as it is.
     pub fn is_flat(&self) -> bool {
         self.bands.iter().all(|b| b.gain == 0.0)
@@ -398,7 +419,9 @@ impl Filters {
         let same = same_bands
             && self.compressor.is_some() == other.compressor.is_some()
             && self.limiter == other.limiter
-            && (self.balance.is_some() || other.balance.is_none());
+            && (self.balance.is_some() || other.balance.is_none())
+            // Even without effect it would fold surround into stereo.
+            && !(self.balance.is_some() && other.surround);
         same.then(|| Filters {
             balance: self.balance.map(|_| other.balance.unwrap_or(0.0)),
             ..other.clone()
@@ -497,6 +520,7 @@ impl Filters {
                 }),
             balance: self.balance.zip(other.balance).map(|(a, b)| mix(a, b)),
             limiter: other.limiter,
+            surround: other.surround,
         }
     }
 
@@ -513,10 +537,11 @@ impl Filters {
 
     pub fn loudness(&self, rate: i64) -> Loudness {
         let (lowest, highest) = extremes(&self.bands, rate);
-        // For a song at full level.
-        let squeezed = self
-            .compressor
-            .map_or(0.0, |c| c.threshold * (1.0 - 1.0 / c.ratio));
+        // For a song at full level, which reaches the compressor boosted.
+        let squeezed = self.compressor.map_or(0.0, |c| {
+            let over = (self.gain + highest - c.threshold).max(0.0);
+            -over * (1.0 - 1.0 / c.ratio)
+        });
         // One ear can be down to nothing; 20 dB is a lot already.
         let quieter_ear = self
             .balance
@@ -798,6 +823,26 @@ mod tests {
             let count = f.bands.iter().filter(|b| b.kind == Kind::Peak).count();
             assert_eq!(count, bands, "{rate}");
         }
+        let shelf = |kind| Shape {
+            imported: Some(Imported {
+                name: "x".into(),
+                preamp: -6.47,
+                filters: vec![Band {
+                    kind,
+                    freq: 12_000.0,
+                    gain: -12.0,
+                    width: Width::Q(0.7),
+                }],
+            }),
+            ..Shape::default()
+        };
+        let low = Format {
+            rate: 22_050,
+            channels: 2,
+        };
+        let gain = |kind| shelf(kind).tidied().filters(low).gain;
+        assert_eq!(gain(Kind::LowShelf), -18.47, "covers the whole song");
+        assert_eq!(gain(Kind::HighShelf), -6.47);
     }
 
     #[test]
@@ -809,6 +854,8 @@ mod tests {
         let surround = Format { channels: 6, ..CD };
         assert!(shape.filters(CD).chain().contains("balance_out=0.5"));
         assert!(!shape.filters(surround).chain().contains("stereotools"));
+        let as_stereo = shape.filters(CD);
+        assert_eq!(as_stereo.fitted(&shape.filters(surround)), None);
     }
 
     #[test]
@@ -894,6 +941,22 @@ mod tests {
             ..Shape::default()
         };
         assert!(close(squeezed.filters(CD).loudness(44_100).lowest, -13.5));
+        // Measured with libmpv: -7.3 and -36.5 dB.
+        for (threshold, ratio, heard) in [(-18.0, 3.0, -7.3), (-40.0, 20.0, -36.5)] {
+            let boosted = Shape {
+                preamp: 12.0,
+                headroom: false,
+                compressor: Compressor {
+                    on: true,
+                    threshold,
+                    ratio,
+                    ..Compressor::default()
+                },
+                ..Shape::default()
+            };
+            let lowest = boosted.filters(CD).loudness(44_100).lowest;
+            assert!((heard - 1.0..=heard).contains(&lowest), "{lowest}");
+        }
         let cut = all_at(10, -6.0).filters(CD).loudness(44_100);
         assert!(cut.lowest < -9.0 && cut.highest == 0.0, "{cut:?}");
     }
