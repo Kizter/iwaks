@@ -13,7 +13,7 @@ pub mod queue;
 pub use engine::Engine;
 pub use output::{volume_db, Signal, SoundMode};
 pub use player::{
-    AudioDevice, Crossfade, Options, PlayFailure, Player, PlayerState, ReplayGainMode,
+    AudioDevice, Crossfade, Options, OutputError, PlayFailure, Player, PlayerState, ReplayGainMode,
     DEFAULT_CROSSFADE_SECONDS,
 };
 pub use queue::RepeatMode;

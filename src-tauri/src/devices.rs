@@ -34,6 +34,10 @@ pub struct Level {
     /// Done by the device. Otherwise Windows does it, and exclusive output
     /// goes past it.
     pub hardware: bool,
+    /// Iwaks in the Windows volume mixer. Exclusive output goes past it.
+    pub mixer_db: f64,
+    /// The device or Iwaks is muted in Windows.
+    pub muted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -69,7 +73,8 @@ mod windows {
     use ::windows::Win32::Devices::FunctionDiscovery::PKEY_Device_EnumeratorName;
     use ::windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use ::windows::Win32::Media::Audio::{
-        IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+        IAudioSessionManager, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+        DEVICE_STATE_ACTIVE,
     };
     use ::windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -130,6 +135,9 @@ mod windows {
             let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
             let (mut min, mut max, mut step) = (0.0, 0.0, 0.0);
             volume.GetVolumeRange(&mut min, &mut max, &mut step)?;
+            // The one libmpv plays through: the default session of Iwaks.
+            let sessions: IAudioSessionManager = device.Activate(CLSCTX_ALL, None)?;
+            let mixer = sessions.GetSimpleAudioVolume(None, 0)?;
             Ok(Facts {
                 bus: Bus::from_enumerator(bus.as_deref()),
                 level: Level {
@@ -138,6 +146,8 @@ mod windows {
                     db: volume.GetMasterVolumeLevel()?.into(),
                     min_db: min.into(),
                     hardware: volume.QueryHardwareSupport()? & HARDWARE_VOLUME != 0,
+                    mixer_db: 20.0 * f64::from(mixer.GetMasterVolume()?).log10(),
+                    muted: volume.GetMute()?.as_bool() || mixer.GetMute()?.as_bool(),
                 },
             })
         }

@@ -23,7 +23,7 @@ const adjusted = {
   signal: null,
 } as unknown as PlayerState;
 const original: PlayerState = { ...adjusted, soundMode: "original" };
-const dac: OriginalPreview = { refusal: null, bus: "usb", hardwareVolume: true, louderDb: 0 };
+const dac: OriginalPreview = { device: "wasapi/{dac}", refusal: null, bus: "usb", hardwareVolume: true, louderDb: 0 };
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -55,7 +55,7 @@ describe("Sound mode", () => {
 
     await userEvent.click(button("Original"));
     await userEvent.click(await screen.findByRole("button", { name: "Switch, paused" }));
-    expect(api.setSoundMode).toHaveBeenCalledExactlyOnceWith("original");
+    expect(api.setSoundMode).toHaveBeenCalledExactlyOnceWith("original", "wasapi/{dac}");
   });
 
   it("says how much louder it can get when the device can't make up for it", async () => {
@@ -73,6 +73,7 @@ describe("Sound mode", () => {
     ["noDevice", /in Settings to use Original/],
     ["bluetooth", /Bluetooth always changes the sound/],
     ["notConnected", /not connected/],
+    ["muted", /muted in Windows/],
   ] as const)("explains why Original is not possible: %s", async (refusal, why) => {
     await askFor({ ...dac, refusal });
     expect(await screen.findByRole("alert")).toHaveTextContent(why);
@@ -84,7 +85,7 @@ describe("Sound mode", () => {
     render(<SoundMode state={original} />);
     expect(button("Original")).toHaveAttribute("aria-pressed", "true");
     await userEvent.click(button("Adjusted"));
-    expect(api.setSoundMode).toHaveBeenCalledWith("adjusted");
+    expect(api.setSoundMode).toHaveBeenCalledWith("adjusted", "wasapi/{dac}");
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't switch");
     expect(button("Adjusted")).toBeEnabled();
   });
@@ -134,7 +135,7 @@ describe("Volume slider", () => {
     render(<VolumeSlider state={original} />);
     await waitFor(() => expect(screen.getByRole("slider")).toHaveValue("12"));
     move(15);
-    expect(api.setDeviceVolume).toHaveBeenCalledWith(15);
+    expect(api.setDeviceVolume).toHaveBeenCalledWith(15, "wasapi/{dac}");
     expect(api.playerSetVolume).not.toHaveBeenCalled();
   });
 

@@ -11,7 +11,7 @@ const REFRESH_MS = 1000;
  */
 export function VolumeSlider({ state }: { state: PlayerState | null }) {
   const original = state?.soundMode === "original";
-  const device = state?.audioDevice;
+  const device = state?.audioDevice ?? "";
   const [draft, setDraft] = useState<number | null>(null);
   // `null`: the device has no volume of its own, or is not known yet.
   const [level, setLevel] = useState<number | null>(null);
@@ -44,7 +44,7 @@ export function VolumeSlider({ state }: { state: PlayerState | null }) {
     if (!original) return void playerSetVolume(draft);
     writes.current++;
     setLevel(draft);
-    void setDeviceVolume(draft).catch(() => setLevel(null));
+    void setDeviceVolume(draft, device).catch(() => setLevel(null));
   };
 
   const locked = original && level === null;

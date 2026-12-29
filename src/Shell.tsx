@@ -222,7 +222,7 @@ export function Shell({
                 {playerState.soundMode === "original" && (
                   <button
                     className="btn-ghost"
-                    onClick={() => void setSoundMode("adjusted").catch(console.error)}
+                    onClick={() => void setSoundMode("adjusted", playerState.audioDevice).catch(console.error)}
                   >
                     Use Adjusted
                   </button>

@@ -158,7 +158,8 @@ pub fn verdict(
     let bits = match decoded.bits() {
         Some(bits @ (8 | 16)) => bits,
         Some(_) => match file_bits {
-            Some(bits) if bits > 0 => bits,
+            // 16 bits are decoded into 16: the library has an older file.
+            Some(bits) if bits > 16 => bits,
             _ => return Signal::Unconfirmed,
         },
         None => return Signal::Unconfirmed,
@@ -299,6 +300,7 @@ mod tests {
             ("pcm_f32le", Some(32), &float, &s32),
             ("flac", Some(32), &s32, &s32),
             ("flac", None, &s32, &s32),
+            ("flac", Some(16), &s32, &params("s16", 48_000, 2)),
             ("flac", Some(16), &s32, &AudioParams::default()),
             // WavPack has a lossy mode that looks the same from here.
             ("wavpack", Some(24), &s32, &s32),

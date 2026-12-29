@@ -56,6 +56,7 @@ fn bare_player(thread: Option<JoinHandle<()>>, pump_thread: Option<ThreadId>) ->
         exclusive: AtomicBool::new(false),
         mode: Mutex::new(SoundMode::Adjusted),
         applied: Mutex::new(startup_plan(false)),
+        opening: AtomicBool::new(false),
         started_at: Mutex::new(0.0),
         last_format: Mutex::new(None),
         shuffle_seed: AtomicU64::new(1),
@@ -957,7 +958,7 @@ fn listing_devices_without_a_pump_answers_instead_of_hanging() {
         "and it gave up instead of waiting forever: {waited:?}"
     );
     // Queuing a switch on a player with no pump is equally harmless.
-    player.set_audio_device("anything");
+    player.push(Cmd::Refresh);
     player.shutdown();
 }
 
@@ -1014,7 +1015,7 @@ fn the_device_list_is_read_from_mpvs_node_tree() {
     let Some(target) = first_selectable_device(&player) else {
         panic!("mpv listed devices but none is selectable: {devices:?}");
     };
-    player.set_audio_device(&target);
+    let _ = player.set_output(&target, SoundMode::Adjusted);
     let switched = wait_for(&player, Duration::from_secs(5), |s| {
         s.audio_device == target
     })
@@ -1093,7 +1094,7 @@ fn choosing_a_device_is_reflected_in_the_published_state() {
         return;
     };
 
-    player.set_audio_device(&name);
+    let _ = player.set_output(&name, SoundMode::Adjusted);
     wait_for(&player, Duration::from_secs(5), |s| s.audio_device == name)
         .expect("state reports the selected device");
     player.shutdown();
@@ -1106,12 +1107,12 @@ fn the_system_default_choice_does_not_wedge_the_playback_thread() {
     }
     let player = start_player();
     if let Some(name) = first_selectable_device(&player) {
-        player.set_audio_device(&name);
+        let _ = player.set_output(&name, SoundMode::Adjusted);
         wait_for(&player, Duration::from_secs(5), |s| s.audio_device == name)
             .expect("device selected");
         // Empty means "auto" on the mpv side. mpv resolves that to whatever
         // it picked and need not report an empty name back.
-        player.set_audio_device("");
+        let _ = player.set_output("", SoundMode::Adjusted);
     }
     // With no audio endpoint the two calls above are skipped entirely —
     // re-opening an audio output that cannot exist is what crashed CI.
@@ -1299,7 +1300,7 @@ fn a_prefetched_core_follows_a_device_change() {
     player.play_tracks(tracks, 0);
     wait_for(&player, Duration::from_secs(10), |s| s.prefetched).expect("prefetched");
 
-    player.set_audio_device("null/test");
+    let _ = player.set_output("null/test", SoundMode::Adjusted);
     let idle = player.engine.lock().unwrap().idle().expect("still there");
     wait_for(&player, Duration::from_secs(2), |_| {
         idle.get_string("audio-device").as_deref() == Ok("null/test")
@@ -2006,4 +2007,40 @@ fn play_goes_on_where_the_output_was_lost() {
     .expect("plays again");
     assert!((41.0..46.0).contains(&s.position), "{}", s.position);
     player.shutdown();
+}
+
+#[test]
+fn a_switch_nobody_waits_for_never_happens() {
+    if !have_libmpv() {
+        return;
+    }
+    let player = start_player();
+    let (tx, rx) = mpsc::channel();
+    player.push(Cmd::SetOutput {
+        device: String::new(),
+        mode: SoundMode::Original,
+        claimed: Arc::new(AtomicBool::new(true)),
+        reply: tx,
+    });
+    assert!(rx.recv_timeout(SOON).is_err(), "dropped, not answered");
+    assert_eq!(player.snapshot().sound_mode, SoundMode::Adjusted);
+    assert_eq!(mpv_value(&player, "audio-exclusive"), "no");
+    player.shutdown();
+}
+
+#[test]
+fn closing_releases_the_sound_and_whoever_waits() {
+    if !have_libmpv() {
+        return;
+    }
+    let player = start_player();
+    let core = Arc::downgrade(&player.api());
+    player.shutdown();
+    assert!(core.upgrade().is_none(), "gone although the player is held");
+    let started = Instant::now();
+    assert_eq!(
+        player.set_output("", SoundMode::Original),
+        Err(OutputError::Refused("Iwaks is closing".into()))
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
 }

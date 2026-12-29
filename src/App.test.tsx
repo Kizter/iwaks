@@ -451,7 +451,7 @@ describe("failures are shown (issue #52)", () => {
       }),
     );
     await userEvent.click(screen.getByRole("button", { name: "Use Adjusted" }));
-    expect(api.setSoundMode).toHaveBeenCalledWith("adjusted");
+    expect(api.setSoundMode).toHaveBeenCalledWith("adjusted", player.audioDevice);
   });
 });
 

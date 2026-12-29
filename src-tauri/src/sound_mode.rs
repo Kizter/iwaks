@@ -8,10 +8,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use iwaks_library::db::Library;
-use iwaks_player::{volume_db, Player, PlayerState, ReplayGainMode, SoundMode};
+use iwaks_player::{volume_db, OutputError, Player, PlayerState, ReplayGainMode, SoundMode};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -22,7 +22,8 @@ const SETTING_SOUND_DEVICES: &str = "sound.devices.v1";
 
 /// 10 on the volume slider. Below that it is as good as silent.
 const QUIETEST_DB: f64 = -60.0;
-/// What ReplayGain commonly takes off a loud song, for when none is loaded.
+/// What ReplayGain commonly takes off a loud song. Always counted when it is on:
+/// the loaded song may have no tag, and the next one may be loud.
 const TYPICAL_REPLAYGAIN_DB: f64 = 10.0;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -32,6 +33,18 @@ struct DeviceSound {
     /// The device volume last used in Original, in percent.
     #[serde(default)]
     level: Option<i64>,
+    /// The Windows volume from before Original, until it is put back. Stored,
+    /// because the device can be unplugged and Iwaks can crash.
+    #[serde(default)]
+    before: Option<i64>,
+}
+
+impl DeviceSound {
+    /// The volume to put back, if nobody changed it since Iwaks did.
+    fn left_behind(&self, now: i64) -> Option<i64> {
+        let untouched = self.level.is_some_and(|level| (level - now).abs() <= 1);
+        self.before.filter(|_| untouched)
+    }
 }
 
 type DeviceSounds = BTreeMap<String, DeviceSound>;
@@ -72,6 +85,8 @@ pub enum Refusal {
     NoDevice,
     Bluetooth,
     NotConnected,
+    /// Original would be heard all the same.
+    Muted,
 }
 
 fn refusal(device: &str, facts: Option<&Facts>) -> Option<Refusal> {
@@ -85,14 +100,12 @@ fn refusal(device: &str, facts: Option<&Facts>) -> Option<Refusal> {
     }
 }
 
-/// How many dB Adjusted takes off the song at most. Everything that only makes
-/// it louder is left out, so this is never too small.
+/// How many dB Adjusted takes off a song. What makes it louder is left out.
 fn taken_away(state: &PlayerState) -> f64 {
     let volume = -volume_db(state.volume).max(QUIETEST_DB);
     let replaygain = match state.replaygain {
         ReplayGainMode::Off => 0.0,
-        _ if state.current.is_none() || state.stopped => TYPICAL_REPLAYGAIN_DB,
-        _ => (-state.replaygain_db).max(0.0),
+        _ => (-state.replaygain_db).max(TYPICAL_REPLAYGAIN_DB),
     };
     let preamp = (-state.eq_preamp).max(0.0);
     let bands = state.eq.iter().fold(0.0, |most: f64, g| most.max(-g));
@@ -109,6 +122,7 @@ struct Match {
 
 fn match_level(taken_away: f64, facts: &Facts) -> Match {
     let level = facts.level;
+    let taken_away = taken_away + (-level.mixer_db).clamp(0.0, -QUIETEST_DB);
     if !level.hardware {
         // Exclusive output goes past the Windows volume too.
         return Match {
@@ -124,13 +138,17 @@ fn match_level(taken_away: f64, facts: &Facts) -> Match {
     }
 }
 
-/// What has to be put back when Original ends.
+/// The device whose own volume Original changed.
 struct Lowered {
     device: String,
-    percent: i64,
+    /// The Windows volume from before.
+    before: i64,
+    /// The level last seen, which is also stored.
+    level: i64,
 }
 
-/// Only one switch at a time; holds the Windows volume from before Original.
+/// Holds the device that is lowered for Original. Locked during every change
+/// of device or mode, from the first look at the state to the last step.
 #[derive(Default)]
 pub struct SoundOutput(Mutex<Option<Lowered>>);
 
@@ -138,100 +156,160 @@ pub struct SoundOutput(Mutex<Option<Lowered>>);
 enum Start {
     /// As loud as it is now.
     Matched,
-    /// As the user left it on this device, or matched the first time.
+    /// As the user left it on this device, but never louder than it is.
     Remembered,
 }
 
-impl SoundOutput {
-    fn switch(
-        &self,
-        player: &Player,
-        db_path: &Path,
-        device: &str,
-        mode: SoundMode,
-        start: Start,
-    ) -> Result<(), String> {
-        let mut lowered = self.0.lock().expect("sound output");
-        remember_level(lowered.as_ref(), db_path);
-        if mode == SoundMode::Adjusted {
-            let done = player.set_output(device, mode);
-            // Not before Iwaks is back at the user's own volume.
-            if player.snapshot().sound_mode == SoundMode::Adjusted {
-                put_back(lowered.take());
-            }
-            return done;
-        }
+/// Everything a switch needs, while no other one can happen.
+struct Session<'a> {
+    lowered: MutexGuard<'a, Option<Lowered>>,
+    player: &'a Player,
+    db_path: &'a Path,
+}
 
-        let facts = devices::facts(device)?;
-        if let Some(why) = refusal(device, Some(&facts)) {
-            return Err(format!("Original is not possible here ({why:?})"));
+impl SoundOutput {
+    fn session<'a>(&'a self, player: &'a Player, db_path: &'a Path) -> Session<'a> {
+        Session {
+            lowered: self.0.lock().expect("sound output"),
+            player,
+            db_path,
         }
-        // Coming from Original on this same device, the volume from before is
-        // the one that is already kept.
-        let kept = lowered
-            .as_ref()
-            .filter(|l| l.device == device)
-            .map(|l| l.percent);
-        let remembered = match start {
-            Start::Matched => None,
-            Start::Remembered => stored(db_path, device).level,
-        };
-        let matched = match_level(taken_away(&player.snapshot()), &facts).db;
-        let target = facts.level.hardware.then(|| match (remembered, kept) {
-            (Some(percent), _) => Volume::Percent(percent),
-            (None, Some(_)) => Volume::Percent(facts.level.percent),
-            (None, None) => Volume::Db(matched.unwrap_or(facts.level.min_db)),
-        });
-        let louder = match target {
-            Some(Volume::Percent(percent)) => percent > facts.level.percent,
-            _ => false,
-        };
-        let set = |target: Option<Volume>| match target {
-            Some(volume) => devices::set_volume(device, volume),
-            None => Ok(()),
-        };
-        // Quieter before the switch, louder only once it is paused.
-        if !louder {
-            set(target)?;
+    }
+
+    /// Iwaks closes: put back what Windows had. Playback must have ended.
+    pub fn close(&self, db_path: &Path) {
+        let mut lowered = self.0.lock().expect("sound output");
+        if let Some(l) = lowered.as_mut() {
+            remember_level(l, db_path);
         }
-        let done = player.set_output(device, mode);
-        if player.snapshot().sound_mode != SoundMode::Original {
-            if facts.level.hardware {
-                put_back(Some(Lowered {
-                    device: device.to_string(),
-                    percent: kept.unwrap_or(facts.level.percent),
-                }));
-            }
-            if kept.is_none() {
-                put_back(lowered.take());
-            }
-            *lowered = None;
-            return done.and(Err("Original could not be turned on".into()));
-        }
-        if louder {
-            set(target)?;
-        }
-        if kept.is_none() {
-            // Left Original on another device.
-            put_back(lowered.take());
-            if facts.level.hardware {
-                *lowered = Some(Lowered {
-                    device: device.to_string(),
-                    percent: facts.level.percent,
-                });
+        put_back(lowered.take(), db_path);
+    }
+}
+
+impl Session<'_> {
+    /// Play on `device`, in the mode the user chose for it.
+    fn use_device(&mut self, device: &str) -> Result<(), OutputError> {
+        if stored(self.db_path, device).mode == SoundMode::Original {
+            match self.original(device, Start::Remembered) {
+                Err(OutputError::Refused(e)) => {
+                    warn("Original not available, using Adjusted", &e);
+                }
+                done => return done,
             }
         }
-        // Known from now on, even if Iwaks does not close properly.
-        remember_level(lowered.as_ref(), db_path);
+        self.adjusted(device)
+    }
+
+    fn adjusted(&mut self, device: &str) -> Result<(), OutputError> {
+        if let Some(l) = self.lowered.as_mut() {
+            remember_level(l, self.db_path);
+        }
+        let done = self.player.set_output(device, SoundMode::Adjusted);
+        // Not before Iwaks is surely back at the user's own volume.
+        if done != Err(OutputError::Unknown)
+            && self.player.snapshot().sound_mode == SoundMode::Adjusted
+        {
+            put_back(self.lowered.take(), self.db_path);
+            if done.is_ok() {
+                self.heal(device);
+            }
+        }
         done
     }
 
-    /// Iwaks closes: keep the level for next time, then put back what Windows
-    /// had. Playback must have ended.
-    pub fn close(&self, db_path: &Path) {
-        let mut lowered = self.0.lock().expect("sound output");
-        remember_level(lowered.as_ref(), db_path);
-        put_back(lowered.take());
+    /// The device was unplugged, or Iwaks crashed, while it was lowered.
+    fn heal(&self, device: &str) {
+        let sound = stored(self.db_path, device);
+        if sound.before.is_none() {
+            return;
+        }
+        let Ok(facts) = devices::facts(device) else {
+            return;
+        };
+        match sound.left_behind(facts.level.percent) {
+            Some(before) => put_back(
+                Some(Lowered {
+                    device: device.to_string(),
+                    before,
+                    level: facts.level.percent,
+                }),
+                self.db_path,
+            ),
+            None => forget_before(device, self.db_path),
+        }
+    }
+
+    fn original(&mut self, device: &str, start: Start) -> Result<(), OutputError> {
+        let refused = |why: String| Err(OutputError::Refused(why));
+        let now = self.player.snapshot();
+        if now.sound_mode == SoundMode::Original && now.audio_device == device {
+            return Ok(());
+        }
+        let facts = match devices::facts(device) {
+            Ok(facts) => facts,
+            Err(e) => return refused(e),
+        };
+        if let Some(why) = refusal(device, Some(&facts)) {
+            return refused(format!("Original is not possible here ({why:?})"));
+        }
+        if let Some(l) = self.lowered.as_mut() {
+            remember_level(l, self.db_path);
+        }
+
+        // Quieter first. From here on every way out either puts the volume
+        // back with Iwaks at the user's own volume, or leaves it low.
+        let mut next = None;
+        if facts.level.hardware {
+            let sound = stored(self.db_path, device);
+            let percent = facts.level.percent;
+            let lowered = Lowered {
+                device: device.to_string(),
+                before: sound.left_behind(percent).unwrap_or(percent),
+                level: percent,
+            };
+            let before = Some(lowered.before);
+            if let Err(e) = store(self.db_path, device, |d| d.before = before) {
+                return refused(e);
+            }
+            let to = match start {
+                Start::Matched => match_level(taken_away(&now), &facts).db,
+                Start::Remembered => None,
+            }
+            .map_or_else(
+                || Volume::Percent(sound.level.unwrap_or(0).min(percent)),
+                Volume::Db,
+            );
+            if let Err(e) = devices::set_volume(device, to) {
+                forget_before(device, self.db_path);
+                return refused(e);
+            }
+            next = Some(lowered);
+        }
+
+        match self.player.set_output(device, SoundMode::Original) {
+            Ok(()) => {
+                // The device used before, if it was another one.
+                put_back(self.lowered.take(), self.db_path);
+                *self.lowered = next;
+                // Known from now on, even if Iwaks does not close properly.
+                if let Some(l) = self.lowered.as_mut() {
+                    remember_level(l, self.db_path);
+                }
+                Ok(())
+            }
+            Err(OutputError::Unknown) => {
+                // It may still happen, so the device stays low.
+                *self.lowered = next;
+                Err(OutputError::Unknown)
+            }
+            Err(e) => {
+                put_back(next, self.db_path);
+                if self.player.snapshot().sound_mode == SoundMode::Adjusted {
+                    put_back(self.lowered.take(), self.db_path);
+                }
+                Err(e)
+            }
+        }
     }
 }
 
@@ -239,56 +317,42 @@ fn warn(what: &str, e: &str) {
     iwaks_log::line(iwaks_log::Level::Warn, &format!("{what}: {e}"));
 }
 
-fn remember_level(lowered: Option<&Lowered>, db_path: &Path) {
-    let Some(lowered) = lowered else { return };
-    // Gone with its device, if that was unplugged: the old one stays.
-    let Ok(facts) = devices::facts(&lowered.device) else {
-        return;
-    };
-    let level = Some(facts.level.percent);
-    if let Err(e) = store(db_path, &lowered.device, |d| d.level = level) {
-        warn("device volume not saved", &e);
+fn remember_level(lowered: &mut Lowered, db_path: &Path) {
+    // Gone with its device, if that was unplugged: the last one seen stays.
+    if let Ok(facts) = devices::facts(&lowered.device) {
+        save_level(lowered, facts.level.percent, db_path);
     }
 }
 
-fn put_back(lowered: Option<Lowered>) {
+fn save_level(lowered: &mut Lowered, percent: i64, db_path: &Path) {
+    match store(db_path, &lowered.device, |d| d.level = Some(percent)) {
+        Ok(()) => lowered.level = percent,
+        Err(e) => warn("device volume not saved", &e),
+    }
+}
+
+/// Stays stored when the device is not there, for when it comes back.
+fn put_back(lowered: Option<Lowered>, db_path: &Path) {
     let Some(lowered) = lowered else { return };
-    let volume = Volume::Percent(lowered.percent);
-    if let Err(e) = devices::set_volume(&lowered.device, volume) {
-        warn("Windows volume not put back", &e);
+    let volume = Volume::Percent(lowered.before);
+    match devices::set_volume(&lowered.device, volume) {
+        Ok(()) => forget_before(&lowered.device, db_path),
+        Err(e) => warn("Windows volume not put back yet", &e),
+    }
+}
+
+fn forget_before(device: &str, db_path: &Path) {
+    if let Err(e) = store(db_path, device, |d| d.before = None) {
+        warn("device volume not saved", &e);
     }
 }
 
 /// Bring back device and mode at launch, before the last queue is loaded.
 pub fn restore(output: &SoundOutput, player: &Player, db_path: &Path) {
     let device = read_setting(db_path, SETTING_AUDIO_DEVICE).unwrap_or_default();
-    let _ = use_device(output, player, db_path, &device);
-}
-
-/// Play on `device`, in the mode the user chose for it.
-fn use_device(
-    output: &SoundOutput,
-    player: &Player,
-    db_path: &Path,
-    device: &str,
-) -> Result<(), String> {
-    let now = player.snapshot().sound_mode;
-    if stored(db_path, device).mode == SoundMode::Original {
-        let mode = SoundMode::Original;
-        match output.switch(player, db_path, device, mode, Start::Remembered) {
-            Ok(()) => return Ok(()),
-            // Adjusted is never louder, so it is safe to go on with.
-            Err(e) => warn("Original not available, using Adjusted", &e),
-        }
-        return output.switch(player, db_path, device, SoundMode::Adjusted, Start::Matched);
+    if let Err(e) = output.session(player, db_path).use_device(&device) {
+        warn("output device not restored", &e.to_string());
     }
-    if now == SoundMode::Original {
-        let mode = SoundMode::Adjusted;
-        return output.switch(player, db_path, device, mode, Start::Matched);
-    }
-    // Between two devices in Adjusted the music just goes on.
-    player.set_audio_device(device);
-    Ok(())
 }
 
 fn live(state: &AppState) -> Result<std::sync::Arc<Player>, String> {
@@ -305,18 +369,24 @@ fn chosen_device(state: &AppState) -> String {
 /// the page and the session still agree.
 #[tauri::command(async)]
 pub fn set_audio_device(name: String, state: State<'_, AppState>) -> Result<(), String> {
-    open_lib(&state)?
-        .set_setting(SETTING_AUDIO_DEVICE, &name)
-        .map_err(|e| e.to_string())?;
-    match player(&state) {
-        Some(p) => use_device(&state.sound, &p, &state.db_path, &name),
-        None => Ok(()),
-    }
+    let save = || {
+        open_lib(&state)?
+            .set_setting(SETTING_AUDIO_DEVICE, &name)
+            .map_err(|e| e.to_string())
+    };
+    let Some(p) = player(&state) else {
+        return save();
+    };
+    let mut session = state.sound.session(&p, &state.db_path);
+    save()?;
+    session.use_device(&name).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OriginalPreview {
+    /// What this is about; sent back when the user agrees.
+    device: String,
     refusal: Option<Refusal>,
     bus: Bus,
     hardware_volume: bool,
@@ -331,30 +401,41 @@ pub fn preview_original(state: State<'_, AppState>) -> Result<OriginalPreview, S
     let device = chosen_device(&state);
     let facts = devices::facts(&device).ok();
     Ok(OriginalPreview {
-        refusal: refusal(&device, facts.as_ref()),
+        refusal: refusal(&device, facts.as_ref())
+            .or(facts.filter(|f| f.level.muted).map(|_| Refusal::Muted)),
         bus: facts.map_or(Bus::Unknown, |f| f.bus),
         hardware_volume: facts.is_some_and(|f| f.level.hardware),
         louder_db: facts.map_or(0, |f| {
             let louder = match_level(taken_away(&p.snapshot()), &f).louder_db;
             louder.max(0.0).ceil() as i64
         }),
+        device,
     })
 }
 
-/// Original or Adjusted for the chosen device, from now on.
+/// Original or Adjusted for `device`, from now on. It has to be the chosen one
+/// still: the user agreed to a level on that device and no other.
 #[tauri::command(async)]
-pub fn set_sound_mode(mode: SoundMode, state: State<'_, AppState>) -> Result<(), String> {
+pub fn set_sound_mode(
+    mode: SoundMode,
+    device: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let p = live(&state)?;
-    let device = chosen_device(&state);
+    let mut session = state.sound.session(&p, &state.db_path);
+    if chosen_device(&state) != device {
+        return Err("the output device was changed meanwhile".into());
+    }
     let before = stored(&state.db_path, &device).mode;
     store(&state.db_path, &device, |d| d.mode = mode)?;
-    let done = state
-        .sound
-        .switch(&p, &state.db_path, &device, mode, Start::Matched);
+    let done = match mode {
+        SoundMode::Original => session.original(&device, Start::Matched),
+        SoundMode::Adjusted => session.adjusted(&device),
+    };
     if done.is_err() && mode == SoundMode::Original {
         let _ = store(&state.db_path, &device, |d| d.mode = before);
     }
-    done
+    done.map_err(|e| e.to_string())
 }
 
 /// After the output was lost: use the device again. If that brings back
@@ -362,14 +443,17 @@ pub fn set_sound_mode(mode: SoundMode, state: State<'_, AppState>) -> Result<(),
 #[tauri::command(async)]
 pub fn retry_output(state: State<'_, AppState>) -> Result<(), String> {
     let p = live(&state)?;
+    let mut session = state.sound.session(&p, &state.db_path);
     let device = chosen_device(&state);
     if stored(&state.db_path, &device).mode != p.snapshot().sound_mode {
-        use_device(&state.sound, &p, &state.db_path, &device)?;
+        session.use_device(&device).map_err(|e| e.to_string())?;
         if p.snapshot().sound_mode == SoundMode::Original {
             return Ok(());
         }
     }
-    p.toggle_play();
+    if p.snapshot().stopped {
+        p.toggle_play();
+    }
     Ok(())
 }
 
@@ -379,17 +463,32 @@ pub fn retry_output(state: State<'_, AppState>) -> Result<(), String> {
 pub fn get_device_volume(state: State<'_, AppState>) -> Result<Option<i64>, String> {
     let device = live(&state)?.snapshot().audio_device;
     let level = devices::facts(&device)?.level;
+    // Remembered as it changes, also from outside: after unplugging the device
+    // or a crash there is no other chance.
+    if let Ok(mut lowered) = state.sound.0.try_lock() {
+        if let Some(l) = lowered.as_mut() {
+            if l.device == device && l.level != level.percent {
+                save_level(l, level.percent, &state.db_path);
+            }
+        }
+    }
     Ok(level.hardware.then_some(level.percent))
 }
 
 #[tauri::command(async)]
-pub fn set_device_volume(percent: i64, state: State<'_, AppState>) -> Result<(), String> {
-    let now = live(&state)?.snapshot();
-    // In Adjusted this would change the Windows volume of everything else.
-    if now.sound_mode != SoundMode::Original {
+pub fn set_device_volume(
+    percent: i64,
+    device: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    // Only what Original lowered: anything else is not for Iwaks to change.
+    let mut lowered = state.sound.0.lock().expect("sound output");
+    let Some(l) = lowered.as_mut().filter(|l| l.device == device) else {
         return Err("only in Original".into());
-    }
-    devices::set_volume(&now.audio_device, Volume::Percent(percent))
+    };
+    devices::set_volume(&device, Volume::Percent(percent))?;
+    save_level(l, percent, &state.db_path);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -405,6 +504,8 @@ mod tests {
                 db,
                 min_db,
                 hardware,
+                mixer_db: 0.0,
+                muted: false,
             },
         }
     }
@@ -453,6 +554,33 @@ mod tests {
     }
 
     #[test]
+    fn the_volume_mixer_counts() {
+        for hardware in [true, false] {
+            let mut quiet = facts(Bus::Usb, hardware, 0.0, -10.0);
+            quiet.level.mixer_db = -20.0;
+            let m = match_level(0.0, &quiet);
+            let expected = if hardware { 10.0 } else { 20.0 };
+            assert!(close(m.louder_db, expected), "{hardware}");
+        }
+        let mut silent = facts(Bus::Usb, false, 0.0, -10.0);
+        silent.level.mixer_db = f64::NEG_INFINITY;
+        assert_eq!(match_level(0.0, &silent).louder_db, 60.0);
+    }
+
+    #[test]
+    fn the_volume_from_before_is_put_back_only_if_nobody_touched_it() {
+        let left = DeviceSound {
+            level: Some(15),
+            before: Some(54),
+            ..DeviceSound::default()
+        };
+        assert_eq!(left.left_behind(15), Some(54));
+        assert_eq!(left.left_behind(16), Some(54), "rounding");
+        assert_eq!(left.left_behind(30), None, "changed by hand");
+        assert_eq!(DeviceSound::default().left_behind(15), None);
+    }
+
+    #[test]
     fn replaygain_preamp_and_lowered_bands_count() {
         let full = PlayerState {
             volume: 100,
@@ -463,26 +591,24 @@ mod tests {
         eq[3] = -4.0;
         let shaped = PlayerState {
             replaygain: ReplayGainMode::Track,
-            replaygain_db: -8.5,
+            replaygain_db: -11.5,
             eq_preamp: -3.0,
             eq,
             ..full.clone()
         };
-        assert!(close(taken_away(&shaped), 15.5));
+        assert!(close(taken_away(&shaped), 18.5));
         // What makes it louder in Adjusted does not count against that.
         let boosted = PlayerState {
-            replaygain: ReplayGainMode::Track,
-            replaygain_db: 4.0,
             eq_preamp: 5.0,
             ..full.clone()
         };
         assert_eq!(taken_away(&boosted), 0.0);
-        let nothing_loaded = PlayerState {
+        // This song has no tag; the next one may be loud.
+        let untagged = PlayerState {
             replaygain: ReplayGainMode::Track,
-            current: None,
             ..full
         };
-        assert_eq!(taken_away(&nothing_loaded), TYPICAL_REPLAYGAIN_DB);
+        assert_eq!(taken_away(&untagged), TYPICAL_REPLAYGAIN_DB);
         let silent = PlayerState {
             volume: 0,
             ..state()
@@ -508,7 +634,8 @@ mod tests {
             stored(&db, "dac"),
             DeviceSound {
                 mode: SoundMode::Original,
-                level: Some(34)
+                level: Some(34),
+                before: None
             }
         );
         assert_eq!(stored(&db, "headset").mode, SoundMode::Adjusted);

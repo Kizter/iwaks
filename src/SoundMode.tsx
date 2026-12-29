@@ -7,6 +7,7 @@ import type { OriginalPreview, PlayerState, Signal, SoundMode as Mode } from "./
 const REFUSED: Record<NonNullable<OriginalPreview["refusal"]>, string> = {
   noDevice: "Choose your DAC under Output device in Settings to use Original.",
   bluetooth: "Bluetooth always changes the sound, so Original is not available on this device.",
+  muted: "The sound is muted in Windows. Turn it on there first, because Original can be heard anyway.",
   notConnected: "Your output device is not connected, or can't play Original.",
 };
 
@@ -45,7 +46,7 @@ export function SoundMode({ state }: { state: PlayerState }) {
       setBusy(false);
     }
   };
-  const use = (mode: Mode) => attempt(() => setSoundMode(mode));
+  const use = (mode: Mode, device: string) => attempt(() => setSoundMode(mode, device));
   const ask = () =>
     attempt(async () => {
       const next = await previewOriginal();
@@ -71,7 +72,7 @@ export function SoundMode({ state }: { state: PlayerState }) {
           className={`segmented-btn${original ? "" : " on"}`}
           aria-pressed={!original}
           disabled={busy}
-          onClick={() => original && void use("adjusted")}
+          onClick={() => original && void use("adjusted", state.audioDevice)}
         >
           Adjusted
         </button>
@@ -90,7 +91,10 @@ export function SoundMode({ state }: { state: PlayerState }) {
       {preview && (
         <Dialog title="Play the original sound?" onClose={() => setPreview(null)}>
           <Loudness preview={preview} />
-          <p>Other apps are silent while Iwaks uses this device.</p>
+          <p>
+            Other apps are silent while Iwaks uses this device. Effects outside Iwaks, such as
+            Equalizer APO, are left out too, including any volume they take away.
+          </p>
           {preview.bus === "usb" && (
             <p>If this is a wireless dongle, the headphones may still compress the sound.</p>
           )}
@@ -103,7 +107,7 @@ export function SoundMode({ state }: { state: PlayerState }) {
               className="btn-primary"
               onClick={() => {
                 setPreview(null);
-                void use("original");
+                void use("original", preview.device);
               }}
             >
               Switch, paused
@@ -134,8 +138,9 @@ function Loudness({ preview: { hardwareVolume, louderDb } }: { preview: Original
   }
   return (
     <p>
-      Iwaks lowers the volume of your device first, so it should sound about as loud as now. The
-      volume slider then controls the device itself.
+      Iwaks lowers the volume of your device first, so it should not get louder than now. Without
+      ReplayGain some songs are louder than others. The volume slider then controls the device
+      itself.
     </p>
   );
 }

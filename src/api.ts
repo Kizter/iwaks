@@ -244,9 +244,9 @@ export function previewOriginal(): Promise<OriginalPreview> {
   return invoke<OriginalPreview>("preview_original");
 }
 
-/** For the chosen device, from now on. Playback is paused. */
-export function setSoundMode(mode: SoundMode): Promise<void> {
-  return invoke<void>("set_sound_mode", { mode });
+/** For `device`, from now on; refused if another one is chosen. Pauses. */
+export function setSoundMode(mode: SoundMode, device: string): Promise<void> {
+  return invoke<void>("set_sound_mode", { mode, device });
 }
 
 /** Use the output again after it was lost. */
@@ -259,8 +259,8 @@ export function getDeviceVolume(): Promise<number | null> {
   return invoke<number | null>("get_device_volume");
 }
 
-export function setDeviceVolume(percent: number): Promise<void> {
-  return invoke<void>("set_device_volume", { percent });
+export function setDeviceVolume(percent: number, device: string): Promise<void> {
+  return invoke<void>("set_device_volume", { percent, device });
 }
 
 /** The stored device name (`""` = system default). */

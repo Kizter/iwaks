@@ -120,7 +120,9 @@ export type Signal =
 /** What turning on Original would mean for the chosen device. */
 export interface OriginalPreview {
   /** Why it is not possible. */
-  refusal: "noDevice" | "bluetooth" | "notConnected" | null;
+  refusal: "noDevice" | "bluetooth" | "notConnected" | "muted" | null;
+  /** What the user agrees to is for this device only. */
+  device: string;
   bus: "usb" | "bluetooth" | "other" | "unknown";
   hardwareVolume: boolean;
   louderDb: number;

@@ -164,6 +164,12 @@ impl Engine {
         self.cores[slot].take()
     }
 
+    /// Release every core. Only once the pump is gone.
+    pub fn release_all(&mut self) {
+        self.cores = [None, None, None];
+        self.outgoing = None;
+    }
+
     /// Is a fade in flight?
     pub fn is_fading(&self) -> bool {
         self.outgoing.is_some()

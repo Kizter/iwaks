@@ -85,6 +85,24 @@ const DEVICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Opening an exclusive output can take a while on some drivers.
 const OUTPUT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Why [`Player::set_output`] did not work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputError {
+    /// It did not happen. The state says what is in force.
+    Refused(String),
+    /// It was started and did not end: it may still take effect.
+    Unknown,
+}
+
+impl std::fmt::Display for OutputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(why) => f.write_str(why),
+            Self::Unknown => f.write_str("the audio driver does not answer"),
+        }
+    }
+}
+
 /// Crossfade preferences (issue #27). `enabled` is the separate flag the plan
 /// settled on: a duration of 0 must be able to mean "very short fade", not
 /// "off".
@@ -350,11 +368,13 @@ enum Cmd {
     /// Ask the pump to read `audio-device-list` and answer on the channel.
     ListDevices(mpsc::Sender<Vec<AudioDevice>>),
     /// Apply a device and sound mode on the pump thread, and say how it went.
-    /// `mode: None` keeps the current one.
     SetOutput {
         device: String,
-        mode: Option<SoundMode>,
-        reply: Option<mpsc::Sender<Result<(), String>>>,
+        mode: SoundMode,
+        /// Set by whoever comes first: the pump to run this, or the caller
+        /// that gave up on it.
+        claimed: Arc<AtomicBool>,
+        reply: mpsc::Sender<Result<(), String>>,
     },
     /// Turn WASAPI exclusive output on/off mid-session (issue #31). Applied on
     /// the pump thread, which is the only place libmpv may be touched.
@@ -405,6 +425,9 @@ pub struct Player {
     /// What libmpv was last told, so that only changes are sent: setting the
     /// same `af` again is audible.
     applied: Mutex<OutputPlan>,
+    /// The song was asked for and is not open yet: libmpv still reports the
+    /// formats of the one before.
+    opening: AtomicBool,
     /// Second the loaded song started at; not 0 when it was resumed.
     started_at: Mutex<f64>,
     /// Sample rate and bit depth of the song loaded last.
@@ -554,6 +577,7 @@ impl Player {
             exclusive: AtomicBool::new(options.audio_exclusive),
             mode: Mutex::new(SoundMode::Adjusted),
             applied: Mutex::new(startup_plan(options.audio_exclusive)),
+            opening: AtomicBool::new(false),
             started_at: Mutex::new(0.0),
             last_format: Mutex::new(None),
             shuffle_seed: AtomicU64::new(0xDEADBEEF),
@@ -781,28 +805,36 @@ impl Player {
     /// is done. Playback is paused whenever Original is left or entered: the
     /// level is another one on the other side.
     ///
-    /// On an error the old mode is back in force, or playback stays paused.
-    pub fn set_output(&self, device: &str, mode: SoundMode) -> Result<(), String> {
+    /// Between two devices in Adjusted the music goes on. An empty `device` is
+    /// "let the OS choose".
+    pub fn set_output(&self, device: &str, mode: SoundMode) -> Result<(), OutputError> {
+        let refused = |why: &str| Err(OutputError::Refused(why.into()));
         let (tx, rx) = mpsc::channel();
+        let claimed = Arc::new(AtomicBool::new(false));
         self.push(Cmd::SetOutput {
             device: device.to_string(),
-            mode: Some(mode),
-            reply: Some(tx),
+            mode,
+            claimed: Arc::clone(&claimed),
+            reply: tx,
         });
-        rx.recv_timeout(OUTPUT_TIMEOUT)
-            .unwrap_or_else(|_| Err("the playback thread did not answer".into()))
-    }
-
-    /// Switch the output device; an empty `name` restores "let the OS choose".
-    ///
-    /// Applied by the pump like every other mpv change, so a failed switch leaves
-    /// the current output untouched and is visible in the next state tick.
-    pub fn set_audio_device(&self, name: &str) {
-        self.push(Cmd::SetOutput {
-            device: name.to_string(),
-            mode: None,
-            reply: None,
-        });
+        {
+            match rx.recv_timeout(OUTPUT_TIMEOUT) {
+                Ok(done) => done.map_err(OutputError::Refused),
+                // Dropped without running: Iwaks is closing.
+                Err(mpsc::RecvTimeoutError::Disconnected) => refused("Iwaks is closing"),
+                // Nobody took it yet, and now nobody will.
+                Err(_) if !claimed.swap(true, Ordering::SeqCst) => {
+                    refused("the playback thread did not answer")
+                }
+                Err(_) => {
+                    // Running: it has as long again.
+                    match rx.recv_timeout(OUTPUT_TIMEOUT) {
+                        Ok(done) => done.map_err(OutputError::Refused),
+                        Err(_) => Err(OutputError::Unknown),
+                    }
+                }
+            }
+        }
     }
 
     /// Turn exclusive (bit-perfect) output on/off mid-session (issue #31).
@@ -952,8 +984,13 @@ impl Player {
             } else {
                 // The pump's wait_event times out ≤100 ms, so join returns fast.
                 let _ = handle.join();
+                // Silent from here on, also if someone still holds the player:
+                // the caller is about to put the Windows volume back.
+                self.engine.lock().unwrap().release_all();
             }
         }
+        // Whoever waits for an answer gets none.
+        self.commands.lock().unwrap().clear();
         self.stopped.store(true, Ordering::SeqCst);
         // The pump is gone, so releasing the cores that are not playing here is
         // safe: `Mpv::drop` calls `mpv_terminate`, and with no pump left there is
@@ -1025,8 +1062,15 @@ impl Player {
                 from,
                 paused,
             } => {
-                let _ = set_pause(&self.api(), paused);
+                // Playing only once the old song is gone, or it is heard again.
+                if paused {
+                    let _ = set_pause(&self.api(), true);
+                }
                 self.play_index(index, from);
+                if !paused {
+                    let _ = set_pause(&self.api(), false);
+                    self.emit();
+                }
             }
             Cmd::TogglePlay => {
                 if self.stopped.load(Ordering::SeqCst) {
@@ -1160,16 +1204,18 @@ impl Player {
             Cmd::SetOutput {
                 device,
                 mode,
+                claimed,
                 reply,
             } => {
+                if claimed.swap(true, Ordering::SeqCst) {
+                    return; // the caller gave up and went on without it
+                }
                 let done = self.apply_device_and_mode(&device, mode);
                 if let Err(e) = &done {
                     iwaks_log::line(iwaks_log::Level::Warn, &format!("output not changed: {e}"));
                 }
                 self.emit();
-                if let Some(reply) = reply {
-                    let _ = reply.send(done);
-                }
+                let _ = reply.send(done);
             }
             Cmd::SetAudioExclusive(on) => {
                 // libmpv opens the output again when this changes, which hands
@@ -1248,9 +1294,8 @@ impl Player {
 
     /// Change device and mode (pump thread only). Whatever can make the sound
     /// louder happens while it is paused, and full volume comes last.
-    fn apply_device_and_mode(&self, device: &str, mode: Option<SoundMode>) -> Result<(), String> {
+    fn apply_device_and_mode(&self, device: &str, mode: SoundMode) -> Result<(), String> {
         let before = *self.mode.lock().unwrap();
-        let mode = mode.unwrap_or(before);
         if before == SoundMode::Original || mode == SoundMode::Original {
             // One core is left: Original has the device to itself.
             self.abandon_fade();
@@ -1264,9 +1309,11 @@ impl Player {
         }
         // libmpv reads an empty `audio-device` as "let the OS choose".
         let value = if device.is_empty() { "auto" } else { device };
-        self.api()
-            .command(&["set", "audio-device", value])
-            .map_err(|e| format!("mpv refused the device '{value}' ({e})"))?;
+        if let Err(e) = self.api().command(&["set", "audio-device", value]) {
+            // The mode may be Adjusted by now; its effects belong to it.
+            self.apply_output();
+            return Err(format!("mpv refused the device '{value}' ({e})"));
+        }
         {
             // A song waiting to fade in, and every later one, belongs there too.
             let mut engine = self.engine.lock().unwrap();
@@ -1304,6 +1351,7 @@ impl Player {
         self.stopped.store(false, Ordering::SeqCst);
         *self.started_at.lock().unwrap() = from;
         if let Some((path, format)) = track {
+            self.opening.store(true, Ordering::SeqCst);
             self.open_output_for(format);
             let api = self.api();
             let start = format!("start={from}");
@@ -1328,10 +1376,19 @@ impl Player {
     }
 
     fn settle_gapless(&self) {
-        let waiting = self.applied.lock().unwrap().gapless == "no";
-        if waiting && self.api().get_i64("audio-out-params/samplerate").is_ok() {
+        if self.output_settled() || self.opening.load(Ordering::SeqCst) {
+            return;
+        }
+        // Only a song that is heard has surely opened its own output; until
+        // then the one of the song before may still be there.
+        let from = *self.started_at.lock().unwrap();
+        if self.api().get_double("playback-time").unwrap_or(0.0) > from + 0.2 {
             self.set_gapless(self.plan().gapless);
         }
+    }
+
+    fn output_settled(&self) -> bool {
+        self.applied.lock().unwrap().gapless != "no"
     }
 
     fn set_gapless(&self, value: &'static str) {
@@ -1344,6 +1401,8 @@ impl Player {
     fn read_signal(&self, api: &Mpv, current: Option<&Track>, mute: bool) -> Option<Signal> {
         if *self.mode.lock().unwrap() != SoundMode::Original
             || mute
+            || self.opening.load(Ordering::SeqCst)
+            || !self.output_settled()
             || self.stopped.load(Ordering::SeqCst)
         {
             return None;
@@ -1499,6 +1558,7 @@ impl Player {
             }
             MpvEvent::FileLoaded => {
                 if slot == self.engine.lock().unwrap().active_slot() {
+                    self.opening.store(false, Ordering::SeqCst);
                     self.emit();
                 }
             }
