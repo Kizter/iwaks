@@ -47,7 +47,9 @@ Iwaks runs on 64-bit Windows and uses WebView2, which comes with Windows 11.
 - Two sound modes, remembered for each output device. **Original** sends the file to your DAC without volume, equalizer or ReplayGain, and says whether it arrives bit-perfect. **Adjusted** is for your own sound.
 - Original lowers the volume of the device first where it can, tells you how much louder it can get where it can't, and always waits for you to press play
 - WASAPI output, shared by default, with an exclusive mode you can turn on
-- 10-band equalizer with preamp, ReplayGain by track or album, and crossfade
+- Equalizer with 5, 10, 15 or 31 bands, bass, treble and balance, remembered for each output device. It lowers the sound by what you boost, so that it does not distort.
+- Imports parametric presets for your headphones from [AutoEq](https://autoeq.app) or Equalizer APO
+- Limiter and compressor, ReplayGain by track or album, and crossfade
 - Playback speed and a sleep timer
 
 **Library**

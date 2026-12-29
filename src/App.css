@@ -2210,7 +2210,7 @@ input[type="range"].eq-flat-slider {
 }
 
 /* 31 of them, each still wide enough to grab. */
-.dialog-wide {
+.dialog.dialog-wide {
   width: min(1000px, 94vw);
 }
 .eq-bands-wide {

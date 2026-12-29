@@ -260,6 +260,16 @@ Alpha-ramp aksen `--ink-a07/a09/a10/a12/a15/a16/a18/a20/a35/a45` via `color-mix(
 - Mode per perangkat ada di setting `sound.devices.v1`, dengan nama perangkat mpv (endpoint ID). DAC di port USB lain bisa dianggap perangkat baru dan mulai dari Adjusted.
 - **Lagu terakhir kini kembali di posisinya.** `seek` tepat setelah `loadfile` diabaikan mpv; posisi sekarang dikirim lewat opsi `start`.
 
+**Amendemen v1.6.0 (equalizer, tone, dynamics, impor preset):**
+
+- **Satu nilai, `Shape`** (`crates/player/src/shape.rs`), menyimpan semua pilihan pengguna. `Shape::filters(format)` membuat filter untuk satu lagu. Dari situ, tanpa efek samping, dihitung teks `af`, perintah untuk chain yang berjalan, dan respons frekuensi. Menggantikan `eq_af_chain` dan `Cmd::SetEq`.
+- **Chain dibuat per lagu**, karena filter di atau di atas 0,49 sample rate membuat lagu bisu (32 kHz) atau chain dibuang (22,05 kHz). Itu bug di 1.5.0.
+- **Menggeser slider mengirim `af-command`** (`crates/player/src/player/effects.rs`), bukan membangun ulang. Tahap baru dibangun ulang di balik volume yang turun sebentar. mpv lupa nilai dari perintah setiap kali seek atau ganti lagu, jadi teks `af` diperbarui dulu dan nilainya dikirim ulang tiap tick.
+- **Chain yang ditolak FFmpeg tidak memberi error** saat dipasang, tetapi perintah kepadanya gagal. Iwaks lalu memutar tanpa chain dan mengatakannya (`shape_failed`).
+- **Headroom otomatis** memakai puncak seluruh kurva, bukan slider tertinggi. Setelah update mati kalau EQ 1.5.0 dipakai, supaya bunyinya sama.
+- **Impor** (`eq_import.rs`) menjalankan preset persis seperti ditulis atau menolaknya dengan nomor baris. `GraphicEQ`, konvolusi, dan kurva kiri/kanan terpisah tidak didukung.
+- **Penyimpanan** (`src-tauri/src/shapes.rs`): `sound.shapes.v1` per perangkat dan `sound.presets.v1`. Kurva 10 band dan preset lama tetap ditulis dalam format 1.5.0. Pengaman volume Original memakai respons yang sama.
+
 ## 7. Open Items (bukan blocker)
 
 - Skill `rust-architect` (nanlong) — 21 install, opsional; default pakai tauri-v2 + clean-code.

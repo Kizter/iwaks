@@ -274,7 +274,8 @@ export function Equalizer({
             <p>
               <strong>{custom?.name ?? shape.imported.name}</strong>
               <br />
-              Preamp {dbLabel(shape.imported.preamp)} dB, {shape.imported.filters.length} filters
+              Preamp {dbLabel(shape.imported.preamp)} dB, {shape.imported.filters.length}{" "}
+              {shape.imported.filters.length === 1 ? "filter" : "filters"}
             </p>
             <ul tabIndex={0} aria-label="Filters of this preset">
               {shape.imported.filters.map((f, i) => (
