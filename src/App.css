@@ -532,6 +532,11 @@ body {
 }
 
 /* Failure: warm red wash. Stays until dismissed. */
+.banner button {
+  flex: none;
+  white-space: nowrap;
+}
+
 .banner.error {
   background: var(--danger-a09);
   color: var(--danger);
@@ -1911,6 +1916,24 @@ kbd {
   flex-direction: column;
   gap: 8px;
 }
+fieldset.sound-group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* The controls stay readable: they show what comes back in Adjusted. */
+fieldset.sound-group:disabled {
+  opacity: 0.55;
+}
+
+.sound-signal {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
 .sound-group h3 {
   display: flex;
   justify-content: space-between;

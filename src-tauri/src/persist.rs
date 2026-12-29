@@ -14,7 +14,7 @@ use std::time::Duration;
 use iwaks_core::track::Track;
 use iwaks_library::db::{Library, LibraryError};
 use iwaks_library::persist::{PlayerSettings, SessionSnapshot};
-use iwaks_player::{Player, PlayerState, RepeatMode, ReplayGainMode};
+use iwaks_player::{Player, PlayerState, RepeatMode, ReplayGainMode, SoundMode};
 
 /// How long the writer waits for the event burst to settle before writing.
 const DEBOUNCE: Duration = Duration::from_millis(700);
@@ -78,15 +78,16 @@ impl Writer {
         let Some(p) = handle else { return };
         let state = p.snapshot();
         let session = session_from(&state, p.queue_tracks());
-        let saved = Library::open(&self.db_path.to_string_lossy()).and_then(|lib| {
-            save_settings(
-                &lib,
-                settings_from(&state),
-                &mut self.unread.lock().unwrap(),
-            )?;
-            session.map_or(Ok(()), |s| lib.save_session(&s))
-        });
-        if let Err(e) = saved {
+        let lib = match Library::open(&self.db_path.to_string_lossy()) {
+            Ok(lib) => lib,
+            Err(e) => return warn("player settings not saved", &e),
+        };
+        // One failing must not cost the other.
+        if let Err(e) = session.map_or(Ok(()), |s| lib.save_session(&s)) {
+            warn("last queue not saved", &e);
+        }
+        let mut unread = self.unread.lock().unwrap();
+        if let Err(e) = save_settings(&lib, settings_from(&state), &mut unread) {
             warn("player settings not saved", &e);
         }
     }
@@ -148,10 +149,9 @@ fn changed_only(
     }
 }
 
-/// Bring back what the last run left behind: the settings first, then the queue
-/// and position. Returns the player's own settings when the stored ones could
-/// not be read, for [`Persist::spawn`].
-pub fn restore(player: &Player, db_path: &Path) -> Option<PlayerSettings> {
+/// Bring back the settings of the last run. Returns the player's own when the
+/// stored ones could not be read, for [`Persist::spawn`].
+pub fn restore_settings(player: &Player, db_path: &Path) -> Option<PlayerSettings> {
     let defaults = settings_from(&player.snapshot());
     let lib = match Library::open(&db_path.to_string_lossy()) {
         Ok(lib) => lib,
@@ -160,7 +160,7 @@ pub fn restore(player: &Player, db_path: &Path) -> Option<PlayerSettings> {
             return Some(defaults);
         }
     };
-    let unread = match lib.load_player_settings() {
+    match lib.load_player_settings() {
         Ok(settings) => {
             if let Some(settings) = settings {
                 apply_settings(player, &settings);
@@ -171,15 +171,18 @@ pub fn restore(player: &Player, db_path: &Path) -> Option<PlayerSettings> {
             warn("player settings not restored", &e);
             Some(defaults)
         }
-    };
-    let session = lib.load_session().and_then(|session| match session {
-        Some(session) => restore_session(player, &lib, &session),
-        None => Ok(()),
+    }
+}
+
+/// Bring back the last queue and position, once device and mode are in force.
+pub fn restore_queue(player: &Player, db_path: &Path) {
+    let session = Library::open(&db_path.to_string_lossy()).and_then(|lib| {
+        let session = lib.load_session()?;
+        session.map_or(Ok(()), |s| restore_session(player, &lib, &s))
     });
     if let Err(e) = session {
         warn("last queue not restored", &e);
     }
-    unread
 }
 
 /// Map a live player snapshot to the persisted settings struct.
@@ -212,7 +215,11 @@ pub fn session_from(state: &PlayerState, queue: Vec<Track>) -> Option<SessionSna
     Some(SessionSnapshot {
         paths: queue.into_iter().map(|t| t.path).collect(),
         index,
-        position: state.position,
+        // After the output was lost the player itself is at 0.
+        position: match &state.failure {
+            Some(failure) if failure.output => failure.position,
+            _ => state.position,
+        },
         shuffle: state.shuffle,
     })
 }
@@ -251,10 +258,9 @@ fn restore_session(
     if tracks.is_empty() {
         return Ok(());
     }
-    player.play_tracks(tracks, index);
-    if session.position > 0.0 {
-        player.seek(session.position);
-    }
+    // Original does not start by itself: its level is not the one Iwaks shows.
+    let paused = player.snapshot().sound_mode == SoundMode::Original;
+    player.load_tracks(tracks, index, session.position.max(0.0), paused);
     Ok(())
 }
 
@@ -291,7 +297,7 @@ fn parse_replaygain(value: &str) -> ReplayGainMode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use iwaks_core::track::AudioMetadata;
 
@@ -301,7 +307,7 @@ mod tests {
         t
     }
 
-    fn state() -> PlayerState {
+    pub(crate) fn state() -> PlayerState {
         PlayerState {
             current: Some(track(r"C:\music\b.flac", "B")),
             index: Some(1),
@@ -323,6 +329,9 @@ mod tests {
             audio_device: String::new(),
             prefetched: false,
             failure: None,
+            sound_mode: Default::default(),
+            replaygain_db: 0.0,
+            signal: None,
         }
     }
 
@@ -413,6 +422,17 @@ mod tests {
         assert_eq!(s.index, 1, "index into the play-order list");
         assert_eq!(s.position, 42.0);
         assert!(s.shuffle);
+
+        let mut lost = state();
+        lost.position = 0.0;
+        lost.failure = Some(iwaks_player::PlayFailure {
+            title: "B".into(),
+            count: 1,
+            output: true,
+            position: 42.0,
+        });
+        let s = session_from(&lost, vec![track(r"C:\music\b.flac", "B")]).unwrap();
+        assert_eq!(s.position, 42.0, "the device was unplugged");
     }
 
     #[test]

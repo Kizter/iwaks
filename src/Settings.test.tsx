@@ -127,6 +127,18 @@ describe("Settings — output device picker (issue #33)", () => {
   });
 });
 
+describe("Settings - Original", () => {
+  it("says that exclusive mode and crossfade are for Adjusted", async () => {
+    api.getAudioExclusive.mockResolvedValue(false);
+    render(<Settings scanning={false} messages={null} original onScan={onScan} />);
+    const exclusive = await screen.findByRole("switch", { name: "Exclusive mode" });
+    expect(exclusive).toBeDisabled();
+    expect(exclusive).toBeChecked();
+    expect(screen.getByText(/Original always uses exclusive mode/)).toBeInTheDocument();
+    expect(screen.getByText(/waits while your device plays in Original/)).toBeInTheDocument();
+  });
+});
+
 describe("Settings - groups (issue #40)", () => {
   const group = async (name: string) => within(await screen.findByRole("region", { name }));
 

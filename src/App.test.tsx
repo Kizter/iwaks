@@ -51,6 +51,8 @@ const player = {
   audioDevice: "",
   prefetched: false,
   failure: null,
+  soundMode: "adjusted",
+  signal: null,
 } as PlayerState;
 
 beforeEach(() => {
@@ -90,6 +92,7 @@ beforeEach(() => {
   m.getOnlineLyrics.mockResolvedValue(false);
   m.getSongDetails.mockResolvedValue({ composer: null, releaseDate: null });
   m.getAudioDevice.mockResolvedValue("");
+  m.getDeviceVolume.mockResolvedValue(null);
   m.getAudioExclusive.mockResolvedValue(false);
   m.getCrossfade.mockResolvedValue({ enabled: false, seconds: 3 });
   m.getOnlineCover.mockResolvedValue(false);
@@ -417,7 +420,7 @@ describe("failures are shown (issue #52)", () => {
     });
     await open();
     const fail = (title: string, count: number, output = false) =>
-      act(() => tell({ ...player, failure: { title, count, output } }));
+      act(() => tell({ ...player, failure: { title, count, output, position: 0 } }));
     fail("Song 1", 1);
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't play “Song 1”");
     await menu("Repo");
@@ -435,6 +438,20 @@ describe("failures are shown (issue #52)", () => {
     expect(screen.getByRole("alert")).toBeInTheDocument();
     fail("Song 3", 1, true);
     expect(screen.getByRole("alert")).toHaveTextContent("audio output");
+    vi.mocked(api).retryOutput.mockResolvedValue();
+    vi.mocked(api).setSoundMode.mockResolvedValue();
+    expect(screen.queryByRole("button", { name: "Use Adjusted" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(api.retryOutput).toHaveBeenCalledOnce();
+    act(() =>
+      tell({
+        ...player,
+        soundMode: "original",
+        failure: { title: "Song 3", count: 1, output: true, position: 9 },
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Use Adjusted" }));
+    expect(api.setSoundMode).toHaveBeenCalledWith("adjusted", player.audioDevice);
   });
 });
 

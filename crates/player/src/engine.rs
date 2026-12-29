@@ -164,6 +164,12 @@ impl Engine {
         self.cores[slot].take()
     }
 
+    /// Release every core. Only once the pump is gone.
+    pub fn release_all(&mut self) {
+        self.cores = [None, None, None];
+        self.outgoing = None;
+    }
+
     /// Is a fade in flight?
     pub fn is_fading(&self) -> bool {
         self.outgoing.is_some()
@@ -281,6 +287,8 @@ fn setup_core(options: &Options) -> Result<Arc<Mpv>, String> {
         // Startup device choice (issue #23); "auto" when nothing is stored.
         apply("audio-device", &options.audio_device)?;
     }
+    // A device that is gone is a failure to show, not silence to play into.
+    apply("audio-fallback-to-null", "no")?;
     apply("audio-client-name", "Iwaks")?;
     apply("volume-max", "100")?;
     apply("keep-open", "no")?;

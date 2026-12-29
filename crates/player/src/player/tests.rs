@@ -40,6 +40,9 @@ fn bare_player(thread: Option<JoinHandle<()>>, pump_thread: Option<ThreadId>) ->
             audio_device: String::new(),
             prefetched: false,
             failure: None,
+            sound_mode: SoundMode::Adjusted,
+            replaygain_db: 0.0,
+            signal: None,
         }),
 
         tracks: Mutex::new(Vec::new()),
@@ -49,6 +52,14 @@ fn bare_player(thread: Option<JoinHandle<()>>, pump_thread: Option<ThreadId>) ->
         sleep_deadline: Mutex::new(None),
         eq: Mutex::new(EqSettings::default()),
         replaygain: Mutex::new(ReplayGainMode::Track),
+        speed: Mutex::new(1.0),
+        exclusive: AtomicBool::new(false),
+        mode: Mutex::new(SoundMode::Adjusted),
+        applied: Mutex::new(startup_plan(false)),
+        opening: AtomicBool::new(false),
+        heard: Mutex::new((0.0, 0.0)),
+        started_at: Mutex::new(0.0),
+        last_format: Mutex::new(None),
         shuffle_seed: AtomicU64::new(1),
         queue_version: AtomicU64::new(1),
         failure: Mutex::new(None),
@@ -948,7 +959,7 @@ fn listing_devices_without_a_pump_answers_instead_of_hanging() {
         "and it gave up instead of waiting forever: {waited:?}"
     );
     // Queuing a switch on a player with no pump is equally harmless.
-    player.set_audio_device("anything");
+    player.push(Cmd::Refresh);
     player.shutdown();
 }
 
@@ -1005,7 +1016,7 @@ fn the_device_list_is_read_from_mpvs_node_tree() {
     let Some(target) = first_selectable_device(&player) else {
         panic!("mpv listed devices but none is selectable: {devices:?}");
     };
-    player.set_audio_device(&target);
+    let _ = player.set_output(&target, SoundMode::Adjusted);
     let switched = wait_for(&player, Duration::from_secs(5), |s| {
         s.audio_device == target
     })
@@ -1084,7 +1095,7 @@ fn choosing_a_device_is_reflected_in_the_published_state() {
         return;
     };
 
-    player.set_audio_device(&name);
+    let _ = player.set_output(&name, SoundMode::Adjusted);
     wait_for(&player, Duration::from_secs(5), |s| s.audio_device == name)
         .expect("state reports the selected device");
     player.shutdown();
@@ -1097,12 +1108,12 @@ fn the_system_default_choice_does_not_wedge_the_playback_thread() {
     }
     let player = start_player();
     if let Some(name) = first_selectable_device(&player) {
-        player.set_audio_device(&name);
+        let _ = player.set_output(&name, SoundMode::Adjusted);
         wait_for(&player, Duration::from_secs(5), |s| s.audio_device == name)
             .expect("device selected");
         // Empty means "auto" on the mpv side. mpv resolves that to whatever
         // it picked and need not report an empty name back.
-        player.set_audio_device("");
+        let _ = player.set_output("", SoundMode::Adjusted);
     }
     // With no audio endpoint the two calls above are skipped entirely —
     // re-opening an audio output that cannot exist is what crashed CI.
@@ -1290,7 +1301,7 @@ fn a_prefetched_core_follows_a_device_change() {
     player.play_tracks(tracks, 0);
     wait_for(&player, Duration::from_secs(10), |s| s.prefetched).expect("prefetched");
 
-    player.set_audio_device("null/test");
+    let _ = player.set_output("null/test", SoundMode::Adjusted);
     let idle = player.engine.lock().unwrap().idle().expect("still there");
     wait_for(&player, Duration::from_secs(2), |_| {
         idle.get_string("audio-device").as_deref() == Ok("null/test")
@@ -1758,5 +1769,293 @@ fn reshuffle_bumps_queue_version_so_the_view_can_refetch() {
     assert_eq!(after.index, before.index, "current position is unchanged");
     assert_eq!(after.list_len, before.list_len);
     assert!(after.shuffle);
+    player.shutdown();
+}
+
+// ---- Original and Adjusted (1.5.0) ----
+
+/// A silent stereo WAV and its library entry.
+fn stereo(dir: &Path, name: &str, rate: u32, bits: u16, seconds: f64) -> Track {
+    let path = dir.join(format!("{name}.wav"));
+    let frame = 2 * u32::from(bits) / 8;
+    let data = (f64::from(rate) * seconds) as u32 * frame;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * frame).to_le_bytes());
+    wav.extend_from_slice(&(frame as u16).to_le_bytes());
+    wav.extend_from_slice(&bits.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data.to_le_bytes());
+    wav.resize(wav.len() + data as usize, 0);
+    std::fs::write(&path, wav).unwrap();
+    Track {
+        sample_rate: Some(rate.into()),
+        bit_depth: Some(bits.into()),
+        ..track(path.to_str().unwrap(), name, seconds)
+    }
+}
+
+fn mpv_value(player: &Player, name: &str) -> String {
+    player.api().get_string(name).unwrap_or_default()
+}
+
+const SOON: Duration = Duration::from_secs(5);
+
+#[test]
+fn original_does_not_change_the_users_choices() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("original-choices");
+    let player = start_player();
+    player.set_speed(1.25);
+    player.set_replaygain(ReplayGainMode::Album);
+    player.set_eq(-2.0, vec![3.0; 10]);
+    player.set_volume(40);
+    player.play_tracks(vec![stereo(&dir, "a", 44_100, 16, 20.0)], 0);
+    let before = wait_for(&player, SOON, |s| s.position > 0.3).expect("plays");
+    let chain = mpv_value(&player, "af");
+
+    player.set_output("", SoundMode::Original).unwrap();
+    let s = player.snapshot();
+    assert_eq!(s.sound_mode, SoundMode::Original);
+    assert!(s.paused, "waits for the user");
+    assert_eq!(
+        (s.speed, s.replaygain, s.volume, &s.eq, s.eq_preamp),
+        (1.25, ReplayGainMode::Album, 40, &before.eq, -2.0)
+    );
+    assert_eq!(mpv_value(&player, "speed"), "1.000000");
+    assert_eq!(mpv_value(&player, "replaygain"), "no");
+    assert_eq!(mpv_value(&player, "af"), "");
+    assert_eq!(mpv_value(&player, "audio-exclusive"), "yes");
+    assert_eq!(player.api().get_double("volume"), Ok(100.0));
+
+    // Changed in Original: kept for later, not heard now.
+    player.set_speed(1.5);
+    player.set_volume(30);
+    wait_for(&player, SOON, |s| s.speed == 1.5 && s.volume == 30).expect("stored");
+    assert_eq!(mpv_value(&player, "speed"), "1.000000");
+    assert_eq!(player.api().get_double("volume"), Ok(100.0));
+
+    player.set_output("", SoundMode::Adjusted).unwrap();
+    let s = player.snapshot();
+    assert!(s.paused);
+    assert!(s.position >= before.position - 0.5, "same place");
+    assert_eq!(mpv_value(&player, "speed"), "1.500000");
+    assert_eq!(mpv_value(&player, "replaygain"), "album");
+    assert_eq!(mpv_value(&player, "af"), chain);
+    assert_eq!(mpv_value(&player, "audio-exclusive"), "no");
+    assert_eq!(player.api().get_double("volume"), Ok(30.0));
+    player.shutdown();
+}
+
+#[test]
+fn original_ends_a_running_crossfade() {
+    if !have_libmpv() {
+        return;
+    }
+    let (_dirs, tracks) = crossfade_fixture("original-xf", 6.0);
+    let player = start_player();
+    player.set_crossfade(Crossfade {
+        enabled: true,
+        seconds: 3.0,
+    });
+    player.play_tracks(tracks, 0);
+    wait_for(&player, Duration::from_secs(10), |s| s.prefetched).expect("fading");
+    player.set_output("", SoundMode::Original).unwrap();
+    assert_eq!(player.engine.lock().unwrap().live_slots().len(), 1);
+    player.toggle_play();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!player.has_prefetched());
+    player.shutdown();
+}
+
+#[test]
+fn a_song_chosen_while_paused_plays_and_a_restored_one_waits() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("original-start");
+    let songs = vec![
+        stereo(&dir, "a", 44_100, 16, 20.0),
+        stereo(&dir, "b", 44_100, 16, 20.0),
+    ];
+    let player = start_player();
+    player.set_output("", SoundMode::Original).unwrap();
+    player.load_tracks(songs.clone(), 0, 5.0, true);
+    let s = wait_for(&player, SOON, |s| s.position >= 5.0).expect("ready at its place");
+    assert!(s.paused);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(player.snapshot().position < 5.2, "nothing plays by itself");
+
+    player.play_tracks(songs, 1);
+    wait_for(&player, SOON, |s| {
+        s.index == Some(1) && !s.paused && s.position > 0.2
+    })
+    .expect("a click is the user pressing play");
+    player.shutdown();
+}
+
+#[test]
+fn a_restored_song_starts_at_its_place() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("restored");
+    let player = start_player();
+    player.load_tracks(vec![stereo(&dir, "a", 44_100, 16, 60.0)], 0, 42.0, false);
+    std::thread::sleep(Duration::from_millis(1500));
+    let position = player.snapshot().position;
+    assert!(position > 41.0, "{position}");
+    player.shutdown();
+}
+
+#[test]
+fn every_song_is_sent_in_its_own_format() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("original-format");
+    let songs: Vec<Track> = [
+        ("a", 44_100, 16),
+        ("b", 44_100, 24),
+        ("c", 96_000, 24),
+        ("d", 44_100, 16),
+    ]
+    .iter()
+    .map(|&(name, rate, bits)| stereo(&dir, name, rate, bits, 1.0))
+    .collect();
+    let player = start_player();
+    player.set_output("", SoundMode::Original).unwrap();
+    player.play_tracks(songs.clone(), 0);
+    for (i, song) in songs.iter().enumerate() {
+        let expected = Signal::BitPerfect {
+            rate: song.sample_rate.unwrap(),
+            bits: song.bit_depth.unwrap(),
+        };
+        let mut last = None;
+        wait_for(&player, SOON, |s| {
+            if s.index == Some(i) {
+                last = s.signal.clone();
+            }
+            s.index == Some(i) && s.signal.as_ref() == Some(&expected)
+        })
+        .unwrap_or_else(|| panic!("{}: {last:?}, not {expected:?}", song.title));
+    }
+    wait_for(&player, SOON, |s| s.stopped).expect("ends");
+    assert_eq!(player.snapshot().signal, None);
+    player.shutdown();
+}
+
+#[test]
+fn the_same_format_keeps_the_output_open() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("original-gapless");
+    let songs = vec![
+        stereo(&dir, "a", 44_100, 16, 1.5),
+        stereo(&dir, "b", 44_100, 16, 1.5),
+    ];
+    let player = start_player();
+    player.set_output("", SoundMode::Original).unwrap();
+    player.play_tracks(songs, 0);
+    wait_for(&player, SOON, |s| s.position > 0.3).expect("plays");
+    assert_eq!(mpv_value(&player, "gapless-audio"), "weak");
+    wait_for(&player, SOON, |s| s.index == Some(1)).expect("next");
+    assert_eq!(mpv_value(&player, "gapless-audio"), "weak");
+    player.shutdown();
+}
+
+#[test]
+fn an_output_failure_keeps_the_place_and_the_device() {
+    let player = bare_player(None, None);
+    player.play_tracks(vec![track("Z:/x.wav", "X", 100.0); 3], 1);
+    player.state.lock().unwrap().position = 42.0;
+    player.on_failure(ERROR_AUDIO_OUTPUT);
+    let s = player.snapshot();
+    assert!(s.stopped);
+    assert_eq!(s.failure.unwrap().position, 42.0);
+    assert_eq!(player.queue.lock().unwrap().current(), Some(1));
+
+    // Tried again from there, and the device is still gone.
+    *player.started_at.lock().unwrap() = 42.0;
+    player.state.lock().unwrap().position = 0.0;
+    player.on_failure(ERROR_AUDIO_OUTPUT);
+    assert_eq!(player.snapshot().failure.unwrap().position, 42.0);
+}
+
+#[test]
+fn play_goes_on_where_the_output_was_lost() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("resume");
+    let player = start_player();
+    player.load_tracks(vec![stereo(&dir, "a", 44_100, 16, 60.0)], 0, 42.0, false);
+    wait_for(&player, SOON, |s| s.position > 42.0).expect("plays");
+    player.on_failure(ERROR_AUDIO_OUTPUT);
+    player.toggle_play();
+    let s = wait_for(&player, SOON, |s| {
+        !s.stopped && !s.paused && s.failure.is_none() && s.position > 1.0
+    })
+    .expect("plays again");
+    assert!((41.0..46.0).contains(&s.position), "{}", s.position);
+    player.shutdown();
+}
+
+#[test]
+fn a_switch_nobody_waits_for_never_happens() {
+    if !have_libmpv() {
+        return;
+    }
+    let player = start_player();
+    let (tx, rx) = mpsc::channel();
+    player.push(Cmd::SetOutput {
+        device: String::new(),
+        mode: SoundMode::Original,
+        claimed: Arc::new(AtomicBool::new(true)),
+        reply: tx,
+    });
+    assert!(rx.recv_timeout(SOON).is_err(), "dropped, not answered");
+    assert_eq!(player.snapshot().sound_mode, SoundMode::Adjusted);
+    assert_eq!(mpv_value(&player, "audio-exclusive"), "no");
+    player.shutdown();
+}
+
+#[test]
+fn closing_releases_the_sound_and_whoever_waits() {
+    if !have_libmpv() {
+        return;
+    }
+    let player = start_player();
+    let core = Arc::downgrade(&player.api());
+    player.shutdown();
+    assert!(core.upgrade().is_none(), "gone although the player is held");
+    let started = Instant::now();
+    assert_eq!(
+        player.set_output("", SoundMode::Original),
+        Err(OutputError::Refused("Iwaks is closing".into()))
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_song_that_is_not_open_yet_is_where_it_will_start() {
+    if !have_libmpv() {
+        return;
+    }
+    let player = start_player();
+    *player.started_at.lock().unwrap() = 42.0;
+    player.stopped.store(false, Ordering::SeqCst);
+    player.opening.store(true, Ordering::SeqCst);
+    player.sync();
+    assert_eq!(player.snapshot().position, 42.0);
     player.shutdown();
 }

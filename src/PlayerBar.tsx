@@ -10,12 +10,12 @@ import {
   playerPrev,
   playerSetRepeat,
   playerSetShuffle,
-  playerSetVolume,
   playerToggleMute,
   playerTogglePlay,
   toggleMiniPlayer,
 } from "./api";
 import type { PlayerState, RepeatMode } from "./types";
+import { VolumeSlider } from "./VolumeSlider";
 import {
   ListBullets,
   MusicNotes,
@@ -68,15 +68,12 @@ export default function PlayerBar({
   nowPanel: boolean;
   onToggleNowPanel: () => void;
 }) {
-  const [volDraft, setVolDraft] = useState<number | null>(null);
   const [panel, setPanel] = useState<PanelId | null>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   const cur = state?.current ?? null;
   const hasTrack = cur !== null;
   const playing = hasTrack && !state!.paused && !state!.stopped;
   const position = state?.position ?? 0;
-  const volume = state?.volume ?? 0;
-  const shownVolume = volDraft ?? volume;
   const repeat = state?.repeat ?? "off";
   const shuffle = state?.shuffle ?? false;
   const mute = state?.mute ?? false;
@@ -105,14 +102,6 @@ export default function PlayerBar({
     if (!state) return;
     const i = Math.max(0, REPEAT_ORDER.indexOf(state.repeat));
     void playerSetRepeat(REPEAT_ORDER[(i + 1) % REPEAT_ORDER.length]);
-  };
-
-  /** Fire the pending volume change once, on release (pointer/key) or blur. */
-  const commitVolume = () => {
-    if (volDraft !== null) {
-      void playerSetVolume(volDraft);
-      setVolDraft(null);
-    }
   };
 
   return (
@@ -265,22 +254,7 @@ export default function PlayerBar({
               <SpeakerHigh size={18} aria-hidden="true" />
             )}
           </button>
-          <input
-            type="range"
-            className="vol"
-            min={0}
-            max={100}
-            step={1}
-            value={shownVolume}
-            disabled={!state}
-            aria-label="Volume"
-            // Draft-then-commit (mirrors the EQ/seek sliders): the thumb follows
-            // the local value during a drag, one IPC invoke lands on release.
-            onChange={(e) => setVolDraft(Number(e.target.value))}
-            onPointerUp={commitVolume}
-            onKeyUp={commitVolume}
-            onBlur={commitVolume}
-          />
+          <VolumeSlider state={state} />
         </div>
       </footer>
       {state && (

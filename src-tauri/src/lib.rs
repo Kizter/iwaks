@@ -19,6 +19,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub mod cover;
+mod devices;
 mod downloads;
 mod extensions;
 pub mod history;
@@ -26,6 +27,7 @@ mod lyrics;
 mod mini;
 pub mod persist;
 mod recycle;
+mod sound_mode;
 
 /// Shared application state. `Library` connections are opened per call,
 /// so this stays `Send + Sync`. The player is `None` when libmpv failed to
@@ -51,6 +53,8 @@ pub struct AppState {
     mini_automatic: AtomicBool,
     /// Lyrics lookups and whether they may go online.
     lyrics: Arc<lyrics::LyricsState>,
+    /// Switches between Original and Adjusted.
+    sound: sound_mode::SoundOutput,
 }
 
 /// Payload pushed to the frontend during / after a scan.
@@ -257,31 +261,13 @@ fn list_audio_devices(state: State<'_, AppState>) -> Result<Vec<AudioDevice>, St
         .list_devices())
 }
 
-/// Pick the output device; an empty `name` means "system default".
-///
-/// Stored so the choice survives a restart, and applied immediately so the user
-/// hears the switch without replaying anything. Stored first, applied second —
-/// the same order `set_crossfade` uses: a write that fails must not leave the
-/// session and the UI disagreeing about the device that is actually playing,
-/// and the frontend rolls the switch back when the command rejects.
-#[tauri::command]
-fn set_audio_device(name: String, state: State<'_, AppState>) -> Result<(), String> {
-    open_lib(&state)?
-        .set_setting(SETTING_AUDIO_DEVICE, &name)
-        .map_err(|e| e.to_string())?;
-    if let Some(p) = player(&state) {
-        p.set_audio_device(&name);
-    }
-    Ok(())
-}
-
 /// The stored device name (`""` = system default).
 #[tauri::command]
 fn get_audio_device(state: State<'_, AppState>) -> Result<String, String> {
     Ok(read_setting(&state.db_path, SETTING_AUDIO_DEVICE).unwrap_or_default())
 }
 
-/// Whether exclusive (bit-perfect) output is on.
+/// Whether Adjusted uses exclusive output.
 #[tauri::command]
 fn get_audio_exclusive(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(read_setting(&state.db_path, SETTING_AUDIO_EXCLUSIVE).as_deref() == Some("true"))
@@ -715,37 +701,29 @@ fn add_files(paths: Vec<String>, state: State<'_, AppState>) -> Result<ScanProgr
 // ---------- playback (libmpv via iwaks-player) ----------
 
 /// Play `tracks` starting at `index`; the queue is rebuilt from this list.
-#[tauri::command]
+#[tauri::command(async)]
 fn play_tracks(tracks: Vec<Track>, index: usize, state: State<'_, AppState>) -> Result<(), String> {
-    player(&state)
-        .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
-        .play_tracks(tracks, index);
+    sound_mode::ready_to_play(&state)?.play_tracks(tracks, index);
     state.persist.touch();
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn toggle_play(state: State<'_, AppState>) -> Result<(), String> {
-    player(&state)
-        .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
-        .toggle_play();
+    sound_mode::ready_to_play(&state)?.toggle_play();
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn next_track(state: State<'_, AppState>) -> Result<(), String> {
-    player(&state)
-        .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
-        .next();
+    sound_mode::ready_to_play(&state)?.next();
     state.persist.touch();
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn prev_track(state: State<'_, AppState>) -> Result<(), String> {
-    player(&state)
-        .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
-        .prev();
+    sound_mode::ready_to_play(&state)?.prev();
     state.persist.touch();
     Ok(())
 }
@@ -1108,9 +1086,47 @@ fn save_queue_as_playlist(name: String, state: State<'_, AppState>) -> Result<i6
     Ok(playlist_id)
 }
 
+/// Held until the process ends, which is after the Windows volume was put back.
+struct OnlyOne(#[allow(dead_code)] std::fs::File);
+
+/// Wait for an Iwaks that is still closing. It is about to put the Windows
+/// volume back, and that must not hit an Original of this one. The single
+/// instance plugin does not cover it: it lets go before that.
+fn only_one(data_dir: &Path) -> std::io::Result<OnlyOne> {
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data_dir.join("iwaks.lock"))?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(OnlyOne(file)),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => {
+                iwaks_log::line(
+                    iwaks_log::Level::Warn,
+                    &format!("another Iwaks does not close: {e}"),
+                );
+                return Err(e.into());
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        // First, as it asks: a second start only brings up the window.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // Log file + panic hook first: everything below is exactly the kind
@@ -1136,6 +1152,12 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("iwaks.db");
+            match only_one(&data_dir) {
+                Ok(lock) => app.manage(lock),
+                // Better not to open than two at a time.
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::process::exit(0),
+                Err(e) => return Err(e.into()),
+            };
 
             // Album art for the presence card. Read once here so the playback
             // sink never opens the database; the opt-in lives in settings and
@@ -1198,8 +1220,11 @@ pub fn run() {
             let player_cell = Arc::new(Mutex::new(player));
 
             let restored = player_cell.lock().unwrap().clone();
+            let sound = sound_mode::SoundOutput::default();
             let unread = restored.and_then(|p| {
-                let unread = persist::restore(&p, &db_path);
+                let unread = persist::restore_settings(&p, &db_path);
+                sound_mode::restore(&sound, &p, &db_path);
+                persist::restore_queue(&p, &db_path);
                 p.set_crossfade(stored_crossfade(&db_path));
                 unread
             });
@@ -1222,6 +1247,7 @@ pub fn run() {
                 extension_runner,
                 downloads,
                 mini_automatic: AtomicBool::new(false),
+                sound,
             });
 
             // Auto-open the mini player while the main window is minimized,
@@ -1301,7 +1327,12 @@ pub fn run() {
             get_theme,
             set_theme,
             list_audio_devices,
-            set_audio_device,
+            sound_mode::set_audio_device,
+            sound_mode::preview_original,
+            sound_mode::set_sound_mode,
+            sound_mode::retry_output,
+            sound_mode::get_device_volume,
+            sound_mode::set_device_volume,
             get_audio_device,
             get_audio_exclusive,
             set_audio_exclusive,
@@ -1345,10 +1376,21 @@ pub fn run() {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 // Flush the latest position/settings before libmpv goes away,
                 // so a clean close never loses where playback was.
+                let started = std::time::Instant::now();
                 state.persist.flush();
+                let saved = started.elapsed();
                 if let Some(p) = state.player.lock().unwrap().take() {
                     p.shutdown();
                 }
+                let silent = started.elapsed();
+                state.sound.close(&state.db_path);
+                iwaks_log::line(
+                    iwaks_log::Level::Info,
+                    &format!(
+                        "closed: saved after {saved:?}, silent after {silent:?}, done after {:?}",
+                        started.elapsed()
+                    ),
+                );
             }
         }
     });

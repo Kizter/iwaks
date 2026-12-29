@@ -15,11 +15,11 @@ import {
   playerNext,
   playerPrev,
   playerSeek,
-  playerSetVolume,
   playerToggleMute,
   playerTogglePlay,
 } from "./api";
 import type { PlayerState } from "./types";
+import { VolumeSlider } from "./VolumeSlider";
 
 /**
  * Album-art-first Now Playing surface — the "big cover" hero from the design
@@ -34,7 +34,6 @@ export function NowPlaying({
   onClose: () => void;
 }) {
   const [drag, setDrag] = useState<number | null>(null);
-  const [volDraft, setVolDraft] = useState<number | null>(null);
 
   const cur = state?.current ?? null;
   const hasTrack = cur !== null;
@@ -42,8 +41,6 @@ export function NowPlaying({
   const duration = state?.duration ?? 0;
   const position = state?.position ?? 0;
   const shownPos = drag !== null ? drag : Math.min(position, duration || 0);
-  const volume = state?.volume ?? 0;
-  const shownVolume = volDraft ?? volume;
   const mute = state?.mute ?? false;
 
   // Draft-then-commit, mirroring the player bar: the thumb follows the local
@@ -54,13 +51,6 @@ export function NowPlaying({
       setDrag(null);
     }
   };
-  const commitVolume = () => {
-    if (volDraft !== null) {
-      void playerSetVolume(volDraft);
-      setVolDraft(null);
-    }
-  };
-
   return (
     <div className="now-page">
       <div className="now-head">
@@ -151,20 +141,7 @@ export function NowPlaying({
                     <SpeakerHigh size={18} aria-hidden="true" />
                   )}
                 </button>
-                <input
-                  type="range"
-                  className="vol"
-                  min={0}
-                  max={100}
-                  step={1}
-                  value={shownVolume}
-                  disabled={!state}
-                  aria-label="Volume"
-                  onChange={(e) => setVolDraft(Number(e.target.value))}
-                  onPointerUp={commitVolume}
-                  onKeyUp={commitVolume}
-                  onBlur={commitVolume}
-                />
+                <VolumeSlider state={state} />
               </div>
             </>
           ) : (

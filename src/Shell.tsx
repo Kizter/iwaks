@@ -9,6 +9,7 @@ import {
   type Icon,
 } from "@phosphor-icons/react";
 import iwaksMark from "./assets/iwaks-mark.png";
+import { retryOutput, setSoundMode } from "./api";
 import { playFailure } from "./format";
 import { NowPanel } from "./NowPanel";
 import PlayerBar from "./PlayerBar";
@@ -213,6 +214,21 @@ export function Shell({
         {failure && failure !== dismissed && (
           <div className="banner error" role="alert">
             <span>{failure}</span>
+            {playerState?.failure?.output && (
+              <>
+                <button className="btn-ghost" onClick={() => void retryOutput().catch(console.error)}>
+                  Try again
+                </button>
+                {playerState.soundMode === "original" && (
+                  <button
+                    className="btn-ghost"
+                    onClick={() => void setSoundMode("adjusted", playerState.audioDevice).catch(console.error)}
+                  >
+                    Use Adjusted
+                  </button>
+                )}
+              </>
+            )}
             <button className="btn-ghost" onClick={() => setDismissed(failure)}>
               Dismiss
             </button>

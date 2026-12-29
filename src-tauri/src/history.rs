@@ -122,6 +122,9 @@ mod tests {
             audio_device: String::new(),
             prefetched: false,
             failure: None,
+            sound_mode: Default::default(),
+            replaygain_db: 0.0,
+            signal: None,
         }
     }
 

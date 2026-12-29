@@ -10,6 +10,7 @@ import {
 } from "./api";
 import { BUILTIN_PRESETS, EQ_LABELS, EQ_ZERO, matchPreset } from "./eq";
 import { formatDuration, friendlyError } from "./format";
+import { SoundMode } from "./SoundMode";
 import type { EqPreset, PlayerState, ReplayGainMode } from "./types";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -25,8 +26,12 @@ function fmtDb(v: number): string {
 /** What differs from plain playback, for the player bar button. */
 export function soundSummary(state: PlayerState): string[] {
   const active: string[] = [];
-  if (state.speed !== 1) active.push(`${state.speed}×`);
-  if (state.eqPreamp !== 0 || state.eq.some((g) => g !== 0)) active.push("equalizer on");
+  if (state.soundMode === "original") {
+    active.push("Original");
+  } else {
+    if (state.speed !== 1) active.push(`${state.speed}×`);
+    if (state.eqPreamp !== 0 || state.eq.some((g) => g !== 0)) active.push("equalizer on");
+  }
   if (state.sleepRemaining !== null) active.push("sleep timer on");
   return active;
 }
@@ -34,6 +39,8 @@ export function soundSummary(state: PlayerState): string[] {
 /** Speed, sleep timer, equalizer and ReplayGain in one place (issue #37). */
 export function SoundPanel({ state }: { state: PlayerState }) {
   const { speed, sleepRemaining, eqPreamp, eq: eqGains } = state;
+  // Kept and shown, but without effect.
+  const original = state.soundMode === "original";
   const [eqDraft, setEqDraft] = useState<{ preamp: number; gains: number[] } | null>(null);
   // Null until they were read. Saving replaces the whole list, so before that
   // it would erase what is stored.
@@ -142,7 +149,8 @@ export function SoundPanel({ state }: { state: PlayerState }) {
 
   return (
     <div className="panel-body sound">
-      <section className="sound-group">
+      <SoundMode state={state} />
+      <fieldset className="sound-group" disabled={original}>
         <h3 id="sound-speed">Speed</h3>
         <div className="segmented" role="group" aria-labelledby="sound-speed">
           {SPEEDS.map((s) => (
@@ -157,7 +165,7 @@ export function SoundPanel({ state }: { state: PlayerState }) {
             </button>
           ))}
         </div>
-      </section>
+      </fieldset>
 
       <section className="sound-group">
         <h3 id="sound-sleep">
@@ -190,7 +198,7 @@ export function SoundPanel({ state }: { state: PlayerState }) {
         </div>
       </section>
 
-      <section className="sound-group">
+      <fieldset className="sound-group" disabled={original}>
         <div className="eq-head">
           <h3>Equalizer</h3>
           <button className="eq-reset" onClick={resetEq}>
@@ -330,9 +338,9 @@ export function SoundPanel({ state }: { state: PlayerState }) {
           />
           <span>Preamp</span>
         </label>
-      </section>
+      </fieldset>
 
-      <section className="sound-group">
+      <fieldset className="sound-group" disabled={original}>
         <label className="rg-ctl">
           <h3>ReplayGain</h3>
           <select
@@ -347,7 +355,7 @@ export function SoundPanel({ state }: { state: PlayerState }) {
             <option value="album">Album</option>
           </select>
         </label>
-      </section>
+      </fieldset>
     </div>
   );
 }
