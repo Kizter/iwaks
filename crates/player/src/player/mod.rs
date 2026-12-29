@@ -38,6 +38,7 @@ use serde::Serialize;
 
 use crate::engine::Engine;
 use crate::ffi::{EndFileReason, Mpv, MpvEvent, ERROR_AUDIO_OUTPUT};
+use crate::output::{output_plan, verdict, AudioParams, Choices, OutputPlan, Signal, SoundMode};
 use crate::queue::{Queue, RepeatMode};
 
 /// Seconds of core runtime the pump grants libmpv per `wait_event` call.
@@ -80,6 +81,9 @@ pub struct AudioDevice {
 /// wakes at least every [`WAIT_SLICE`], so this is generous; it only exists so
 /// a wedged audio stack cannot hang the UI thread forever.
 const DEVICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Opening an exclusive output can take a while on some drivers.
+const OUTPUT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Crossfade preferences (issue #27). `enabled` is the separate flag the plan
 /// settled on: a duration of 0 must be able to mean "very short fade", not
@@ -182,7 +186,7 @@ fn equal_power(t: f64) -> (f64, f64) {
 const MAX_FAILURES: usize = 20;
 
 /// What could not be played since the user last chose something.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayFailure {
     /// The last song that failed.
@@ -191,6 +195,8 @@ pub struct PlayFailure {
     pub count: usize,
     /// The audio output is the problem, not the song.
     pub output: bool,
+    /// Where the song was, so that it can go on from there.
+    pub position: f64,
 }
 
 /// Full playback state pushed to the frontend on `player-state`.
@@ -234,6 +240,9 @@ pub struct PlayerState {
     pub prefetched: bool,
     /// Set until a song plays to its end or the user chooses another one.
     pub failure: Option<PlayFailure>,
+    pub sound_mode: SoundMode,
+    /// Whether the file reaches the device unchanged. Only in Original.
+    pub signal: Option<Signal>,
 }
 
 /// ReplayGain mode (libmpv `replaygain` option).
@@ -253,14 +262,6 @@ impl ReplayGainMode {
             Self::Album => "album",
             // mpv's choice values are `no|track|album` (no `off` alias).
             Self::Off => "no",
-        }
-    }
-
-    fn from_mpv(value: &str) -> Self {
-        match value {
-            "album" => Self::Album,
-            "off" | "no" => Self::Off,
-            _ => Self::Track,
         }
     }
 }
@@ -318,6 +319,12 @@ pub type StateSink = Box<dyn Fn(&PlayerState) + Send>;
 /// Work items for the pump (the only thread that may call the mpv API).
 enum Cmd {
     Load(usize),
+    /// Load a song the user chose, playing or paused.
+    Start {
+        index: usize,
+        from: f64,
+        paused: bool,
+    },
     TogglePlay,
     Next,
     Prev,
@@ -339,8 +346,13 @@ enum Cmd {
     Refresh,
     /// Ask the pump to read `audio-device-list` and answer on the channel.
     ListDevices(mpsc::Sender<Vec<AudioDevice>>),
-    /// Apply a new `audio-device` on the pump thread.
-    SetAudioDevice(String),
+    /// Apply a device and sound mode on the pump thread, and say how it went.
+    /// `mode: None` keeps the current one.
+    SetOutput {
+        device: String,
+        mode: Option<SoundMode>,
+        reply: Option<mpsc::Sender<Result<(), String>>>,
+    },
     /// Turn WASAPI exclusive output on/off mid-session (issue #31). Applied on
     /// the pump thread, which is the only place libmpv may be touched.
     SetAudioExclusive(bool),
@@ -379,8 +391,21 @@ pub struct Player {
     sleep_deadline: Mutex<Option<Instant>>,
     /// Last-applied graphic EQ settings (pump-side source of truth).
     eq: Mutex<EqSettings>,
-    /// Last-requested ReplayGain mode; fallback when the property read fails.
+    /// The user's ReplayGain mode. Like speed, equalizer and exclusive mode it
+    /// is a choice, which Original leaves alone but does not apply.
     replaygain: Mutex<ReplayGainMode>,
+    /// The user's speed.
+    speed: Mutex<f64>,
+    /// The user wants exclusive output in Adjusted.
+    exclusive: AtomicBool,
+    mode: Mutex<SoundMode>,
+    /// What libmpv was last told, so that only changes are sent: setting the
+    /// same `af` again is audible.
+    applied: Mutex<OutputPlan>,
+    /// Second the loaded song started at; not 0 when it was resumed.
+    started_at: Mutex<f64>,
+    /// Sample rate and bit depth of the song loaded last.
+    last_format: Mutex<Option<(i64, i64)>>,
     /// Monotonic seed source for shuffle permutations (SplitMix64 steps so
     /// consecutive seeds are unrelated).
     shuffle_seed: AtomicU64,
@@ -458,6 +483,17 @@ fn read_device_list(api: &Mpv) -> Vec<AudioDevice> {
     devices
 }
 
+/// What [`crate::engine`] sets a new core up with.
+fn startup_plan(exclusive: bool) -> OutputPlan {
+    OutputPlan {
+        speed: 1.0,
+        replaygain: ReplayGainMode::Track,
+        af: String::new(),
+        exclusive,
+        gapless: "yes",
+    }
+}
+
 impl Player {
     /// Spawn the pump thread, which owns the whole libmpv lifecycle, and wait
     /// until mpv is initialized (or initialization failed).
@@ -489,6 +525,8 @@ impl Player {
                 audio_device: options.audio_device.clone(),
                 prefetched: false,
                 failure: None,
+                sound_mode: SoundMode::Adjusted,
+                signal: None,
             }),
             tracks: Mutex::new(Vec::new()),
             queue: Mutex::new(Queue::new(0)),
@@ -497,6 +535,12 @@ impl Player {
             sleep_deadline: Mutex::new(None),
             eq: Mutex::new(EqSettings::default()),
             replaygain: Mutex::new(ReplayGainMode::Track),
+            speed: Mutex::new(1.0),
+            exclusive: AtomicBool::new(options.audio_exclusive),
+            mode: Mutex::new(SoundMode::Adjusted),
+            applied: Mutex::new(startup_plan(options.audio_exclusive)),
+            started_at: Mutex::new(0.0),
+            last_format: Mutex::new(None),
             shuffle_seed: AtomicU64::new(0xDEADBEEF),
             queue_version: AtomicU64::new(1),
             failure: Mutex::new(None),
@@ -536,6 +580,12 @@ impl Player {
 
     /// Replace the queue and start playing `tracks[index]`.
     pub fn play_tracks(&self, tracks: Vec<Track>, index: usize) {
+        self.load_tracks(tracks, index, 0.0, false);
+    }
+
+    /// Replace the queue with `tracks[index]` at `from` seconds, playing or
+    /// waiting for the user. A seek sent after loading would come too early.
+    pub fn load_tracks(&self, tracks: Vec<Track>, index: usize, from: f64, paused: bool) {
         if tracks.is_empty() {
             return;
         }
@@ -555,7 +605,11 @@ impl Player {
         *self.queue.lock().unwrap() = queue.start(index);
         self.clear_failure();
         self.invalidate_queue();
-        self.push(Cmd::Load(index));
+        self.push(Cmd::Start {
+            index,
+            from,
+            paused,
+        });
     }
 
     pub fn toggle_play(&self) {
@@ -708,12 +762,32 @@ impl Player {
         }
     }
 
+    /// Switch the output device and the sound mode together, and wait until it
+    /// is done. Playback is paused whenever Original is left or entered: the
+    /// level is another one on the other side.
+    ///
+    /// On an error the old mode is back in force, or playback stays paused.
+    pub fn set_output(&self, device: &str, mode: SoundMode) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        self.push(Cmd::SetOutput {
+            device: device.to_string(),
+            mode: Some(mode),
+            reply: Some(tx),
+        });
+        rx.recv_timeout(OUTPUT_TIMEOUT)
+            .unwrap_or_else(|_| Err("the playback thread did not answer".into()))
+    }
+
     /// Switch the output device; an empty `name` restores "let the OS choose".
     ///
     /// Applied by the pump like every other mpv change, so a failed switch leaves
     /// the current output untouched and is visible in the next state tick.
     pub fn set_audio_device(&self, name: &str) {
-        self.push(Cmd::SetAudioDevice(name.to_string()));
+        self.push(Cmd::SetOutput {
+            device: name.to_string(),
+            mode: None,
+            reply: None,
+        });
     }
 
     /// Turn exclusive (bit-perfect) output on/off mid-session (issue #31).
@@ -930,7 +1004,15 @@ impl Player {
 
     fn run_cmd(&self, cmd: Cmd) {
         match cmd {
-            Cmd::Load(index) => self.play_index(index),
+            Cmd::Load(index) => self.play_index(index, 0.0),
+            Cmd::Start {
+                index,
+                from,
+                paused,
+            } => {
+                let _ = set_pause(&self.api(), paused);
+                self.play_index(index, from);
+            }
             Cmd::TogglePlay => {
                 if self.stopped.load(Ordering::SeqCst) {
                     // Restart the last selected track from the beginning.
@@ -939,9 +1021,18 @@ impl Player {
                     // (which locks the queue again) would self-deadlock.
                     let current = self.queue.lock().unwrap().current();
                     if let Some(i) = current {
+                        // A device that went away is no reason to start over.
+                        let from = self
+                            .failure
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .filter(|f| f.output)
+                            .map_or(0.0, |f| f.position);
                         self.clear_failure();
                         self.stopped.store(false, Ordering::SeqCst);
-                        self.play_index(i);
+                        let _ = set_pause(&self.api(), false);
+                        self.play_index(i, from);
                     }
                     return;
                 }
@@ -959,7 +1050,7 @@ impl Player {
                 self.clear_failure();
                 let next = self.queue.lock().unwrap().user_next();
                 match next {
-                    Some(i) => self.play_index(i),
+                    Some(i) => self.play_index(i, 0.0),
                     None => self.emit(),
                 }
             }
@@ -967,7 +1058,7 @@ impl Player {
                 self.clear_failure();
                 let prev = self.queue.lock().unwrap().user_prev();
                 match prev {
-                    Some(i) => self.play_index(i),
+                    Some(i) => self.play_index(i, 0.0),
                     None => self.emit(),
                 }
             }
@@ -998,57 +1089,20 @@ impl Player {
                 self.set_mute_everywhere(mute);
                 self.emit();
             }
+            // Stored first, so the state matches even if libmpv refuses.
             Cmd::SetSpeed(speed) => {
-                let api = self.api();
-                let _ = api.command(&["set", "speed", &speed.to_string()]);
-                // A track that is already crossfading in was loaded at the old
-                // speed; it has to follow the session's (issue #27).
-                if let Some(incoming) = self.engine.lock().unwrap().idle() {
-                    let _ = incoming.command(&["set", "speed", &speed.to_string()]);
-                }
+                *self.speed.lock().unwrap() = speed;
+                self.apply_output();
                 self.emit();
             }
             Cmd::SetEq { preamp, gains } => {
-                // Stores the requested EQ first so state matches even if the
-                // `af` reconfiguration fails for some reason.
-                *self.eq.lock().unwrap() = EqSettings {
-                    preamp,
-                    gains: gains.clone(),
-                };
-                let chain = eq_af_chain(preamp, &gains);
-                let api = self.api();
-                match &chain {
-                    Some(chain) => {
-                        let _ = api.command(&["set", "af", chain]);
-                    }
-                    None => {
-                        // Flat EQ → drop the whole filter chain.
-                        let _ = api.command(&["set", "af", ""]);
-                    }
-                }
-                // A crossfading track that is already loaded would otherwise
-                // keep the chain it was prefetched with, so the first half of it
-                // would come in under the old EQ (issue #27).
-                {
-                    let mut engine = self.engine.lock().unwrap();
-                    if engine.idle_af() != chain.as_deref() {
-                        if let Some(idle) = engine.idle() {
-                            let af = chain.clone().unwrap_or_default();
-                            let _ = idle.command(&["set", "af", &af]);
-                            engine.set_idle_af(chain.clone());
-                        }
-                    }
-                }
+                *self.eq.lock().unwrap() = EqSettings { preamp, gains };
+                self.apply_output();
                 self.emit();
             }
             Cmd::SetReplayGain(mode) => {
                 *self.replaygain.lock().unwrap() = mode;
-                let api = self.api();
-                let _ = api.command(&["set", "replaygain", mode.as_mpv()]);
-                // Same reasoning as the EQ above.
-                if let Some(idle) = self.engine.lock().unwrap().idle() {
-                    let _ = idle.command(&["set", "replaygain", mode.as_mpv()]);
-                }
+                self.apply_output();
                 self.emit();
             }
             Cmd::SetShuffle(on) => self.apply_shuffle(on),
@@ -1088,82 +1142,211 @@ impl Player {
                 let devices = read_device_list(&self.api());
                 let _ = reply.send(devices);
             }
-            Cmd::SetAudioDevice(name) => {
-                // mpv reads an empty `audio-device` as "let the OS choose".
-                let value = if name.is_empty() {
-                    "auto"
-                } else {
-                    name.as_str()
-                };
-                match self.api().command(&["set", "audio-device", value]) {
-                    Ok(()) => {
-                        // Same as exclusive mode below: a song waiting to fade
-                        // in, and every later one, belongs on the new device.
-                        let mut engine = self.engine.lock().unwrap();
-                        if let Some(idle) = engine.idle() {
-                            let _ = idle.command(&["set", "audio-device", value]);
-                        }
-                        engine.set_audio_device(&name);
-                    }
-                    Err(e) => iwaks_log::line(
-                        iwaks_log::Level::Warn,
-                        &format!("audio-device '{value}' rejected by mpv ({e})"),
-                    ),
+            Cmd::SetOutput {
+                device,
+                mode,
+                reply,
+            } => {
+                let done = self.apply_device_and_mode(&device, mode);
+                if let Err(e) = &done {
+                    iwaks_log::line(iwaks_log::Level::Warn, &format!("output not changed: {e}"));
                 }
                 self.emit();
+                if let Some(reply) = reply {
+                    let _ = reply.send(done);
+                }
             }
             Cmd::SetAudioExclusive(on) => {
-                // Issue #31: this used to be startup-only, so turning exclusive
-                // off meant closing Iwaks before other apps could be heard
-                // again. mpv re-initialises the audio output when the option
-                // changes, which is what hands the device back (or takes it).
-                let value = if on { "yes" } else { "no" };
-                match self.api().command(&["set", "audio-exclusive", value]) {
-                    Ok(()) => {
-                        // A prefetched core was built from the same options and
-                        // would otherwise open its output in the old mode when
-                        // it takes over.
-                        let mut engine = self.engine.lock().unwrap();
-                        if let Some(idle) = engine.idle() {
-                            let _ = idle.command(&["set", "audio-exclusive", value]);
-                        }
-                        engine.set_exclusive(on);
-                    }
-                    Err(e) => {
-                        // Reported, not faked: the session keeps the mode mpv
-                        // actually accepted, and the stored setting lands at the
-                        // next start.
-                        iwaks_log::line(
-                            iwaks_log::Level::Warn,
-                            &format!(
-                                "mpv refused audio-exclusive={value} ({e}); it applies at the next start"
-                            ),
-                        );
-                    }
-                }
+                // libmpv opens the output again when this changes, which hands
+                // the device back or takes it (issue #31).
+                self.exclusive.store(on, Ordering::SeqCst);
+                self.apply_output();
                 self.emit();
             }
         }
     }
 
-    fn play_index(&self, index: usize) {
+    /// What libmpv should be told right now.
+    fn plan(&self) -> OutputPlan {
+        let choices = Choices {
+            speed: *self.speed.lock().unwrap(),
+            replaygain: *self.replaygain.lock().unwrap(),
+            eq_chain: {
+                let eq = self.eq.lock().unwrap();
+                eq_af_chain(eq.preamp, &eq.gains)
+            },
+            exclusive: self.exclusive.load(Ordering::SeqCst),
+        };
+        output_plan(&choices, *self.mode.lock().unwrap())
+    }
+
+    /// Tell every core what changed since the last time (pump thread only).
+    /// A core that is waiting to fade in has to follow too, or its song would
+    /// start with the old sound.
+    fn apply_output(&self) {
+        let plan = self.plan();
+        let mut applied = self.applied.lock().unwrap().clone();
+        let cores: Vec<Arc<Mpv>> = {
+            let engine = self.engine.lock().unwrap();
+            engine
+                .live_slots()
+                .into_iter()
+                .filter_map(|slot| engine.core(slot))
+                .collect()
+        };
+        let set = |key: &str, value: &str| {
+            let mut all = true;
+            for core in &cores {
+                if let Err(e) = core.command(&["set", key, value]) {
+                    all = false;
+                    iwaks_log::line(
+                        iwaks_log::Level::Warn,
+                        &format!("mpv refused {key}={value} ({e})"),
+                    );
+                }
+            }
+            all
+        };
+        if plan.speed != applied.speed && set("speed", &plan.speed.to_string()) {
+            applied.speed = plan.speed;
+        }
+        if plan.replaygain != applied.replaygain && set("replaygain", plan.replaygain.as_mpv()) {
+            applied.replaygain = plan.replaygain;
+        }
+        if plan.af != applied.af && set("af", &plan.af) {
+            applied.af = plan.af.clone();
+            let mut engine = self.engine.lock().unwrap();
+            if engine.has_idle() {
+                engine.set_idle_af(Some(plan.af.clone()).filter(|af| !af.is_empty()));
+            }
+        }
+        if plan.gapless != applied.gapless && set("gapless-audio", plan.gapless) {
+            applied.gapless = plan.gapless;
+        }
+        let exclusive = if plan.exclusive { "yes" } else { "no" };
+        if plan.exclusive != applied.exclusive && set("audio-exclusive", exclusive) {
+            applied.exclusive = plan.exclusive;
+            self.engine.lock().unwrap().set_exclusive(plan.exclusive);
+        }
+        *self.applied.lock().unwrap() = applied;
+    }
+
+    /// Change device and mode (pump thread only). Whatever can make the sound
+    /// louder happens while it is paused, and full volume comes last.
+    fn apply_device_and_mode(&self, device: &str, mode: Option<SoundMode>) -> Result<(), String> {
+        let before = *self.mode.lock().unwrap();
+        let mode = mode.unwrap_or(before);
+        if before == SoundMode::Original || mode == SoundMode::Original {
+            // One core is left: Original has the device to itself.
+            self.abandon_fade();
+            self.clear_prefetch();
+            set_pause(&self.api(), true).map_err(|e| format!("could not pause ({e})"))?;
+        }
+        if mode == SoundMode::Adjusted {
+            // Down to the user's volume before anything else changes.
+            *self.mode.lock().unwrap() = mode;
+            self.apply_volume_to_audible();
+        }
+        // libmpv reads an empty `audio-device` as "let the OS choose".
+        let value = if device.is_empty() { "auto" } else { device };
+        self.api()
+            .command(&["set", "audio-device", value])
+            .map_err(|e| format!("mpv refused the device '{value}' ({e})"))?;
+        {
+            // A song waiting to fade in, and every later one, belongs there too.
+            let mut engine = self.engine.lock().unwrap();
+            if let Some(idle) = engine.idle() {
+                let _ = idle.command(&["set", "audio-device", value]);
+            }
+            engine.set_audio_device(device);
+        }
+        *self.mode.lock().unwrap() = mode;
+        self.apply_output();
+        if *self.applied.lock().unwrap() != self.plan() {
+            // Half of Original is neither one: go back to Adjusted, paused.
+            *self.mode.lock().unwrap() = SoundMode::Adjusted;
+            self.apply_output();
+            self.apply_volume_to_audible();
+            return Err("mpv refused a setting".into());
+        }
+        self.apply_volume_to_audible();
+        Ok(())
+    }
+
+    fn play_index(&self, index: usize, from: f64) {
         // Loading a different track supersedes any ramp: the other core is
         // stopped here, so a fade can never leave two cores audible.
         self.abandon_fade();
         self.clear_prefetch();
-        let path = {
+        let track = {
             let mut q = self.queue.lock().unwrap();
             *q = q.start(index);
             let tracks = self.tracks.lock().unwrap();
-            tracks.get(index).map(|t| t.path.clone())
+            tracks
+                .get(index)
+                .map(|t| (t.path.clone(), t.sample_rate.zip(t.bit_depth)))
         };
         self.stopped.store(false, Ordering::SeqCst);
-        if let Some(path) = path {
-            if let Err(e) = self.api().command(&["loadfile", path.as_str()]) {
+        *self.started_at.lock().unwrap() = from;
+        if let Some((path, format)) = track {
+            self.open_output_for(format);
+            let api = self.api();
+            let start = format!("start={from}");
+            let args = ["loadfile", path.as_str(), "replace", "-1", &start];
+            let args = if from > 0.0 { &args[..] } else { &args[..2] };
+            if let Err(e) = api.command(args) {
                 self.on_failure(e);
             }
         }
         self.emit();
+    }
+
+    /// `weak` keeps the output when only the bit depth changes, which would cut
+    /// a 24-bit song after a 16-bit one. `no` opens it again; the pump goes
+    /// back to `weak` once the song is playing ([`Self::settle_gapless`]).
+    fn open_output_for(&self, format: Option<(i64, i64)>) {
+        let last = std::mem::replace(&mut *self.last_format.lock().unwrap(), format);
+        if *self.mode.lock().unwrap() == SoundMode::Original && (format.is_none() || format != last)
+        {
+            self.set_gapless("no");
+        }
+    }
+
+    fn settle_gapless(&self) {
+        let waiting = self.applied.lock().unwrap().gapless == "no";
+        if waiting && self.api().get_i64("audio-out-params/samplerate").is_ok() {
+            self.set_gapless(self.plan().gapless);
+        }
+    }
+
+    fn set_gapless(&self, value: &'static str) {
+        if self.api().command(&["set", "gapless-audio", value]).is_ok() {
+            self.applied.lock().unwrap().gapless = value;
+        }
+    }
+
+    /// See [`verdict`]. Runs ten times a second, but only in Original.
+    fn read_signal(&self, api: &Mpv, current: Option<&Track>, mute: bool) -> Option<Signal> {
+        if *self.mode.lock().unwrap() != SoundMode::Original
+            || mute
+            || self.stopped.load(Ordering::SeqCst)
+        {
+            return None;
+        }
+        let params = |side: &str| AudioParams {
+            format: api
+                .get_string(&format!("{side}/format"))
+                .unwrap_or_default(),
+            rate: api.get_i64(&format!("{side}/samplerate")).unwrap_or(0),
+            channels: api.get_i64(&format!("{side}/channel-count")).unwrap_or(0),
+        };
+        let codec = api.get_string("audio-codec-name").ok()?;
+        Some(verdict(
+            &codec,
+            current?.bit_depth,
+            &params("audio-params"),
+            &params("audio-out-params"),
+        ))
     }
 
     fn pump(player: &Arc<Player>) {
@@ -1250,6 +1433,7 @@ impl Player {
                 // Emit, then consider prefetching (issue #27): doing it in the
                 // same tick means the state the user sees and the prefetch
                 // decision come from the same snapshot.
+                player.settle_gapless();
                 player.emit();
                 player.maybe_prefetch();
                 last_tick = std::time::Instant::now();
@@ -1347,6 +1531,13 @@ impl Player {
             &format!("could not play {path} (mpv error {code})"),
         );
         let output = code == ERROR_AUDIO_OUTPUT;
+        // The last tick, or where it was resumed if it never got to play.
+        let reached = self.state.lock().unwrap().position;
+        let position = if reached > 0.0 {
+            reached
+        } else {
+            *self.started_at.lock().unwrap()
+        };
         let count = {
             let mut failure = self.failure.lock().unwrap();
             let count = failure.as_ref().map_or(0, |f| f.count) + 1;
@@ -1354,6 +1545,7 @@ impl Player {
                 title,
                 count,
                 output,
+                position,
             });
             count
         };
@@ -1373,6 +1565,7 @@ impl Player {
         let mut s = self.state.lock().unwrap();
         s.stopped = true;
         s.paused = true;
+        s.signal = None;
         s.failure = failure;
         if let Some(sink) = self.sink.lock().unwrap().as_ref() {
             sink(&s);
@@ -1398,6 +1591,9 @@ impl Player {
     /// is the active core scaled by the incoming side of the ramp — the outgoing
     /// core keeps its own level, written by [`Player::advance_fade`].
     fn apply_volume_to_audible(&self) {
+        if *self.mode.lock().unwrap() == SoundMode::Original {
+            return set_volume(&self.api(), 100.0);
+        }
         let user = self.user_volume.load(Ordering::Relaxed);
         let level = match self.fade.lock().unwrap().clone() {
             Some(fade) if fade.swapped => {
@@ -1710,21 +1906,10 @@ impl Player {
         // The incoming track must sound like the rest of the album: same EQ
         // chain, same ReplayGain mode. Both are applied before the file loads,
         // so the very first frame is already filtered (stage 3 un-pauses it).
-        let chain = {
-            let eq = self.eq.lock().unwrap();
-            let gains = eq.gains.clone();
-            eq_af_chain(eq.preamp, &gains)
-        };
-        match &chain {
-            Some(af) => {
-                let _ = core.command(&["set", "af", af]);
-            }
-            None => {
-                let _ = core.command(&["set", "af", ""]);
-            }
-        }
-        let replaygain = *self.replaygain.lock().unwrap();
-        let _ = core.command(&["set", "replaygain", replaygain.as_mpv()]);
+        let plan = self.plan();
+        let _ = core.command(&["set", "af", &plan.af]);
+        let _ = core.command(&["set", "replaygain", plan.replaygain.as_mpv()]);
+        let _ = core.command(&["set", "speed", &plan.speed.to_string()]);
 
         if core.command(&["loadfile", &path]).is_err() {
             self.clear_prefetch();
@@ -1734,7 +1919,10 @@ impl Player {
         // only thing allowed to un-pause it.
         let _ = set_pause(&core, true);
 
-        self.engine.lock().unwrap().set_idle_af(chain);
+        self.engine
+            .lock()
+            .unwrap()
+            .set_idle_af(Some(plan.af).filter(|af| !af.is_empty()));
         iwaks_log::line(
             iwaks_log::Level::Debug,
             &format!("prefetched the next track ({window:.1}s window)"),
@@ -1764,7 +1952,10 @@ impl Player {
         // (issue #27).
         let volume = self.user_volume.load(Ordering::Relaxed).clamp(0, 100);
         let mute = api.get_flag("mute").unwrap_or(false);
-        let speed = api.get_double("speed").unwrap_or(1.0);
+        // Choices, not what libmpv is doing: Original plays at speed 1 without
+        // ReplayGain, and that must not be saved as what the user wants.
+        let speed = *self.speed.lock().unwrap();
+        let replaygain = *self.replaygain.lock().unwrap();
         let sleep_remaining = self
             .sleep_deadline
             .lock()
@@ -1774,11 +1965,6 @@ impl Player {
             let e = self.eq.lock().unwrap();
             (e.preamp, e.gains.clone())
         };
-        let stored_rg = *self.replaygain.lock().unwrap();
-        let replaygain = api
-            .get_string("replaygain")
-            .map(|value| ReplayGainMode::from_mpv(&value))
-            .unwrap_or(stored_rg);
         // Runs ten times a second, so nothing here may copy the whole queue.
         let (current, index, list_len, repeat, shuffle) = {
             // Same order as `play_index` (queue → tracks) to avoid ABBA.
@@ -1788,6 +1974,7 @@ impl Player {
             let current = index.and_then(|i| tracks.get(i).cloned());
             (current, index, tracks.len(), queue.repeat, queue.shuffle)
         };
+        let signal = self.read_signal(&api, current.as_ref(), mute);
         PlayerState {
             current,
             index,
@@ -1809,6 +1996,8 @@ impl Player {
             audio_device: api.get_string("audio-device").unwrap_or_default(),
             prefetched: self.engine.lock().unwrap().has_idle(),
             failure: self.failure.lock().unwrap().clone(),
+            sound_mode: *self.mode.lock().unwrap(),
+            signal,
         }
     }
 }

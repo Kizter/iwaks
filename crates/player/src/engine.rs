@@ -281,6 +281,8 @@ fn setup_core(options: &Options) -> Result<Arc<Mpv>, String> {
         // Startup device choice (issue #23); "auto" when nothing is stored.
         apply("audio-device", &options.audio_device)?;
     }
+    // A device that is gone is a failure to show, not silence to play into.
+    apply("audio-fallback-to-null", "no")?;
     apply("audio-client-name", "Iwaks")?;
     apply("volume-max", "100")?;
     apply("keep-open", "no")?;
