@@ -177,14 +177,11 @@ impl SoundOutput {
             Start::Remembered => stored(db_path, device).level,
         };
         let matched = match_level(taken_away(&player.snapshot()), &facts).db;
-        let target = facts
-            .level
-            .hardware
-            .then(|| match (remembered, kept) {
-                (Some(percent), _) => Volume::Percent(percent),
-                (None, Some(_)) => Volume::Percent(facts.level.percent),
-                (None, None) => Volume::Db(matched.unwrap_or(facts.level.min_db)),
-            });
+        let target = facts.level.hardware.then(|| match (remembered, kept) {
+            (Some(percent), _) => Volume::Percent(percent),
+            (None, Some(_)) => Volume::Percent(facts.level.percent),
+            (None, None) => Volume::Db(matched.unwrap_or(facts.level.min_db)),
+        });
         let louder = match target {
             Some(Volume::Percent(percent)) => percent > facts.level.percent,
             _ => false,
@@ -281,13 +278,7 @@ fn use_device(
             // Adjusted is never louder, so it is safe to go on with.
             Err(e) => warn("Original not available, using Adjusted", &e),
         }
-        return output.switch(
-            player,
-            db_path,
-            device,
-            SoundMode::Adjusted,
-            Start::Matched,
-        );
+        return output.switch(player, db_path, device, SoundMode::Adjusted, Start::Matched);
     }
     if now == SoundMode::Original {
         let mode = SoundMode::Adjusted;

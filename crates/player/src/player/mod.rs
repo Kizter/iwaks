@@ -241,6 +241,9 @@ pub struct PlayerState {
     /// Set until a song plays to its end or the user chooses another one.
     pub failure: Option<PlayFailure>,
     pub sound_mode: SoundMode,
+    /// What ReplayGain asks for in the loaded song, in dB; 0 without a tag.
+    /// Original leaves it out, so it says how much louder that gets.
+    pub replaygain_db: f64,
     /// Whether the file reaches the device unchanged. Only in Original.
     pub signal: Option<Signal>,
 }
@@ -483,6 +486,17 @@ fn read_device_list(api: &Mpv) -> Vec<AudioDevice> {
     devices
 }
 
+fn read_replaygain(api: &Mpv, mode: ReplayGainMode) -> f64 {
+    let gain =
+        |which: &str| api.get_double(&format!("current-tracks/audio/replaygain-{which}-gain"));
+    match mode {
+        ReplayGainMode::Off => Ok(0.0),
+        ReplayGainMode::Track => gain("track"),
+        ReplayGainMode::Album => gain("album").or_else(|_| gain("track")),
+    }
+    .unwrap_or(0.0)
+}
+
 /// What [`crate::engine`] sets a new core up with.
 fn startup_plan(exclusive: bool) -> OutputPlan {
     OutputPlan {
@@ -526,6 +540,7 @@ impl Player {
                 prefetched: false,
                 failure: None,
                 sound_mode: SoundMode::Adjusted,
+                replaygain_db: 0.0,
                 signal: None,
             }),
             tracks: Mutex::new(Vec::new()),
@@ -1997,6 +2012,7 @@ impl Player {
             prefetched: self.engine.lock().unwrap().has_idle(),
             failure: self.failure.lock().unwrap().clone(),
             sound_mode: *self.mode.lock().unwrap(),
+            replaygain_db: read_replaygain(&api, replaygain),
             signal,
         }
     }

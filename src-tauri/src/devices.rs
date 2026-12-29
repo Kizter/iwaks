@@ -109,8 +109,7 @@ mod windows {
         run: impl FnOnce(&IMMDevice) -> ::windows::core::Result<T>,
     ) -> Result<T, String> {
         let find = || -> ::windows::core::Result<IMMDevice> {
-            let all: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             all.GetDevice(&::windows::core::HSTRING::from(id))
         };
         let device = find().map_err(|e| e.to_string())?;

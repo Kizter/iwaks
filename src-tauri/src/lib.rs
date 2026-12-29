@@ -19,6 +19,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub mod cover;
+mod devices;
 mod downloads;
 mod extensions;
 pub mod history;
@@ -26,6 +27,7 @@ mod lyrics;
 mod mini;
 pub mod persist;
 mod recycle;
+mod sound_mode;
 
 /// Shared application state. `Library` connections are opened per call,
 /// so this stays `Send + Sync`. The player is `None` when libmpv failed to
@@ -51,6 +53,8 @@ pub struct AppState {
     mini_automatic: AtomicBool,
     /// Lyrics lookups and whether they may go online.
     lyrics: Arc<lyrics::LyricsState>,
+    /// Switches between Original and Adjusted.
+    sound: sound_mode::SoundOutput,
 }
 
 /// Payload pushed to the frontend during / after a scan.
@@ -257,31 +261,13 @@ fn list_audio_devices(state: State<'_, AppState>) -> Result<Vec<AudioDevice>, St
         .list_devices())
 }
 
-/// Pick the output device; an empty `name` means "system default".
-///
-/// Stored so the choice survives a restart, and applied immediately so the user
-/// hears the switch without replaying anything. Stored first, applied second —
-/// the same order `set_crossfade` uses: a write that fails must not leave the
-/// session and the UI disagreeing about the device that is actually playing,
-/// and the frontend rolls the switch back when the command rejects.
-#[tauri::command]
-fn set_audio_device(name: String, state: State<'_, AppState>) -> Result<(), String> {
-    open_lib(&state)?
-        .set_setting(SETTING_AUDIO_DEVICE, &name)
-        .map_err(|e| e.to_string())?;
-    if let Some(p) = player(&state) {
-        p.set_audio_device(&name);
-    }
-    Ok(())
-}
-
 /// The stored device name (`""` = system default).
 #[tauri::command]
 fn get_audio_device(state: State<'_, AppState>) -> Result<String, String> {
     Ok(read_setting(&state.db_path, SETTING_AUDIO_DEVICE).unwrap_or_default())
 }
 
-/// Whether exclusive (bit-perfect) output is on.
+/// Whether Adjusted uses exclusive output.
 #[tauri::command]
 fn get_audio_exclusive(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(read_setting(&state.db_path, SETTING_AUDIO_EXCLUSIVE).as_deref() == Some("true"))
@@ -1198,7 +1184,9 @@ pub fn run() {
             let player_cell = Arc::new(Mutex::new(player));
 
             let restored = player_cell.lock().unwrap().clone();
+            let sound = sound_mode::SoundOutput::default();
             let unread = restored.and_then(|p| {
+                sound_mode::restore(&sound, &p, &db_path);
                 let unread = persist::restore(&p, &db_path);
                 p.set_crossfade(stored_crossfade(&db_path));
                 unread
@@ -1222,6 +1210,7 @@ pub fn run() {
                 extension_runner,
                 downloads,
                 mini_automatic: AtomicBool::new(false),
+                sound,
             });
 
             // Auto-open the mini player while the main window is minimized,
@@ -1301,7 +1290,12 @@ pub fn run() {
             get_theme,
             set_theme,
             list_audio_devices,
-            set_audio_device,
+            sound_mode::set_audio_device,
+            sound_mode::preview_original,
+            sound_mode::set_sound_mode,
+            sound_mode::retry_output,
+            sound_mode::get_device_volume,
+            sound_mode::set_device_volume,
             get_audio_device,
             get_audio_exclusive,
             set_audio_exclusive,
@@ -1349,6 +1343,7 @@ pub fn run() {
                 if let Some(p) = state.player.lock().unwrap().take() {
                     p.shutdown();
                 }
+                state.sound.close(&state.db_path);
             }
         }
     });

@@ -14,7 +14,7 @@ use std::time::Duration;
 use iwaks_core::track::Track;
 use iwaks_library::db::{Library, LibraryError};
 use iwaks_library::persist::{PlayerSettings, SessionSnapshot};
-use iwaks_player::{Player, PlayerState, RepeatMode, ReplayGainMode};
+use iwaks_player::{Player, PlayerState, RepeatMode, ReplayGainMode, SoundMode};
 
 /// How long the writer waits for the event burst to settle before writing.
 const DEBOUNCE: Duration = Duration::from_millis(700);
@@ -251,10 +251,9 @@ fn restore_session(
     if tracks.is_empty() {
         return Ok(());
     }
-    player.play_tracks(tracks, index);
-    if session.position > 0.0 {
-        player.seek(session.position);
-    }
+    // Original does not start by itself: its level is not the one Iwaks shows.
+    let paused = player.snapshot().sound_mode == SoundMode::Original;
+    player.load_tracks(tracks, index, session.position.max(0.0), paused);
     Ok(())
 }
 
@@ -291,7 +290,7 @@ fn parse_replaygain(value: &str) -> ReplayGainMode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use iwaks_core::track::AudioMetadata;
 
@@ -301,7 +300,7 @@ mod tests {
         t
     }
 
-    fn state() -> PlayerState {
+    pub(crate) fn state() -> PlayerState {
         PlayerState {
             current: Some(track(r"C:\music\b.flac", "B")),
             index: Some(1),
@@ -324,6 +323,7 @@ mod tests {
             prefetched: false,
             failure: None,
             sound_mode: Default::default(),
+            replaygain_db: 0.0,
             signal: None,
         }
     }

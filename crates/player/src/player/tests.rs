@@ -41,6 +41,7 @@ fn bare_player(thread: Option<JoinHandle<()>>, pump_thread: Option<ThreadId>) ->
             prefetched: false,
             failure: None,
             sound_mode: SoundMode::Adjusted,
+            replaygain_db: 0.0,
             signal: None,
         }),
 
