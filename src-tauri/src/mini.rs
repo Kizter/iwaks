@@ -260,6 +260,11 @@ impl Window {
         Rect { y, height, ..base }
     }
 
+    /// The open panel is above the player.
+    pub fn is_above(&self) -> bool {
+        self.above > 0.0
+    }
+
     /// Whether a panel opened now would be above the player.
     pub fn opens_above(&self, now: Rect, screen: &Screen) -> bool {
         let mut open = Self {

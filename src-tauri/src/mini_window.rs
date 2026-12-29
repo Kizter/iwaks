@@ -293,31 +293,32 @@ fn save(app: &AppHandle) {
     });
 }
 
-/// Change the window as `change` says and remember it.
+/// Change the window as `change` says. Returns whether the panel is above.
 fn change(
     app: &AppHandle,
     change: impl FnOnce(&mut mini::Window, Rect, &Screen) -> Rect,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let window = app.get_webview_window(LABEL).ok_or("no mini player")?;
     let (now, screen) = here(app, &window)?;
-    let to = {
+    let (to, above) = {
         let state = app.state::<AppState>();
         let mut mini = state.mini.window.lock().unwrap();
-        change(&mut mini, now, &screen)
+        (change(&mut mini, now, &screen), mini.is_above())
     };
-    place(&window, to)
+    place(&window, to)?;
+    Ok(above)
 }
 
 #[tauri::command]
-pub fn set_mini_shape(app: AppHandle, shape: Shape) -> Result<(), String> {
-    change(&app, |mini, now, screen| mini.set_shape(shape, now, screen))?;
+pub fn set_mini_shape(app: AppHandle, shape: Shape) -> Result<bool, String> {
+    let above = change(&app, |mini, now, screen| mini.set_shape(shape, now, screen))?;
     save(&app);
-    Ok(())
+    Ok(above)
 }
 
 /// Make room for lyrics, the queue or playlists, or take it back.
 #[tauri::command]
-pub fn set_mini_panel(app: AppHandle, open: bool) -> Result<(), String> {
+pub fn set_mini_panel(app: AppHandle, open: bool) -> Result<bool, String> {
     change(&app, |mini, now, screen| mini.set_panel(open, now, screen))
 }
 

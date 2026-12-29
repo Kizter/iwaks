@@ -27,9 +27,6 @@ import {
   pickM3uFile,
   pickM3uSave,
   playTracks,
-  playerNext,
-  playerPrev,
-  playerSeekRelative,
   playerTogglePlay,
   removeFromPlaylist,
   renamePlaylist,
@@ -51,6 +48,7 @@ import {
   type Arrangements,
   type SortId,
 } from "./arrange";
+import { useTransportKeys } from "./useTransportKeys";
 import { attempt, onFailedAttempt, playPlaylist } from "./attempt";
 import { AddToPlaylistDialog } from "./AddToPlaylistDialog";
 import { Card, Cards, Mosaic } from "./Card";
@@ -115,8 +113,6 @@ import {
 import type { Playlist, PlayerState, ScanProgress, Track, TrackFilter, TrackSort } from "./types";
 import iwaksMark from "./assets/iwaks-mark.png";
 
-/** Seconds moved by the ← / → seek shortcuts. */
-const SEEK_STEP = 10;
 
 /** Debounced search-as-you-type hook, narrowed by the filter bar. A blank
  *  query returns the whole (filtered, sorted) library. */
@@ -318,47 +314,19 @@ function App() {
     };
   }, []);
 
-  // Space toggles play/pause (never while typing or when a button is focused).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (!el) return;
-      if (ownsKeys(el) || el.tagName === "BUTTON") return;
-      if (e.code === "Space") {
-        e.preventDefault();
-        void attempt(playerTogglePlay);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  useTransportKeys();
 
-  // Transport shortcuts (issue #17): ←/→ seek ±10 s, Shift+←/→ jump tracks, `/`
-  // focuses the search box. Skipped while typing so a stray key never hijacks a
-  // text field, and never with Ctrl/Alt held — those stay with the queue reorder.
+  // `/` focuses the search box, except while typing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (ownsKeys(e.target as HTMLElement | null)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      switch (e.code) {
-        case "ArrowLeft":
-          e.preventDefault();
-          void (e.shiftKey ? playerPrev() : playerSeekRelative(-SEEK_STEP));
-          break;
-        case "ArrowRight":
-          e.preventDefault();
-          void (e.shiftKey ? playerNext() : playerSeekRelative(SEEK_STEP));
-          break;
-        case "Slash": {
-          if (e.shiftKey) return;
-          e.preventDefault();
-          // Hidden on views that do not filter, so a missing input is the no-op.
-          const input = document.querySelector<HTMLInputElement>(".search input");
-          input?.focus();
-          input?.select();
-          break;
-        }
-      }
+      if (e.code !== "Slash" || e.shiftKey) return;
+      e.preventDefault();
+      // Hidden on views that do not filter, so a missing input is the no-op.
+      const input = document.querySelector<HTMLInputElement>(".search input");
+      input?.focus();
+      input?.select();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

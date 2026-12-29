@@ -938,6 +938,14 @@ fn reorder_queue(from: usize, to: usize, state: State<'_, AppState>) -> Result<(
     Ok(())
 }
 
+/// Play the queue track at play-order `position`; the queue stays as it is.
+#[tauri::command(async)]
+fn play_queue_at(position: usize, state: State<'_, AppState>) -> Result<(), String> {
+    sound_mode::ready_to_play(&state)?.play_queue_at(position);
+    state.persist.touch();
+    Ok(())
+}
+
 /// Remove the queue track at play-order `position`. Removing the playing track
 /// moves on to the next one, or stops when the queue just ran out.
 #[tauri::command]
@@ -1256,6 +1264,7 @@ pub fn run() {
             get_queue,
             reorder_queue,
             remove_from_queue,
+            play_queue_at,
             clear_queue,
             save_queue_as_playlist,
             get_online_cover,

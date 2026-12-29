@@ -109,6 +109,9 @@ export interface PlayerState {
   signal: Signal | null;
 }
 
+/** Mirrors `mini::Shape`. */
+export type MiniShape = "compact" | "square";
+
 /** Mirrors iwaks_player::SoundMode. */
 export type SoundMode = "adjusted" | "original";
 

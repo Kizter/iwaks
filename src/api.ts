@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
+  MiniShape,
   SoundMode,
   OriginalPreview,
   CrossfadeSettings,
@@ -401,6 +402,26 @@ export function toggleMiniPlayer(): Promise<void> {
   return invoke<void>("toggle_mini_player");
 }
 
+/** The two answers below say whether the open panel is above the player. */
+export function setMiniShape(shape: MiniShape): Promise<boolean> {
+  return invoke<boolean>("set_mini_shape", { shape });
+}
+
+/** Make the window larger for a panel, or as it was. */
+export function setMiniPanel(open: boolean): Promise<boolean> {
+  return invoke<boolean>("set_mini_panel", { open });
+}
+
+/** Whether a panel opened now would be above the player. */
+export function miniOpensAbove(): Promise<boolean> {
+  return invoke<boolean>("mini_opens_above");
+}
+
+/** Bring back the main window; the mini player closes. */
+export function openMain(): Promise<void> {
+  return invoke<void>("open_main");
+}
+
 export function playerStop(): Promise<void> {
   return invoke<void>("stop_playback");
 }
@@ -420,6 +441,11 @@ export function getQueue(): Promise<Track[]> {
 /** Move the queue track at position `from` to `to` (current track follows). */
 export function reorderQueue(from: number, to: number): Promise<void> {
   return invoke<void>("reorder_queue", { from, to });
+}
+
+/** Play the queue track at play-order `position`; the queue stays as it is. */
+export function playQueueAt(position: number): Promise<void> {
+  return invoke<void>("play_queue_at", { position });
 }
 
 /** Drop the queue track at play-order `position`. */

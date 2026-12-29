@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   clearQueue,
   getQueue,
+  playQueueAt,
   playerReshuffle,
   removeFromQueue,
   reorderQueue,
@@ -18,8 +19,8 @@ export function QueuePanel({
   onSaved,
 }: {
   state: PlayerState;
-  /** A playlist was created from the queue. */
-  onSaved: () => void;
+  /** A playlist was created from the queue. Without it only the list is shown. */
+  onSaved?: () => void;
 }) {
   const [tracks, setTracks] = useState<Track[] | null>(null);
   const [saving, setSaving] = useState(false);
@@ -60,13 +61,13 @@ export function QueuePanel({
     if (await run("Couldn't save the queue", () => saveQueueAsPlaylist(name))) {
       setSaving(false);
       setNotice(`Saved as “${name}”`);
-      onSaved();
+      onSaved?.();
     }
   };
 
   return (
     <>
-      {tracks !== null && tracks.length > 0 && (
+      {onSaved && tracks !== null && tracks.length > 0 && (
         <div className="panel-actions">
           {saving ? (
             <InlineName
@@ -119,6 +120,7 @@ export function QueuePanel({
           <QueueList
             tracks={tracks}
             playingPath={state.current?.path ?? null}
+            onPlay={(position) => void run("Couldn't play it", () => playQueueAt(position))}
             onReorder={(from, to) => void run("Reorder failed", () => reorderQueue(from, to))}
             onRemove={(position) =>
               void run("Couldn't remove the track", () => removeFromQueue(position))

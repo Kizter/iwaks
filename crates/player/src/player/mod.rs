@@ -644,6 +644,19 @@ impl Player {
         self.push(Cmd::Prev);
     }
 
+    /// Play the queue track at play-order `position`; the queue stays as it is.
+    pub fn play_queue_at(&self, position: usize) {
+        let track = self.queue.lock().unwrap().track_at(position);
+        if let Some(index) = track {
+            self.clear_failure();
+            self.push(Cmd::Start {
+                index,
+                from: 0.0,
+                paused: false,
+            });
+        }
+    }
+
     /// Absolute seek, in seconds.
     pub fn seek(&self, seconds: f64) {
         if seconds.is_finite() && seconds >= 0.0 {
