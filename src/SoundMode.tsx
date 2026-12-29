@@ -123,7 +123,7 @@ function Loudness({ preview: { hardwareVolume, louderDb } }: { preview: Original
   if (!hardwareVolume) {
     return (
       <p>
-        <strong>This can be up to {louderDb} dB louder.</strong> Iwaks can't change the volume of
+        <strong>This can be about {louderDb} dB louder.</strong> Iwaks can't change the volume of
         this device, so turn it down on your DAC or amplifier before you press play.
       </p>
     );
@@ -131,14 +131,14 @@ function Loudness({ preview: { hardwareVolume, louderDb } }: { preview: Original
   if (louderDb > 0) {
     return (
       <p>
-        <strong>This can be up to {louderDb} dB louder,</strong> even with your device at its
+        <strong>This can be about {louderDb} dB louder,</strong> even with your device at its
         lowest volume. Take your headphones off before you press play.
       </p>
     );
   }
   return (
     <p>
-      Iwaks lowers the volume of your device first, so it should not get louder than now. Without
+      Iwaks lowers the volume of your device first, so it should not sound louder than now. Without
       ReplayGain some songs are louder than others. The volume slider then controls the device
       itself.
     </p>

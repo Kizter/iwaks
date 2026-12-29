@@ -61,12 +61,12 @@ describe("Sound mode", () => {
   it("says how much louder it can get when the device can't make up for it", async () => {
     const { unmount } = await askFor({ ...dac, bus: "other", hardwareVolume: false, louderDb: 28 });
     const text = (await screen.findByRole("dialog")).textContent;
-    expect(text).toContain("up to 28 dB louder");
+    expect(text).toContain("about 28 dB louder");
     expect(text).toContain("DAC or amplifier");
     expect(text).not.toContain("dongle");
     unmount();
     await askFor({ ...dac, louderDb: 4 });
-    expect((await screen.findByRole("dialog")).textContent).toContain("up to 4 dB louder");
+    expect((await screen.findByRole("dialog")).textContent).toContain("about 4 dB louder");
   });
 
   it.each([

@@ -368,6 +368,8 @@ enum Cmd {
     /// Ask the pump to read `audio-device-list` and answer on the channel.
     ListDevices(mpsc::Sender<Vec<AudioDevice>>),
     /// Apply a device and sound mode on the pump thread, and say how it went.
+    /// Answered once everything before it is done.
+    Sync(mpsc::Sender<()>),
     SetOutput {
         device: String,
         mode: SoundMode,
@@ -428,6 +430,9 @@ pub struct Player {
     /// The song was asked for and is not open yet: libmpv still reports the
     /// formats of the one before.
     opening: AtomicBool,
+    /// Last position seen, and how long the song was heard up to there. Only
+    /// kept while the output is not settled.
+    heard: Mutex<(f64, f64)>,
     /// Second the loaded song started at; not 0 when it was resumed.
     started_at: Mutex<f64>,
     /// Sample rate and bit depth of the song loaded last.
@@ -578,6 +583,7 @@ impl Player {
             mode: Mutex::new(SoundMode::Adjusted),
             applied: Mutex::new(startup_plan(options.audio_exclusive)),
             opening: AtomicBool::new(false),
+            heard: Mutex::new((0.0, 0.0)),
             started_at: Mutex::new(0.0),
             last_format: Mutex::new(None),
             shuffle_seed: AtomicU64::new(0xDEADBEEF),
@@ -966,6 +972,13 @@ impl Player {
         self.state.lock().unwrap().clone()
     }
 
+    /// Wait until every command so far is done and in [`Self::snapshot`].
+    pub fn sync(&self) {
+        let (tx, rx) = mpsc::channel();
+        self.push(Cmd::Sync(tx));
+        let _ = rx.recv_timeout(OUTPUT_TIMEOUT);
+    }
+
     /// Stop the pump and release libmpv. Idempotent and deterministic.
     pub fn shutdown(&self) {
         if self.shut_down.swap(true, Ordering::SeqCst) {
@@ -1201,6 +1214,10 @@ impl Player {
                 let devices = read_device_list(&self.api());
                 let _ = reply.send(devices);
             }
+            Cmd::Sync(reply) => {
+                self.emit();
+                let _ = reply.send(());
+            }
             Cmd::SetOutput {
                 device,
                 mode,
@@ -1352,6 +1369,7 @@ impl Player {
         *self.started_at.lock().unwrap() = from;
         if let Some((path, format)) = track {
             self.opening.store(true, Ordering::SeqCst);
+            *self.heard.lock().unwrap() = (from, 0.0);
             self.open_output_for(format);
             let api = self.api();
             let start = format!("start={from}");
@@ -1381,8 +1399,22 @@ impl Player {
         }
         // Only a song that is heard has surely opened its own output; until
         // then the one of the song before may still be there.
-        let from = *self.started_at.lock().unwrap();
-        if self.api().get_double("playback-time").unwrap_or(0.0) > from + 0.2 {
+        let Ok(now) = self.api().get_double("playback-time") else {
+            return;
+        };
+        let long_enough = {
+            let mut heard = self.heard.lock().unwrap();
+            let step = now - heard.0;
+            // Anything else is a seek.
+            let played = if (0.0..1.0).contains(&step) {
+                heard.1 + step
+            } else {
+                0.0
+            };
+            *heard = (now, played);
+            played > 0.2
+        };
+        if long_enough {
             self.set_gapless(self.plan().gapless);
         }
     }
@@ -2019,7 +2051,20 @@ impl Player {
     /// Recompute the full state from libmpv properties (pump thread only).
     fn read_state(&self) -> PlayerState {
         let api = self.api();
-        let position = api.get_double("playback-time").unwrap_or(0.0).max(0.0);
+        // Until the song is open its position is where it will start. Reporting
+        // 0 would save that when Iwaks is closed right then.
+        let starts_at = if self.stopped.load(Ordering::SeqCst) {
+            0.0
+        } else {
+            *self.started_at.lock().unwrap()
+        };
+        let position = if self.opening.load(Ordering::SeqCst) {
+            starts_at
+        } else {
+            api.get_double("playback-time")
+                .unwrap_or(starts_at)
+                .max(0.0)
+        };
         let duration = api.get_double("duration").unwrap_or(0.0).max(0.0);
         let paused = api.get_flag("pause").unwrap_or(true);
         // The user's volume, not libmpv's: during a crossfade the cores are driven

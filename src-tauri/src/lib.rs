@@ -1094,9 +1094,47 @@ fn save_queue_as_playlist(name: String, state: State<'_, AppState>) -> Result<i6
     Ok(playlist_id)
 }
 
+/// Held until the process ends, which is after the Windows volume was put back.
+struct OnlyOne(#[allow(dead_code)] std::fs::File);
+
+/// Wait for an Iwaks that is still closing. It is about to put the Windows
+/// volume back, and that must not hit an Original of this one. The single
+/// instance plugin does not cover it: it lets go before that.
+fn only_one(data_dir: &Path) -> std::io::Result<OnlyOne> {
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data_dir.join("iwaks.lock"))?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(OnlyOne(file)),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => {
+                iwaks_log::line(
+                    iwaks_log::Level::Warn,
+                    &format!("another Iwaks does not close: {e}"),
+                );
+                return Err(e.into());
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        // First, as it asks: a second start only brings up the window.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // Log file + panic hook first: everything below is exactly the kind
@@ -1122,6 +1160,7 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("iwaks.db");
+            app.manage(only_one(&data_dir)?);
 
             // Album art for the presence card. Read once here so the playback
             // sink never opens the database; the opt-in lives in settings and
@@ -1186,8 +1225,9 @@ pub fn run() {
             let restored = player_cell.lock().unwrap().clone();
             let sound = sound_mode::SoundOutput::default();
             let unread = restored.and_then(|p| {
+                let unread = persist::restore_settings(&p, &db_path);
                 sound_mode::restore(&sound, &p, &db_path);
-                let unread = persist::restore(&p, &db_path);
+                persist::restore_queue(&p, &db_path);
                 p.set_crossfade(stored_crossfade(&db_path));
                 unread
             });
@@ -1339,11 +1379,21 @@ pub fn run() {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 // Flush the latest position/settings before libmpv goes away,
                 // so a clean close never loses where playback was.
+                let started = std::time::Instant::now();
                 state.persist.flush();
+                let saved = started.elapsed();
                 if let Some(p) = state.player.lock().unwrap().take() {
                     p.shutdown();
                 }
+                let silent = started.elapsed();
                 state.sound.close(&state.db_path);
+                iwaks_log::line(
+                    iwaks_log::Level::Info,
+                    &format!(
+                        "closed: saved after {saved:?}, silent after {silent:?}, done after {:?}",
+                        started.elapsed()
+                    ),
+                );
             }
         }
     });

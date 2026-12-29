@@ -38,6 +38,10 @@ status: "planned"
 - The order of the steps in Task 2 is fixed in the code of `apply_device_and_mode` and `SoundOutput::switch`, without a separate `transition` function.
 - Found on the way: Iwaks always started the last song from its beginning, and a song chosen while paused stayed paused. Both are fixed.
 
+- Only one Iwaks runs at a time. A second one used to put the Windows volume back while the first was in Original.
+- The Windows volume from before Original is stored, and put back later if the device was unplugged or Iwaks crashed. Not if Iwaks was turned up meanwhile.
+- When ReplayGain is on, at least 15 dB is counted for it, because the next song may be a loud one.
+
 ## Facts this plan rests on
 
 | Fact | Source |
@@ -55,7 +59,7 @@ status: "planned"
 | Device | Slider | Entering Original |
 |---|---|---|
 | Hardware volume | Controls the device's own Windows volume | Iwaks lowers the device volume first, so loudness stays about the same. If the device cannot go low enough, the dialog shows the dB that remain. |
-| No hardware volume | Locked at full, with "Set the volume on your DAC or amplifier" | The dialog shows how many dB louder it can get. |
+| No hardware volume | Locked at full, with "Set the volume on your DAC or amplifier" | The dialog shows about how many dB louder it can get. |
 
 - The level used in Original is remembered per device. The Windows volume from before is put back on leaving Original, on changing device, and on exit.
 - After a crash the Windows volume stays where Original left it. In Adjusted, Iwaks' own volume then applies on top, so the sound is never louder than it was in Original.

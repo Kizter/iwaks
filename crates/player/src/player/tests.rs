@@ -57,6 +57,7 @@ fn bare_player(thread: Option<JoinHandle<()>>, pump_thread: Option<ThreadId>) ->
         mode: Mutex::new(SoundMode::Adjusted),
         applied: Mutex::new(startup_plan(false)),
         opening: AtomicBool::new(false),
+        heard: Mutex::new((0.0, 0.0)),
         started_at: Mutex::new(0.0),
         last_format: Mutex::new(None),
         shuffle_seed: AtomicU64::new(1),
@@ -2043,4 +2044,18 @@ fn closing_releases_the_sound_and_whoever_waits() {
         Err(OutputError::Refused("Iwaks is closing".into()))
     );
     assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_song_that_is_not_open_yet_is_where_it_will_start() {
+    if !have_libmpv() {
+        return;
+    }
+    let player = start_player();
+    *player.started_at.lock().unwrap() = 42.0;
+    player.stopped.store(false, Ordering::SeqCst);
+    player.opening.store(true, Ordering::SeqCst);
+    player.sync();
+    assert_eq!(player.snapshot().position, 42.0);
+    player.shutdown();
 }
