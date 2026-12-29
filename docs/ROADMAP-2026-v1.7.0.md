@@ -2,7 +2,7 @@
 title: "Roadmap v1.7.0: compact and square mini player"
 labels: ["roadmap", "enhancement", "priority:P1"]
 milestone: "v1.7.0"
-status: "implemented, not released yet"
+status: "released as v1.7.0"
 ---
 
 # Iwaks 1.7.0 Implementation Plan
@@ -121,7 +121,7 @@ Sizes are in CSS px. The user's screen has 1707x960 of them.
 - [x] The real app at 168%: both shapes, both themes, all four corners, panels, minimize and restore, automatic opening, restart, keyboard only, Original with a silent file
 - [x] CPU use with the mini player open and music playing, written down here: no difference that can be told from the noise. Median of five times 10 s in a debug build, all processes, in % of one core: text at rest 5.9, scrolling 5.8. Not compared with 1.6.0
 - [x] Independent review of the whole branch with the Review Focus above; fix what it finds
-- [ ] Local installer for the user. Release only after the user agrees.
+- [x] Local installer for the user. Release only after the user agrees.
 
 ## Not in this release
 
