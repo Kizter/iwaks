@@ -5,6 +5,7 @@
 //! unit tests compile without the DLL — playback tests skip when absent.
 
 pub mod engine;
+pub mod eq_import;
 pub mod ffi;
 pub mod output;
 pub mod player;

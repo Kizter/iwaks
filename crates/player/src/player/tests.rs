@@ -2157,8 +2157,7 @@ fn both_songs_of_a_crossfade_follow_a_slider() {
     player.play_tracks(tracks, 0);
     wait_for(&player, Duration::from_secs(10), |s| s.prefetched).expect("prefetched");
     player.set_shape(&curve(5.0));
-    wait_for(&player, SOON, |_| player.is_gliding()).expect("moves");
-    wait_for(&player, SOON, |_| !player.is_gliding()).expect("there");
+    wait_for(&player, SOON, |s| s.shape == curve(5.0) && settled(&player)).expect("there");
     for slot in 0..2 {
         assert!(!player.text_is_current(slot), "{slot} went along");
     }

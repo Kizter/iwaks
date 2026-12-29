@@ -7,7 +7,6 @@ use iwaks_extensions::downloads::Queue;
 use iwaks_extensions::runner::Runner;
 use iwaks_library::db::{Library, TrackFilter, TrackSort};
 use iwaks_library::home::Picks;
-use iwaks_library::persist::EqPreset;
 use iwaks_library::playlists::{Imported, Playlist};
 use iwaks_library::scan::{scan, scan_files, ScanOptions, ScanProgress};
 use iwaks_player::{
@@ -27,6 +26,7 @@ mod lyrics;
 mod mini;
 pub mod persist;
 mod recycle;
+mod shapes;
 mod sound_mode;
 
 /// Shared application state. `Library` connections are opened per call,
@@ -204,14 +204,6 @@ fn set_online_cover(enabled: bool, state: State<'_, AppState>) -> Result<(), Str
     state.online_cover.store(enabled, Ordering::Relaxed);
     state.cover_memo.lock().expect("cover memo").clear();
     Ok(())
-}
-
-/// The user's saved equalizer presets (empty when none have been saved).
-#[tauri::command]
-fn get_eq_presets(state: State<'_, AppState>) -> Result<Vec<EqPreset>, String> {
-    open_lib(&state)?
-        .load_eq_presets()
-        .map_err(|e| e.to_string())
 }
 
 /// The three modes the UI offers. Guarded here too because the value is
@@ -441,15 +433,6 @@ mod tests {
 #[tauri::command]
 fn log_path() -> Option<String> {
     iwaks_log::path().map(|p| p.to_string_lossy().to_string())
-}
-
-/// Replace the user's saved equalizer presets. Built-in templates are not
-/// stored; the frontend sends only the custom list.
-#[tauri::command]
-fn set_eq_presets(presets: Vec<EqPreset>, state: State<'_, AppState>) -> Result<(), String> {
-    open_lib(&state)?
-        .save_eq_presets(&presets)
-        .map_err(|e| e.to_string())
 }
 
 /// Clone of the live player handle, or `None` when playback is unavailable.
@@ -779,16 +762,6 @@ fn set_sleep_timer(seconds: Option<f64>, state: State<'_, AppState>) -> Result<(
     player(&state)
         .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
         .set_sleep_timer(seconds);
-    state.persist.touch();
-    Ok(())
-}
-
-/// Graphic EQ: `preamp` dB master gain + 10 band gains (`eq`, dB).
-#[tauri::command]
-fn set_eq(preamp: f64, eq: Vec<f64>, state: State<'_, AppState>) -> Result<(), String> {
-    player(&state)
-        .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
-        .set_eq(preamp, eq);
     state.persist.touch();
     Ok(())
 }
@@ -1319,10 +1292,11 @@ pub fn run() {
             reshuffle_tracks,
             set_speed,
             set_sleep_timer,
-            set_eq,
+            shapes::set_shape,
             set_replaygain,
-            get_eq_presets,
-            set_eq_presets,
+            shapes::get_sound_presets,
+            shapes::set_sound_presets,
+            shapes::import_eq_preset,
             log_path,
             get_theme,
             set_theme,

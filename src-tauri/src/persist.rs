@@ -14,7 +14,9 @@ use std::time::Duration;
 use iwaks_core::track::Track;
 use iwaks_library::db::{Library, LibraryError};
 use iwaks_library::persist::{PlayerSettings, SessionSnapshot};
-use iwaks_player::{Player, PlayerState, RepeatMode, ReplayGainMode, SoundMode};
+use iwaks_player::{Player, PlayerState, RepeatMode, ReplayGainMode, Shape, SoundMode};
+
+use crate::shapes;
 
 /// How long the writer waits for the event burst to settle before writing.
 const DEBOUNCE: Duration = Duration::from_millis(700);
@@ -33,6 +35,9 @@ struct Writer {
     /// player had at the last write. Only what differs from it was changed by
     /// the user; the rest must not replace what is stored.
     unread: Mutex<Option<PlayerSettings>>,
+    /// The sound settings and their device at the last write, so that only a
+    /// change is stored.
+    shape: Mutex<Option<(String, Shape)>>,
 }
 
 impl Persist {
@@ -45,10 +50,15 @@ impl Persist {
         unread: Option<PlayerSettings>,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<()>();
+        let shape = player.lock().unwrap().as_ref().map(|p| {
+            let now = p.snapshot();
+            (now.audio_device, now.shape)
+        });
         let writer = Arc::new(Writer {
             db_path,
             player,
             unread: Mutex::new(unread),
+            shape: Mutex::new(shape),
         });
         let this = Arc::clone(&writer);
         std::thread::spawn(move || {
@@ -85,6 +95,17 @@ impl Writer {
         // One failing must not cost the other.
         if let Err(e) = session.map_or(Ok(()), |s| lib.save_session(&s)) {
             warn("last queue not saved", &e);
+        }
+        let now = (state.audio_device.clone(), state.shape.clone());
+        let mut shape = self.shape.lock().unwrap();
+        if shape.as_ref() != Some(&now) {
+            match shapes::save(&lib, &now.0, &now.1) {
+                Ok(()) => *shape = Some(now),
+                Err(e) => iwaks_log::line(
+                    iwaks_log::Level::Warn,
+                    &format!("sound settings not saved: {e}"),
+                ),
+            }
         }
         let mut unread = self.unread.lock().unwrap();
         if let Err(e) = save_settings(&lib, settings_from(&state), &mut unread) {
@@ -194,8 +215,9 @@ pub fn settings_from(state: &PlayerState) -> PlayerSettings {
         shuffle: state.shuffle,
         speed: state.speed,
         replaygain: replaygain_name(state.replaygain).to_string(),
-        eq_preamp: state.eq_preamp,
-        eq: state.eq.clone(),
+        // For 1.5.0, which knows no more than this.
+        eq_preamp: state.shape.preamp,
+        eq: state.shape.curve(10),
         sleep_seconds: state.sleep_remaining,
     }
 }
@@ -232,7 +254,8 @@ pub fn apply_settings(player: &Player, settings: &PlayerSettings) {
     player.set_repeat(parse_repeat(&settings.repeat));
     player.set_shuffle(settings.shuffle);
     player.set_replaygain(parse_replaygain(&settings.replaygain));
-    player.set_eq(settings.eq_preamp, settings.eq.clone());
+    // Until `sound_mode::restore` finds what 1.6.0 stored for the device.
+    player.set_shape(&Shape::from_ten_bands(settings.eq_preamp, &settings.eq));
     player.set_sleep_timer(settings.sleep_seconds);
 }
 
@@ -323,8 +346,9 @@ pub(crate) mod tests {
             queue_version: 7,
             speed: 1.25,
             sleep_remaining: Some(300.0),
-            eq_preamp: -2.0,
-            eq: vec![1.0; 10],
+            shape: Shape::from_ten_bands(-2.0, &[1.0; 10]),
+            headroom_db: 0.0,
+            shape_failed: false,
             replaygain: ReplayGainMode::Album,
             audio_device: String::new(),
             prefetched: false,
