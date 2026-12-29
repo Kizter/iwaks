@@ -2,7 +2,7 @@
 title: "Roadmap v1.6.0: equalizer, tone, dynamics and preset import"
 labels: ["roadmap", "enhancement", "priority:P1"]
 milestone: "v1.6.0"
-status: "approved 2026-12-29"
+status: "implemented, not released yet"
 ---
 
 # Iwaks 1.6.0 Implementation Plan

@@ -285,6 +285,10 @@ impl Player {
         self.apply_volume_to_audible();
     }
 
+    pub(super) fn dips(&self) -> bool {
+        self.effects.lock().unwrap().dip.is_some()
+    }
+
     /// What a dip leaves of the volume, 0 to 1.
     pub(super) fn dip_level(&self) -> f64 {
         let effects = self.effects.lock().unwrap();
@@ -379,10 +383,6 @@ impl Player {
     pub(super) fn text_is_current(&self, slot: usize) -> bool {
         let s = &self.effects.lock().unwrap().slots[slot];
         s.built == s.running && s.glide.is_none()
-    }
-
-    pub(super) fn is_dipping(&self) -> bool {
-        self.effects.lock().unwrap().dip.is_some()
     }
 
     pub(super) fn is_gliding(&self) -> bool {

@@ -1972,6 +1972,10 @@ impl Player {
     /// is invisible apart from a second core existing. Everything that makes a
     /// prefetch audible is stage 3.
     fn maybe_prefetch(&self) {
+        // Preparing the next song would cut the silence of a new output short.
+        if self.dips() {
+            return;
+        }
         let Some(window) = self.crossfade.lock().unwrap().window() else {
             return; // crossfade off
         };

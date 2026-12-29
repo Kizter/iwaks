@@ -39,6 +39,8 @@ struct Writer {
     /// The sound settings and their device at the last write, so that only a
     /// change is stored.
     shape: Mutex<Option<(String, Shape)>>,
+    /// The device whose sound the user changed since the last write.
+    edited: Mutex<Option<String>>,
 }
 
 impl Persist {
@@ -60,6 +62,7 @@ impl Persist {
             player,
             unread: Mutex::new(unread),
             shape: Mutex::new(shape),
+            edited: Mutex::new(None),
         });
         let this = Arc::clone(&writer);
         std::thread::spawn(move || {
@@ -75,6 +78,12 @@ impl Persist {
     /// Mark the player state dirty (coalesced into the next write).
     pub fn touch(&self) {
         let _ = self.tx.send(());
+    }
+
+    /// The user changed the sound of `device`.
+    pub fn touch_shape(&self, device: String) {
+        *self.writer.edited.lock().unwrap() = Some(device);
+        self.touch();
     }
 
     /// Write right now, for the final flush on exit.
@@ -100,8 +109,8 @@ impl Writer {
         let now = (state.audio_device.clone(), state.shape.clone());
         let mut shape = self.shape.lock().unwrap();
         if shape.as_ref() != Some(&now) {
-            // On a device that just came into use the user changed nothing yet.
-            let edited = shape.as_ref().is_some_and(|last| last.0 == now.0);
+            let by_user = self.edited.lock().unwrap().take();
+            let edited = by_user.is_some_and(|d| shapes::key(&d) == shapes::key(&now.0));
             match shapes::save(&lib, &now.0, &now.1, edited) {
                 Ok(()) => *shape = Some(now),
                 Err(e) => iwaks_log::line(
@@ -218,8 +227,9 @@ pub fn restore_queue(player: &Player, db_path: &Path) {
     }
 }
 
-/// 1.5.0 has no headroom of its own, and would play boosts louder.
-fn preamp_with_headroom(shape: &Shape) -> f64 {
+/// Preamp and bands for 1.5.0. It has no headroom of its own, and would play
+/// boosts louder.
+fn for_1_5(shape: &Shape) -> (f64, Vec<f64>) {
     let bands = Shape {
         bands: 10,
         imported: None,
@@ -227,12 +237,21 @@ fn preamp_with_headroom(shape: &Shape) -> f64 {
         treble: 0.0,
         ..shape.clone()
     };
-    let headroom = bands.filters(Format::default()).headroom;
-    ((shape.preamp - headroom).max(-12.0) * 10.0).round() / 10.0
+    let wanted = shape.preamp - bands.filters(Format::default()).headroom;
+    let preamp = wanted.max(-12.0);
+    // The preamp goes no lower, so the bands take the rest.
+    let rest = wanted - preamp;
+    let tidy = |db: f64| (db * 10.0).round() / 10.0;
+    let gains = shape.curve(10).into_iter();
+    (
+        tidy(preamp),
+        gains.map(|g| tidy((g + rest).max(-12.0))).collect(),
+    )
 }
 
 /// Map a live player snapshot to the persisted settings struct.
 pub fn settings_from(state: &PlayerState) -> PlayerSettings {
+    let (eq_preamp, eq) = for_1_5(&state.shape);
     PlayerSettings {
         volume: state.volume,
         mute: state.mute,
@@ -240,9 +259,8 @@ pub fn settings_from(state: &PlayerState) -> PlayerSettings {
         shuffle: state.shuffle,
         speed: state.speed,
         replaygain: replaygain_name(state.replaygain).to_string(),
-        // For 1.5.0, which knows no more than this.
-        eq_preamp: preamp_with_headroom(&state.shape),
-        eq: state.shape.curve(10),
+        eq_preamp,
+        eq,
         sleep_seconds: state.sleep_remaining,
     }
 }
@@ -401,7 +419,14 @@ pub(crate) mod tests {
             headroom: true,
             ..Shape::from_ten_bands(0.0, &[6.0; 10])
         };
-        assert_eq!(preamp_with_headroom(&roomy), -9.6, "not louder in 1.5.0");
+        assert_eq!(for_1_5(&roomy), (-9.6, vec![6.0; 10]), "not louder");
+        let most = Shape {
+            headroom: true,
+            ..Shape::from_ten_bands(0.0, &[12.0; 10])
+        };
+        let (preamp, gains) = for_1_5(&most);
+        let there = Shape::from_ten_bands(preamp, &gains).filters(Format::default());
+        assert!(there.loudness(44_100).highest <= 0.0);
     }
 
     #[test]

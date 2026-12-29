@@ -79,7 +79,14 @@ pub fn save(lib: &Library, device: &str, shape: &Shape, edited: bool) -> Result<
         if !edited {
             return Ok(());
         }
-        lib.set_setting(SETTING_UNREAD, raw.as_deref().unwrap_or_default())
+        let before = lib.setting(SETTING_UNREAD).map_err(|e| e.to_string())?;
+        let mut copy = parse(before.as_deref());
+        match entry {
+            Some(value) => copy.insert(key(device).to_string(), value.clone()),
+            None => copy.insert("everything".into(), raw.into()),
+        };
+        let copy = serde_json::to_string(&copy).map_err(|e| e.to_string())?;
+        lib.set_setting(SETTING_UNREAD, &copy)
             .map_err(|e| e.to_string())?;
     }
     let mut all = all.unwrap_or_default();
@@ -167,7 +174,7 @@ pub fn set_shape(shape: Shape, device: String, state: State<'_, AppState>) -> Re
     player(&state)
         .ok_or_else(|| PLAYER_UNAVAILABLE.to_string())?
         .set_shape_for(&device, &shape);
-    state.persist.touch();
+    state.persist.touch_shape(device);
     Ok(())
 }
 
@@ -263,13 +270,14 @@ mod tests {
         save(&db.lib(), "new", &bass(1.0), true).unwrap();
         assert_eq!(load(&db.0, "new"), Some(bass(1.0)));
         let copy = db.lib().setting(SETTING_UNREAD).unwrap().unwrap();
-        assert!(copy.contains("many") && copy.contains("dac"));
+        assert_eq!(copy, r#"{"new":{"bands":"many"}}"#);
 
         db.lib().set_setting(SETTING_SHAPES, "[1]").unwrap();
         save(&db.lib(), "dac", &bass(1.0), false).unwrap();
         assert_eq!(db.lib().setting(SETTING_SHAPES).unwrap().unwrap(), "[1]");
         save(&db.lib(), "dac", &bass(1.0), true).unwrap();
-        assert_eq!(db.lib().setting(SETTING_UNREAD).unwrap().unwrap(), "[1]");
+        let copy = db.lib().setting(SETTING_UNREAD).unwrap().unwrap();
+        assert!(copy.contains("[1]") && copy.contains("many"), "both kept");
         assert_eq!(load(&db.0, "dac"), Some(bass(1.0)));
     }
 

@@ -1999,7 +1999,7 @@ fn tone(dir: &Path, name: &str, rate: u32, seconds: f64) -> Track {
 }
 
 fn settled(player: &Player) -> bool {
-    !player.is_dipping() && !player.is_gliding()
+    !player.dips() && !player.is_gliding()
 }
 
 fn text(player: &Player) -> String {
@@ -2043,7 +2043,7 @@ fn a_new_stage_comes_behind_a_dip_and_the_volume_returns() {
     wait_for(&player, SOON, |s| s.position > 0.4).expect("plays");
     assert_eq!(text(&player), "");
     player.set_shape(&curve(3.0));
-    let dip = wait_for(&player, SOON, |_| player.is_dipping()).expect("dips");
+    let dip = wait_for(&player, SOON, |_| player.dips()).expect("dips");
     assert_eq!(dip.volume, 70, "the user's volume does not move");
     wait_for(&player, SOON, |_| settled(&player)).expect("over");
     assert!(text(&player).contains("g=3.000"));
@@ -2427,5 +2427,26 @@ fn a_slow_seek_keeps_the_sound_settings() {
     wait_for(&player, Duration::from_secs(10), |s| s.position > 41.0).expect("goes on");
     assert!(!player.snapshot().shape_failed);
     assert!(text(&player).contains("g=-12.000"));
+    player.shutdown();
+}
+
+#[test]
+fn a_new_device_stays_silent_while_a_crossfade_is_due() {
+    if !have_libmpv() {
+        return;
+    }
+    let (_dirs, tracks) = crossfade_fixture("shape-hush", 6.0);
+    let player = start_player();
+    player.set_crossfade(Crossfade {
+        enabled: true,
+        seconds: DEFAULT_CROSSFADE_SECONDS,
+    });
+    player.play_tracks(tracks, 0);
+    wait_for(&player, Duration::from_secs(10), |s| s.prefetched).expect("prefetched");
+    player
+        .set_output_with("", SoundMode::Adjusted, Some(&curve(-4.0)))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(player.api().get_double("volume"), Ok(0.0));
     player.shutdown();
 }
