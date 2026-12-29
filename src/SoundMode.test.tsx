@@ -15,8 +15,20 @@ const adjusted = {
   volume: 40,
   speed: 1.25,
   sleepRemaining: null,
-  eqPreamp: -2,
-  eq: Array(10).fill(1),
+  shape: {
+    bands: 10,
+    gains: { 10: Array(10).fill(1) },
+    imported: null,
+    preamp: -2,
+    bass: 0,
+    treble: 0,
+    balance: 0,
+    headroom: true,
+    limiter: false,
+    compressor: { on: false, threshold: -18, ratio: 3, attack: 20, release: 250 },
+  },
+  headroomDb: 0,
+  shapeFailed: false,
   replaygain: "track",
   audioDevice: "wasapi/{dac}",
   soundMode: "adjusted",
@@ -27,7 +39,7 @@ const dac: OriginalPreview = { device: "wasapi/{dac}", refusal: null, bus: "usb"
 
 beforeEach(() => {
   vi.resetAllMocks();
-  api.getEqPresets.mockResolvedValue([]);
+  api.getSoundPresets.mockResolvedValue([]);
   api.setSoundMode.mockResolvedValue();
   api.playerSetVolume.mockResolvedValue();
   api.setDeviceVolume.mockResolvedValue();
@@ -105,7 +117,7 @@ describe("Sound mode", () => {
 describe("Sound panel in Original", () => {
   it("locks what has no effect, shows the kept settings, and leaves the sleep timer", () => {
     render(<SoundPanel state={original} />);
-    for (const name of ["1.25×", "Reset"]) expect(button(name)).toBeDisabled();
+    for (const name of ["1.25×", "Reset equalizer", "Import…"]) expect(button(name)).toBeDisabled();
     for (const slider of screen.getAllByRole("slider")) expect(slider).toBeDisabled();
     expect(screen.getByLabelText("ReplayGain mode")).toBeDisabled();
     expect(button("1.25×")).toHaveAttribute("aria-pressed", "true");

@@ -40,6 +40,11 @@ use crate::engine::Engine;
 use crate::ffi::{EndFileReason, Mpv, MpvEvent, ERROR_AUDIO_OUTPUT};
 use crate::output::{output_plan, verdict, AudioParams, Choices, OutputPlan, Signal, SoundMode};
 use crate::queue::{Queue, RepeatMode};
+use crate::shape::{Format, Shape};
+
+mod effects;
+
+use effects::Effects;
 
 /// Seconds of core runtime the pump grants libmpv per `wait_event` call.
 /// Too-short slices starve the playback core (position then advances far
@@ -48,9 +53,9 @@ const WAIT_SLICE: f64 = 0.1;
 /// Minimum interval between state-refresh ticks (the pump's ~10 Hz clock).
 const TICK_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Pump slice while a crossfade ramps: finer than [WAIT_SLICE] so the volume
-/// steps are ~50 ms and not audible as a staircase (issue #27).
-const FADE_SLICE: f64 = 0.02;
+/// Pump slice while anything ramps: finer than [WAIT_SLICE], so that the steps
+/// are not audible as a staircase (issue #27).
+const FADE_SLICE: f64 = 0.01;
 
 /// Playback behaviour knobs applied at startup.
 #[derive(Debug, Clone, Default)]
@@ -141,6 +146,15 @@ impl Crossfade {
     }
 }
 
+/// As far as the library knows it. The channels come from libmpv later.
+fn song_format(track: &Track) -> Format {
+    let other = Format::default();
+    Format {
+        rate: track.sample_rate.filter(|r| *r > 0).unwrap_or(other.rate),
+        ..other
+    }
+}
+
 /// Set libmpv's pause flag, reporting failure.
 fn set_pause(core: &Mpv, paused: bool) -> Result<(), i32> {
     core.command(&["set", "pause", if paused { "yes" } else { "no" }])
@@ -153,8 +167,9 @@ fn set_mute(core: &Mpv, muted: bool) {
 
 /// Clamp a computed level to what mpv accepts and hand it over.
 fn set_volume(core: &Mpv, level: f64) {
-    let clamped = level.clamp(0.0, 100.0).round() as i64;
-    let _ = core.command(&["set", "volume", &clamped.to_string()]);
+    // Whole numbers would be steps of half a dB in the middle of a ramp.
+    let level = format!("{:.2}", level.clamp(0.0, 100.0));
+    let _ = core.command(&["set", "volume", &level]);
 }
 
 /// A crossfade in progress (issue #27, stage 3).
@@ -243,10 +258,12 @@ pub struct PlayerState {
     pub speed: f64,
     /// Seconds left on the sleep timer; `None` when no timer is armed.
     pub sleep_remaining: Option<f64>,
-    /// Master gain (dB) applied after the EQ bands (slider range ±12 dB).
-    pub eq_preamp: f64,
-    /// 10 band gains (dB) at [`EQ_BANDS`] frequencies; all zeros = flat.
-    pub eq: Vec<f64>,
+    /// The user's equalizer, tone, balance and dynamics.
+    pub shape: Shape,
+    /// What the automatic headroom takes from this song, in dB.
+    pub headroom_db: f64,
+    /// libmpv could not build the filters, so the song plays without them.
+    pub shape_failed: bool,
     /// ReplayGain mode applied by libmpv.
     pub replaygain: ReplayGainMode,
     /// Active mpv `audio-device` (empty = the OS default), so Settings can show
@@ -287,53 +304,6 @@ impl ReplayGainMode {
     }
 }
 
-/// ISO standard 10-band graphic-EQ center frequencies, in Hz.
-pub const EQ_BANDS: [u32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
-
-/// Last-applied EQ settings (the value the frontend sees in state).
-#[derive(Debug, Clone, PartialEq)]
-struct EqSettings {
-    preamp: f64,
-    gains: Vec<f64>,
-}
-
-impl Default for EqSettings {
-    fn default() -> Self {
-        Self {
-            preamp: 0.0,
-            gains: vec![0.0; EQ_BANDS.len()],
-        }
-    }
-}
-
-/// Clamp a dB value to the EQ range and snap it to 0.1 dB steps.
-fn clamp_db(value: f64) -> f64 {
-    let v = value.clamp(-12.0, 12.0);
-    (v * 10.0).round() / 10.0
-}
-
-/// Build the `af` lavfi graph for the EQ; `None` when the net effect is flat.
-/// Per-band `equalizer` filters use octave width; the master `preamp` gain is
-/// applied last (`volume` filter) so it acts as a post-EQ master volume.
-fn eq_af_chain(preamp: f64, gains: &[f64]) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    for (freq, gain) in EQ_BANDS.iter().zip(gains) {
-        let g = clamp_db(*gain);
-        if g != 0.0 {
-            parts.push(format!("equalizer=f={freq}:t=o:w=1:g={g}"));
-        }
-    }
-    let p = clamp_db(preamp);
-    if p != 0.0 {
-        parts.push(format!("volume=volume={p}dB"));
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(format!("lavfi=[{}]", parts.join(",")))
-    }
-}
-
 /// Receives a fresh [`PlayerState`] after every change and each pump tick.
 pub type StateSink = Box<dyn Fn(&PlayerState) + Send>;
 
@@ -355,9 +325,10 @@ enum Cmd {
     ToggleMute,
     SetMute(bool),
     SetSpeed(f64),
-    SetEq {
-        preamp: f64,
-        gains: Vec<f64>,
+    SetShape {
+        shape: Box<Shape>,
+        /// Only while this is the output device.
+        device: Option<String>,
     },
     SetReplayGain(ReplayGainMode),
     SetShuffle(bool),
@@ -373,6 +344,8 @@ enum Cmd {
     SetOutput {
         device: String,
         mode: SoundMode,
+        /// For this device, when it is not the one in use.
+        shape: Option<Box<Shape>>,
         /// Set by whoever comes first: the pump to run this, or the caller
         /// that gave up on it.
         claimed: Arc<AtomicBool>,
@@ -414,8 +387,9 @@ pub struct Player {
     commands: Mutex<VecDeque<Cmd>>,
     /// When set, the pump pauses playback once `Instant::now()` passes it.
     sleep_deadline: Mutex<Option<Instant>>,
-    /// Last-applied graphic EQ settings (pump-side source of truth).
-    eq: Mutex<EqSettings>,
+    /// The user's sound settings, which Original leaves alone too.
+    shape: Mutex<Shape>,
+    effects: Mutex<Effects>,
     /// The user's ReplayGain mode. Like speed, equalizer and exclusive mode it
     /// is a choice, which Original leaves alone but does not apply.
     replaygain: Mutex<ReplayGainMode>,
@@ -530,7 +504,6 @@ fn startup_plan(exclusive: bool) -> OutputPlan {
     OutputPlan {
         speed: 1.0,
         replaygain: ReplayGainMode::Track,
-        af: String::new(),
         exclusive,
         gapless: "yes",
     }
@@ -561,8 +534,9 @@ impl Player {
                 queue_version: 1,
                 speed: 1.0,
                 sleep_remaining: None,
-                eq_preamp: 0.0,
-                eq: vec![0.0; EQ_BANDS.len()],
+                shape: Shape::default(),
+                headroom_db: 0.0,
+                shape_failed: false,
                 replaygain: ReplayGainMode::Track,
                 audio_device: options.audio_device.clone(),
                 prefetched: false,
@@ -576,7 +550,8 @@ impl Player {
             sink: Mutex::new(Some(sink)),
             commands: Mutex::new(VecDeque::new()),
             sleep_deadline: Mutex::new(None),
-            eq: Mutex::new(EqSettings::default()),
+            shape: Mutex::new(Shape::default()),
+            effects: Mutex::new(Effects::default()),
             replaygain: Mutex::new(ReplayGainMode::Track),
             speed: Mutex::new(1.0),
             exclusive: AtomicBool::new(options.audio_exclusive),
@@ -712,19 +687,19 @@ impl Player {
         self.push(Cmd::Refresh);
     }
 
-    /// Graphic EQ: master `preamp` plus 10 band gains (dB, ±12, 0.1 steps).
-    /// Gains are clamped to [`EQ_BANDS`] length; missing bands read as 0 dB.
-    pub fn set_eq(&self, preamp: f64, gains: Vec<f64>) {
-        let clamped: Vec<f64> = gains
-            .iter()
-            .take(EQ_BANDS.len())
-            .map(|g| clamp_db(*g))
-            .collect();
-        let mut padded = vec![0.0; EQ_BANDS.len()];
-        padded[..clamped.len()].copy_from_slice(&clamped);
-        self.push(Cmd::SetEq {
-            preamp: clamp_db(preamp),
-            gains: padded,
+    /// Equalizer, tone, balance and dynamics; out of range is brought back.
+    pub fn set_shape(&self, shape: &Shape) {
+        self.push(Cmd::SetShape {
+            shape: Box::new(shape.tidied()),
+            device: None,
+        });
+    }
+
+    /// The same, unless another device came into use since it was made.
+    pub fn set_shape_for(&self, device: &str, shape: &Shape) {
+        self.push(Cmd::SetShape {
+            shape: Box::new(shape.tidied()),
+            device: Some(device.to_string()),
         });
     }
 
@@ -814,12 +789,23 @@ impl Player {
     /// Between two devices in Adjusted the music goes on. An empty `device` is
     /// "let the OS choose".
     pub fn set_output(&self, device: &str, mode: SoundMode) -> Result<(), OutputError> {
+        self.set_output_with(device, mode, None)
+    }
+
+    /// The same, with the sound settings that belong to the new device.
+    pub fn set_output_with(
+        &self,
+        device: &str,
+        mode: SoundMode,
+        shape: Option<&Shape>,
+    ) -> Result<(), OutputError> {
         let refused = |why: &str| Err(OutputError::Refused(why.into()));
         let (tx, rx) = mpsc::channel();
         let claimed = Arc::new(AtomicBool::new(false));
         self.push(Cmd::SetOutput {
             device: device.to_string(),
             mode,
+            shape: shape.map(|s| Box::new(s.tidied())),
             claimed: Arc::clone(&claimed),
             reply: tx,
         });
@@ -1141,11 +1127,13 @@ impl Player {
                 }
             }
             Cmd::Seek(seconds) => {
+                self.renew_chain();
                 let api = self.api();
                 let _ = api.command(&["seek", &seconds.to_string(), "absolute"]);
                 self.emit();
             }
             Cmd::SeekRelative(delta) => {
+                self.renew_chain();
                 let api = self.api();
                 let _ = api.command(&["seek", &delta.to_string(), "relative"]);
                 self.emit();
@@ -1173,9 +1161,17 @@ impl Player {
                 self.apply_output();
                 self.emit();
             }
-            Cmd::SetEq { preamp, gains } => {
-                *self.eq.lock().unwrap() = EqSettings { preamp, gains };
-                self.apply_output();
+            Cmd::SetShape { shape, device } => {
+                // libmpv calls the system default `auto`.
+                let name = |device: &str| {
+                    Some(device.to_string()).filter(|d| d != "auto" && !d.is_empty())
+                };
+                let now = self.engine.lock().unwrap().audio_device().to_string();
+                if device.is_some_and(|d| name(&d) != name(&now)) {
+                    return self.emit();
+                }
+                *self.shape.lock().unwrap() = *shape;
+                self.update_effects(false);
                 self.emit();
             }
             Cmd::SetReplayGain(mode) => {
@@ -1227,13 +1223,14 @@ impl Player {
             Cmd::SetOutput {
                 device,
                 mode,
+                shape,
                 claimed,
                 reply,
             } => {
                 if claimed.swap(true, Ordering::SeqCst) {
                     return; // the caller gave up and went on without it
                 }
-                let done = self.apply_device_and_mode(&device, mode);
+                let done = self.apply_device_and_mode(&device, mode, shape);
                 if let Err(e) = &done {
                     iwaks_log::line(iwaks_log::Level::Warn, &format!("output not changed: {e}"));
                 }
@@ -1255,10 +1252,6 @@ impl Player {
         let choices = Choices {
             speed: *self.speed.lock().unwrap(),
             replaygain: *self.replaygain.lock().unwrap(),
-            eq_chain: {
-                let eq = self.eq.lock().unwrap();
-                eq_af_chain(eq.preamp, &eq.gains)
-            },
             exclusive: self.exclusive.load(Ordering::SeqCst),
         };
         output_plan(&choices, *self.mode.lock().unwrap())
@@ -1297,13 +1290,6 @@ impl Player {
         if plan.replaygain != applied.replaygain && set("replaygain", plan.replaygain.as_mpv()) {
             applied.replaygain = plan.replaygain;
         }
-        if plan.af != applied.af && set("af", &plan.af) {
-            applied.af = plan.af.clone();
-            let mut engine = self.engine.lock().unwrap();
-            if engine.has_idle() {
-                engine.set_idle_af(Some(plan.af.clone()).filter(|af| !af.is_empty()));
-            }
-        }
         if plan.gapless != applied.gapless && set("gapless-audio", plan.gapless) {
             applied.gapless = plan.gapless;
         }
@@ -1317,7 +1303,12 @@ impl Player {
 
     /// Change device and mode (pump thread only). Whatever can make the sound
     /// louder happens while it is paused, and full volume comes last.
-    fn apply_device_and_mode(&self, device: &str, mode: SoundMode) -> Result<(), String> {
+    fn apply_device_and_mode(
+        &self,
+        device: &str,
+        mode: SoundMode,
+        shape: Option<Box<Shape>>,
+    ) -> Result<(), String> {
         let before = *self.mode.lock().unwrap();
         if before == SoundMode::Original || mode == SoundMode::Original {
             // One core is left: Original has the device to itself.
@@ -1330,11 +1321,29 @@ impl Player {
             *self.mode.lock().unwrap() = mode;
             self.apply_volume_to_audible();
         }
+        // Between two devices in Adjusted the music goes on, so the new one has
+        // to start silent and with its own sound.
+        let old = self.shape.lock().unwrap().clone();
+        let brings =
+            shape.is_some() && before == SoundMode::Adjusted && mode == SoundMode::Adjusted;
+        if brings {
+            self.abandon_fade();
+            self.clear_prefetch();
+            self.hush();
+        }
+        if let Some(shape) = shape {
+            *self.shape.lock().unwrap() = *shape;
+        }
+        if brings {
+            self.update_effects(true);
+        }
         // libmpv reads an empty `audio-device` as "let the OS choose".
         let value = if device.is_empty() { "auto" } else { device };
         if let Err(e) = self.api().command(&["set", "audio-device", value]) {
             // The mode may be Adjusted by now; its effects belong to it.
+            *self.shape.lock().unwrap() = old;
             self.apply_output();
+            self.update_effects(true);
             return Err(format!("mpv refused the device '{value}' ({e})"));
         }
         {
@@ -1345,12 +1354,18 @@ impl Player {
             }
             engine.set_audio_device(device);
         }
+        if brings {
+            // From when it opened, however long that took.
+            self.hush();
+        }
         *self.mode.lock().unwrap() = mode;
         self.apply_output();
-        if *self.applied.lock().unwrap() != self.plan() {
+        let effects_right = self.update_effects(true);
+        if !effects_right || *self.applied.lock().unwrap() != self.plan() {
             // Half of Original is neither one: go back to Adjusted, paused.
             *self.mode.lock().unwrap() = SoundMode::Adjusted;
             self.apply_output();
+            self.update_effects(true);
             self.apply_volume_to_audible();
             return Err("mpv refused a setting".into());
         }
@@ -1367,13 +1382,19 @@ impl Player {
             let mut q = self.queue.lock().unwrap();
             *q = q.start(index);
             let tracks = self.tracks.lock().unwrap();
-            tracks
-                .get(index)
-                .map(|t| (t.path.clone(), t.sample_rate.zip(t.bit_depth)))
+            tracks.get(index).map(|t| {
+                (
+                    t.path.clone(),
+                    t.sample_rate.zip(t.bit_depth),
+                    song_format(t),
+                )
+            })
         };
         self.stopped.store(false, Ordering::SeqCst);
         *self.started_at.lock().unwrap() = from;
-        if let Some((path, format)) = track {
+        if let Some((path, format, song)) = track {
+            let slot = self.engine.lock().unwrap().active_slot();
+            self.prepare_effects(slot, song, false);
             self.opening.store(true, Ordering::SeqCst);
             *self.heard.lock().unwrap() = (from, 0.0);
             self.open_output_for(format);
@@ -1507,7 +1528,7 @@ impl Player {
             //
             // Advance any crossfade before waiting, so the ramp keeps stepping
             // at the rate the fade needs (issue #27).
-            let fading = player.advance_fade();
+            let fading = player.advance_fade() | player.advance_effects();
 
             // Poll every core without blocking first: during a crossfade the
             // prefetching and the fading-out cores produce events too, and the
@@ -1546,6 +1567,7 @@ impl Player {
                 // same tick means the state the user sees and the prefetch
                 // decision come from the same snapshot.
                 player.settle_gapless();
+                player.check_effects();
                 player.emit();
                 player.maybe_prefetch();
                 last_tick = std::time::Instant::now();
@@ -1715,7 +1737,7 @@ impl Player {
             _ => user as f64,
         };
         let api = self.api();
-        set_volume(&api, level);
+        set_volume(&api, level * self.dip_level());
     }
 
     /// Pause or resume every core that can be heard right now.
@@ -1790,6 +1812,7 @@ impl Player {
                 return; // too short to crossfade into: the next start is a plain cut
             }
         }
+        self.end_dip(); // the ramp drives the volume from here
         let outgoing_slot = self.engine.lock().unwrap().active_slot();
 
         // The incoming core starts silent, then ramps up; the outgoing one is
@@ -1949,6 +1972,10 @@ impl Player {
     /// is invisible apart from a second core existing. Everything that makes a
     /// prefetch audible is stage 3.
     fn maybe_prefetch(&self) {
+        // Preparing the next song would cut the silence of a new output short.
+        if self.dips() {
+            return;
+        }
         let Some(window) = self.crossfade.lock().unwrap().window() else {
             return; // crossfade off
         };
@@ -1981,7 +2008,7 @@ impl Player {
 
         // One critical section (queue → tracks, the order used elsewhere) so the
         // decision and the path cannot come from two different queue states.
-        let (after, path) = {
+        let (after, path, format) = {
             let q = self.queue.lock().unwrap();
             let tracks = self.tracks.lock().unwrap();
             let Some(after) = q.after_end() else {
@@ -1991,7 +2018,7 @@ impl Player {
                 return; // repeat-one: the same track, nothing to prefetch
             }
             match tracks.get(after) {
-                Some(t) => (after, t.path.clone()),
+                Some(t) => (after, t.path.clone(), song_format(t)),
                 None => return,
             }
         };
@@ -2016,11 +2043,12 @@ impl Player {
             return; // no second core available
         };
 
-        // The incoming track must sound like the rest of the album: same EQ
-        // chain, same ReplayGain mode. Both are applied before the file loads,
-        // so the very first frame is already filtered (stage 3 un-pauses it).
+        // The incoming track must sound like the rest of the album: same sound
+        // settings, same ReplayGain mode. Both are applied before the file
+        // loads, so the very first frame is already filtered (stage 3 un-pauses
+        // it).
         let plan = self.plan();
-        let _ = core.command(&["set", "af", &plan.af]);
+        self.prepare_effects(incoming_slot, format, true);
         let _ = core.command(&["set", "replaygain", plan.replaygain.as_mpv()]);
         let _ = core.command(&["set", "speed", &plan.speed.to_string()]);
 
@@ -2032,10 +2060,6 @@ impl Player {
         // only thing allowed to un-pause it.
         let _ = set_pause(&core, true);
 
-        self.engine
-            .lock()
-            .unwrap()
-            .set_idle_af(Some(plan.af).filter(|af| !af.is_empty()));
         iwaks_log::line(
             iwaks_log::Level::Debug,
             &format!("prefetched the next track ({window:.1}s window)"),
@@ -2087,10 +2111,6 @@ impl Player {
             .lock()
             .unwrap()
             .map(|until| (until - Instant::now()).as_secs_f64().max(0.0));
-        let (eq_preamp, eq) = {
-            let e = self.eq.lock().unwrap();
-            (e.preamp, e.gains.clone())
-        };
         // Runs ten times a second, so nothing here may copy the whole queue.
         let (current, index, list_len, repeat, shuffle) = {
             // Same order as `play_index` (queue → tracks) to avoid ABBA.
@@ -2100,6 +2120,9 @@ impl Player {
             let current = index.and_then(|i| tracks.get(i).cloned());
             (current, index, tracks.len(), queue.repeat, queue.shuffle)
         };
+        // Not inside the literal below: its locks would last until its end.
+        let shape = self.shape.lock().unwrap().clone();
+        let headroom_db = self.headroom_db();
         let signal = self.read_signal(&api, current.as_ref(), mute);
         PlayerState {
             current,
@@ -2116,8 +2139,9 @@ impl Player {
             queue_version: self.queue_version.load(Ordering::Relaxed),
             speed,
             sleep_remaining,
-            eq_preamp,
-            eq,
+            shape,
+            headroom_db,
+            shape_failed: self.effects_failed(),
             replaygain,
             audio_device: api.get_string("audio-device").unwrap_or_default(),
             prefetched: self.engine.lock().unwrap().has_idle(),

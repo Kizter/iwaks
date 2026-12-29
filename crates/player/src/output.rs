@@ -23,7 +23,6 @@ pub enum SoundMode {
 pub struct Choices {
     pub speed: f64,
     pub replaygain: ReplayGainMode,
-    pub eq_chain: Option<String>,
     pub exclusive: bool,
 }
 
@@ -32,8 +31,6 @@ pub struct Choices {
 pub struct OutputPlan {
     pub speed: f64,
     pub replaygain: ReplayGainMode,
-    /// The `af` chain; empty for none.
-    pub af: String,
     pub exclusive: bool,
     /// `yes` keeps one output format for all songs. `weak` opens the output
     /// again when the format changes.
@@ -45,14 +42,12 @@ pub fn output_plan(choices: &Choices, mode: SoundMode) -> OutputPlan {
         SoundMode::Adjusted => OutputPlan {
             speed: choices.speed,
             replaygain: choices.replaygain,
-            af: choices.eq_chain.clone().unwrap_or_default(),
             exclusive: choices.exclusive,
             gapless: "yes",
         },
         SoundMode::Original => OutputPlan {
             speed: 1.0,
             replaygain: ReplayGainMode::Off,
-            af: String::new(),
             exclusive: true,
             gapless: "weak",
         },
@@ -185,7 +180,6 @@ mod tests {
         Choices {
             speed: 1.25,
             replaygain: ReplayGainMode::Album,
-            eq_chain: Some("lavfi=[x]".into()),
             exclusive: false,
         }
     }
@@ -210,7 +204,6 @@ mod tests {
             );
             assert_eq!(plan.speed, 1.25);
             assert_eq!(plan.replaygain, ReplayGainMode::Album);
-            assert_eq!(plan.af, "lavfi=[x]");
             assert_eq!(plan.exclusive, exclusive);
             assert_eq!(plan.gapless, "yes");
         }
@@ -221,7 +214,6 @@ mod tests {
         let plan = output_plan(&choices(), SoundMode::Original);
         assert_eq!(plan.speed, 1.0);
         assert_eq!(plan.replaygain, ReplayGainMode::Off);
-        assert_eq!(plan.af, "");
         assert!(plan.exclusive);
         assert_eq!(plan.gapless, "weak");
     }

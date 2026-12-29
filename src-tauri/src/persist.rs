@@ -14,7 +14,10 @@ use std::time::Duration;
 use iwaks_core::track::Track;
 use iwaks_library::db::{Library, LibraryError};
 use iwaks_library::persist::{PlayerSettings, SessionSnapshot};
-use iwaks_player::{Player, PlayerState, RepeatMode, ReplayGainMode, SoundMode};
+use iwaks_player::shape::Format;
+use iwaks_player::{Player, PlayerState, RepeatMode, ReplayGainMode, Shape, SoundMode};
+
+use crate::shapes;
 
 /// How long the writer waits for the event burst to settle before writing.
 const DEBOUNCE: Duration = Duration::from_millis(700);
@@ -33,6 +36,11 @@ struct Writer {
     /// player had at the last write. Only what differs from it was changed by
     /// the user; the rest must not replace what is stored.
     unread: Mutex<Option<PlayerSettings>>,
+    /// The sound settings and their device at the last write, so that only a
+    /// change is stored.
+    shape: Mutex<Option<(String, Shape)>>,
+    /// The device whose sound the user changed since the last write.
+    edited: Mutex<Option<String>>,
 }
 
 impl Persist {
@@ -45,10 +53,16 @@ impl Persist {
         unread: Option<PlayerSettings>,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<()>();
+        let shape = player.lock().unwrap().as_ref().map(|p| {
+            let now = p.snapshot();
+            (now.audio_device, now.shape)
+        });
         let writer = Arc::new(Writer {
             db_path,
             player,
             unread: Mutex::new(unread),
+            shape: Mutex::new(shape),
+            edited: Mutex::new(None),
         });
         let this = Arc::clone(&writer);
         std::thread::spawn(move || {
@@ -64,6 +78,12 @@ impl Persist {
     /// Mark the player state dirty (coalesced into the next write).
     pub fn touch(&self) {
         let _ = self.tx.send(());
+    }
+
+    /// The user changed the sound of `device`.
+    pub fn touch_shape(&self, device: String) {
+        *self.writer.edited.lock().unwrap() = Some(device);
+        self.touch();
     }
 
     /// Write right now, for the final flush on exit.
@@ -85,6 +105,19 @@ impl Writer {
         // One failing must not cost the other.
         if let Err(e) = session.map_or(Ok(()), |s| lib.save_session(&s)) {
             warn("last queue not saved", &e);
+        }
+        let now = (state.audio_device.clone(), state.shape.clone());
+        let mut shape = self.shape.lock().unwrap();
+        if shape.as_ref() != Some(&now) {
+            let by_user = self.edited.lock().unwrap().take();
+            let edited = by_user.is_some_and(|d| shapes::key(&d) == shapes::key(&now.0));
+            match shapes::save(&lib, &now.0, &now.1, edited) {
+                Ok(()) => *shape = Some(now),
+                Err(e) => iwaks_log::line(
+                    iwaks_log::Level::Warn,
+                    &format!("sound settings not saved: {e}"),
+                ),
+            }
         }
         let mut unread = self.unread.lock().unwrap();
         if let Err(e) = save_settings(&lib, settings_from(&state), &mut unread) {
@@ -164,6 +197,15 @@ pub fn restore_settings(player: &Player, db_path: &Path) -> Option<PlayerSetting
         Ok(settings) => {
             if let Some(settings) = settings {
                 apply_settings(player, &settings);
+                if shapes::exist(db_path) {
+                    // Not an update from 1.5.0. Should the device have no sound
+                    // of its own, this one must not be louder than it was.
+                    let shape = Shape::from_ten_bands(settings.eq_preamp, &settings.eq);
+                    player.set_shape(&Shape {
+                        headroom: true,
+                        ..shape
+                    });
+                }
             }
             None
         }
@@ -185,8 +227,31 @@ pub fn restore_queue(player: &Player, db_path: &Path) {
     }
 }
 
+/// Preamp and bands for 1.5.0. It has no headroom of its own, and would play
+/// boosts louder.
+fn for_1_5(shape: &Shape) -> (f64, Vec<f64>) {
+    let bands = Shape {
+        bands: 10,
+        imported: None,
+        bass: 0.0,
+        treble: 0.0,
+        ..shape.clone()
+    };
+    let wanted = shape.preamp - bands.filters(Format::default()).headroom;
+    let preamp = wanted.max(-12.0);
+    // The preamp goes no lower, so the bands take the rest.
+    let rest = wanted - preamp;
+    let tidy = |db: f64| (db * 10.0).round() / 10.0;
+    let gains = shape.curve(10).into_iter();
+    (
+        tidy(preamp),
+        gains.map(|g| tidy((g + rest).max(-12.0))).collect(),
+    )
+}
+
 /// Map a live player snapshot to the persisted settings struct.
 pub fn settings_from(state: &PlayerState) -> PlayerSettings {
+    let (eq_preamp, eq) = for_1_5(&state.shape);
     PlayerSettings {
         volume: state.volume,
         mute: state.mute,
@@ -194,8 +259,8 @@ pub fn settings_from(state: &PlayerState) -> PlayerSettings {
         shuffle: state.shuffle,
         speed: state.speed,
         replaygain: replaygain_name(state.replaygain).to_string(),
-        eq_preamp: state.eq_preamp,
-        eq: state.eq.clone(),
+        eq_preamp,
+        eq,
         sleep_seconds: state.sleep_remaining,
     }
 }
@@ -232,7 +297,8 @@ pub fn apply_settings(player: &Player, settings: &PlayerSettings) {
     player.set_repeat(parse_repeat(&settings.repeat));
     player.set_shuffle(settings.shuffle);
     player.set_replaygain(parse_replaygain(&settings.replaygain));
-    player.set_eq(settings.eq_preamp, settings.eq.clone());
+    // Until `sound_mode::restore` finds what 1.6.0 stored for the device.
+    player.set_shape(&Shape::from_ten_bands(settings.eq_preamp, &settings.eq));
     player.set_sleep_timer(settings.sleep_seconds);
 }
 
@@ -323,8 +389,9 @@ pub(crate) mod tests {
             queue_version: 7,
             speed: 1.25,
             sleep_remaining: Some(300.0),
-            eq_preamp: -2.0,
-            eq: vec![1.0; 10],
+            shape: Shape::from_ten_bands(-2.0, &[1.0; 10]),
+            headroom_db: 0.0,
+            shape_failed: false,
             replaygain: ReplayGainMode::Album,
             audio_device: String::new(),
             prefetched: false,
@@ -347,6 +414,19 @@ pub(crate) mod tests {
         assert_eq!(s.eq_preamp, -2.0);
         assert_eq!(s.eq, vec![1.0; 10]);
         assert_eq!(s.sleep_seconds, Some(300.0));
+
+        let roomy = Shape {
+            headroom: true,
+            ..Shape::from_ten_bands(0.0, &[6.0; 10])
+        };
+        assert_eq!(for_1_5(&roomy), (-9.6, vec![6.0; 10]), "not louder");
+        let most = Shape {
+            headroom: true,
+            ..Shape::from_ten_bands(0.0, &[12.0; 10])
+        };
+        let (preamp, gains) = for_1_5(&most);
+        let there = Shape::from_ten_bands(preamp, &gains).filters(Format::default());
+        assert!(there.loudness(44_100).highest <= 0.0);
     }
 
     #[test]

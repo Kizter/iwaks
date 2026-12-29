@@ -1995,12 +1995,6 @@ fieldset.sound-group:disabled {
 
 /* ---- EQ presets (template dropdown + save-as) ---- */
 
-.eq-presets {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .eq-preset {
   display: flex;
   align-items: center;
@@ -2061,7 +2055,7 @@ fieldset.sound-group:disabled {
   cursor: default;
 }
 
-.eq-delete {
+.eq-icon-btn {
   flex: none;
   display: grid;
   place-items: center;
@@ -2070,11 +2064,14 @@ fieldset.sound-group:disabled {
   border: 1px solid var(--line);
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--danger);
+  color: var(--ink);
   cursor: pointer;
 }
+.eq-delete {
+  color: var(--danger);
+}
 
-.eq-delete:hover {
+.eq-icon-btn:hover {
   background: var(--mint);
 }
 
@@ -2148,7 +2145,6 @@ input[type="range"].eq-slider::-moz-range-thumb {
   border: 2px solid var(--surface);
 }
 
-.eq-preamp,
 .rg-ctl {
   display: flex;
   align-items: center;
@@ -2157,12 +2153,100 @@ input[type="range"].eq-slider::-moz-range-thumb {
   color: var(--text-dim);
 }
 
-input[type="range"].eq-preamp-slider {
+/* The line is thin, the target is not. */
+input[type="range"].eq-flat-slider {
   flex: 1;
+  min-width: 0;
   width: auto;
-  height: 4px;
+  height: 24px;
+  padding-block: 10px;
+  background: var(--line) content-box;
   writing-mode: horizontal-tb;
   direction: ltr;
+}
+
+.eq-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  font-size: var(--font-sm);
+  color: var(--text-dim);
+}
+.eq-row > span:first-child {
+  flex: 0 0 72px;
+}
+.eq-row > .eq-val {
+  flex: 0 0 64px;
+  text-align: right;
+}
+
+.eq-open {
+  align-self: flex-start;
+}
+
+.eq-imported {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--font-sm);
+}
+.eq-imported p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.eq-imported ul {
+  align-self: stretch;
+  max-height: 132px;
+  margin: 0;
+  padding: 6px 10px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+}
+
+/* 31 of them, each still wide enough to grab. */
+.dialog.dialog-wide {
+  width: min(1000px, 94vw);
+}
+.eq-bands-wide {
+  gap: 0;
+  margin-top: 16px;
+  overflow-x: auto;
+}
+.eq-bands-wide .eq-band {
+  flex: 1 0 28px;
+}
+.dialog .eq-bands-wide input[type="range"].eq-slider {
+  flex: none;
+  height: 220px;
+  padding: 0;
+  border: 0;
+}
+
+.sound-details summary {
+  font-size: var(--font-md);
+  font-weight: 700;
+  cursor: pointer;
+}
+.sound-more {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+}
+.sound-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sound-switch .set-note {
+  margin: 0;
 }
 
 .rg-ctl select {

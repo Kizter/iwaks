@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import * as api from "./api";
 import App from "./App";
-import type { PlayerState, Track } from "./types";
+import type { PlayerState, Shape, Track } from "./types";
 
 vi.mock("./api", async (original) => {
   const real = await original<typeof import("./api")>();
@@ -30,6 +30,19 @@ const tracks: Track[] = Array.from({ length: 40 }, (_, i) => ({
   modifiedAt: 1,
 }));
 
+const flatShape: Shape = {
+  bands: 10,
+  gains: {},
+  imported: null,
+  preamp: 0,
+  bass: 0,
+  treble: 0,
+  balance: 0,
+  headroom: true,
+  limiter: false,
+  compressor: { on: false, threshold: -18, ratio: 3, attack: 20, release: 250 },
+};
+
 const player = {
   current: tracks[0],
   index: 0,
@@ -45,8 +58,9 @@ const player = {
   queueVersion: 1,
   speed: 1,
   sleepRemaining: null,
-  eqPreamp: 0,
-  eq: Array(10).fill(0),
+  shape: flatShape,
+  headroomDb: 0,
+  shapeFailed: false,
   replaygain: "off",
   audioDevice: "",
   prefetched: false,
@@ -69,13 +83,14 @@ beforeEach(() => {
   for (const none of [
     m.listGenres,
     m.listDecades,
-    m.getEqPresets,
+    m.getSoundPresets,
     m.listAudioDevices,
     m.getDownloads,
     m.getDownloadedSongs,
   ]) {
     none.mockResolvedValue([]);
   }
+  m.playerSetShape.mockResolvedValue();
   m.listPlaylists.mockResolvedValue([{ id: 1, name: "Night", trackCount: 2, coverPath: null }]);
   m.getPlaylistTracks.mockResolvedValue(tracks.slice(0, 2));
   m.getPlayerState.mockResolvedValue(player);
@@ -270,14 +285,18 @@ describe("player bar panels (issue #37)", () => {
     await userEvent.click(sound.getByRole("button", { name: "30 min" }));
     expect(api.playerSetSleepTimer).toHaveBeenCalledWith(1800);
     await userEvent.selectOptions(sound.getByLabelText("Equalizer preset"), "Jazz");
-    expect(api.playerSetEq).toHaveBeenCalledWith(0, [3, 2, 1, 2, -1, -1, 0, 1, 2, 3]);
+    expect(api.playerSetShape).toHaveBeenCalledWith({
+      ...flatShape,
+      gains: { 10: [3, 2, 1, 2, -1, -1, 0, 1, 2, 3] },
+    }, "");
     await userEvent.selectOptions(sound.getByLabelText("ReplayGain mode"), "album");
     expect(api.playerSetReplayGain).toHaveBeenCalledWith("album");
-    expect(sound.getAllByRole("slider")).toHaveLength(11);
+    expect(sound.getAllByRole("slider")).toHaveLength(14); // bands, tone, balance, preamp
 
     fireEvent.change(sound.getByLabelText("EQ 1k Hz"), { target: { value: "4" } });
-    fireEvent.pointerUp(sound.getByLabelText("EQ 1k Hz"));
-    expect(api.playerSetEq).toHaveBeenLastCalledWith(0, [0, 0, 0, 0, 0, 4, 0, 0, 0, 0]);
+    await waitFor(() =>
+      expect(vi.mocked(api).playerSetShape.mock.lastCall![0].gains[10][5]).toBe(4),
+    );
   });
 
   it("shows what the player reports: time left, and what is switched on", async () => {
@@ -330,9 +349,9 @@ describe("failures are shown (issue #52)", () => {
   };
 
   it("never replaces presets it could not read", async () => {
-    vi.mocked(api).getEqPresets.mockRejectedValueOnce("database is locked");
-    vi.mocked(api).getEqPresets.mockResolvedValueOnce(presets);
-    vi.mocked(api).setEqPresets.mockClear();
+    vi.mocked(api).getSoundPresets.mockRejectedValueOnce("database is locked");
+    vi.mocked(api).getSoundPresets.mockResolvedValueOnce(presets);
+    vi.mocked(api).setSoundPresets.mockClear();
     await open();
     const sound = await openSound();
     expect(await sound.findByRole("alert")).toHaveTextContent("Couldn't read your saved presets");
@@ -343,14 +362,14 @@ describe("failures are shown (issue #52)", () => {
     await userEvent.click(sound.getByRole("button", { name: "Save as…" }));
     await userEvent.type(sound.getByLabelText("Preset name"), "Two{Enter}");
     await sound.findByRole("option", { name: "Two" });
-    expect(vi.mocked(api).setEqPresets.mock.lastCall![0].map((p) => p.name)).toEqual([
+    expect(vi.mocked(api).setSoundPresets.mock.lastCall![0].map((p) => p.name)).toEqual([
       "Mine",
       "Two",
     ]);
   });
 
   it("keeps the name of a preset that could not be saved", async () => {
-    vi.mocked(api).setEqPresets.mockRejectedValueOnce("database is locked");
+    vi.mocked(api).setSoundPresets.mockRejectedValueOnce("database is locked");
     await open();
     const sound = await openSound();
     await waitFor(() => expect(sound.getByRole("button", { name: "Save as…" })).toBeEnabled());

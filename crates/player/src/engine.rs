@@ -34,10 +34,6 @@ pub struct Engine {
     outgoing: Option<usize>,
     /// Startup options, kept so a second core is created exactly like the first.
     options: Options,
-    /// The `af` chain applied to the idle core. Tracked because the user's EQ
-    /// can change *while* a track is prefetched, and the incoming core has to be
-    /// brought up to date before it is allowed to play.
-    idle_af: Option<String>,
 }
 
 impl Default for Engine {
@@ -54,7 +50,6 @@ impl Engine {
             active: 0,
             outgoing: None,
             options: Options::default(),
-            idle_af: None,
         }
     }
 
@@ -117,7 +112,6 @@ impl Engine {
     /// libmpv (pump-thread work). Dropping the returned handle releases it.
     pub fn take_idle(&mut self) -> Option<Arc<Mpv>> {
         let slot = self.idle_slot()?;
-        self.idle_af = None;
         self.cores[slot].take()
     }
 
@@ -249,16 +243,6 @@ impl Engine {
     /// device the session started on.
     pub fn set_audio_device(&mut self, name: &str) {
         self.options.audio_device = name.to_string();
-    }
-
-    /// The `af` chain the free core was given, if any.
-    pub fn idle_af(&self) -> Option<&str> {
-        self.idle_af.as_deref()
-    }
-
-    /// Record the `af` chain the free core was given.
-    pub fn set_idle_af(&mut self, chain: Option<String>) {
-        self.idle_af = chain;
     }
 }
 

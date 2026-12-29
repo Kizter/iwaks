@@ -11,11 +11,13 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use iwaks_library::db::Library;
+use iwaks_player::shape::{Format, Loudness};
 use iwaks_player::{volume_db, OutputError, Player, PlayerState, ReplayGainMode, SoundMode};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::devices::{self, Bus, Facts, Volume};
+use crate::shapes;
 use crate::{open_lib, player, read_setting, AppState, PLAYER_UNAVAILABLE, SETTING_AUDIO_DEVICE};
 
 const SETTING_SOUND_DEVICES: &str = "sound.devices.v1";
@@ -106,30 +108,34 @@ fn refusal(device: &str, facts: Option<&Facts>) -> Option<Refusal> {
     }
 }
 
-/// How many dB Adjusted takes off a song. What makes it louder is left out.
-fn taken_away(state: &PlayerState) -> f64 {
-    let volume = -volume_db(state.volume).max(QUIETEST_DB);
-    let replaygain = match state.replaygain {
-        ReplayGainMode::Off => 0.0,
-        _ => (-state.replaygain_db).max(LOUD_SONG_DB),
+/// The equalizer, tone, balance and dynamics of the user, for the loaded song.
+fn shaped(state: &PlayerState) -> Loudness {
+    let other = Format::default();
+    let rate = state.current.as_ref().and_then(|t| t.sample_rate);
+    let format = Format {
+        rate: rate.filter(|r| *r > 0).unwrap_or(other.rate),
+        ..other
     };
-    let preamp = (-state.eq_preamp).max(0.0);
-    let bands = strongest(state, -1.0);
-    volume + replaygain + preamp + bands
+    state.shape.filters(format).loudness(format.rate)
 }
 
-/// The strongest cut (`sign` -1) or boost (1) of the equalizer.
-fn strongest(state: &PlayerState, sign: f64) -> f64 {
-    state.eq.iter().fold(0.0, |most, g| most.max(sign * g))
+/// What volume and ReplayGain take off a song, in dB.
+fn turned_down(state: &PlayerState, replaygain_db: f64) -> f64 {
+    let volume = -volume_db(state.volume).max(QUIETEST_DB);
+    match state.replaygain {
+        ReplayGainMode::Off => volume,
+        _ => volume + (-replaygain_db).max(LOUD_SONG_DB),
+    }
+}
+
+/// How many dB Adjusted takes off a song. What makes it louder is left out.
+fn taken_away(state: &PlayerState) -> f64 {
+    turned_down(state, state.replaygain_db) + (-shaped(state).lowest).max(0.0)
 }
 
 /// How loud the choices of the user are in Adjusted, whatever song is loaded.
 fn own_level(state: &PlayerState) -> f64 {
-    let taken_away = taken_away(&PlayerState {
-        replaygain_db: 0.0,
-        ..state.clone()
-    });
-    state.eq_preamp.max(0.0) + strongest(state, 1.0) - taken_away
+    shaped(state).highest - turned_down(state, 0.0)
 }
 
 /// The device volume for Original, and how much louder it still gets.
@@ -185,6 +191,8 @@ struct Session<'a> {
     lowered: MutexGuard<'a, Option<Lowered>>,
     player: &'a Player,
     db_path: &'a Path,
+    /// At launch nothing was heard yet, and what is stored counts.
+    starting: bool,
 }
 
 impl SoundOutput {
@@ -193,6 +201,7 @@ impl SoundOutput {
             lowered: self.0.lock().expect("sound output"),
             player,
             db_path,
+            starting: false,
         }
     }
 
@@ -209,6 +218,11 @@ impl SoundOutput {
 impl Session<'_> {
     /// Play on `device`, in the mode the user chose for it.
     fn use_device(&mut self, device: &str) -> Result<(), OutputError> {
+        let now = self.player.snapshot();
+        // At launch the player has no sound of its own to keep yet.
+        if !self.starting && self.is_another(device) {
+            shapes::save_before_leaving(self.db_path, &now.audio_device, &now.shape);
+        }
         if stored(self.db_path, device).mode == SoundMode::Original {
             match self.original(device, Start::Remembered) {
                 Err(OutputError::Refused(e)) => {
@@ -220,11 +234,21 @@ impl Session<'_> {
         self.adjusted(device)
     }
 
+    /// Whether `device` brings its own sound. On the one in use, what is stored
+    /// may be older than what is heard.
+    fn is_another(&self, device: &str) -> bool {
+        let now = self.player.snapshot().audio_device;
+        self.starting || shapes::key(&now) != shapes::key(device)
+    }
+
     fn adjusted(&mut self, device: &str) -> Result<(), OutputError> {
         if let Some(l) = self.lowered.as_mut() {
             remember_level(l, self.db_path);
         }
-        let done = self.player.set_output(device, SoundMode::Adjusted);
+        let shape = shapes::load(self.db_path, device).filter(|_| self.is_another(device));
+        let done = self
+            .player
+            .set_output_with(device, SoundMode::Adjusted, shape.as_ref());
         // Not before Iwaks is surely back at the user's own volume.
         if done != Err(OutputError::Unknown)
             && self.player.snapshot().sound_mode == SoundMode::Adjusted
@@ -319,7 +343,11 @@ impl Session<'_> {
             next = Some(lowered);
         }
 
-        match self.player.set_output(device, SoundMode::Original) {
+        let shape = shapes::load(self.db_path, device).filter(|_| self.is_another(device));
+        let done = self
+            .player
+            .set_output_with(device, SoundMode::Original, shape.as_ref());
+        match done {
             Ok(()) => {
                 let other = self.lowered.take().filter(|l| l.device != device);
                 put_back(other, self.db_path);
@@ -382,7 +410,9 @@ fn forget_before(device: &str, db_path: &Path) {
 pub fn restore(output: &SoundOutput, player: &Player, db_path: &Path) {
     let device = read_setting(db_path, SETTING_AUDIO_DEVICE).unwrap_or_default();
     player.sync();
-    if let Err(e) = output.session(player, db_path).use_device(&device) {
+    let mut session = output.session(player, db_path);
+    session.starting = true;
+    if let Err(e) = session.use_device(&device) {
         warn("output device not restored", &e.to_string());
     }
 }
@@ -411,7 +441,10 @@ pub fn set_audio_device(name: String, state: State<'_, AppState>) -> Result<(), 
     };
     let mut session = state.sound.session(&p, &state.db_path);
     save()?;
-    session.use_device(&name).map_err(|e| e.to_string())
+    let done = session.use_device(&name).map_err(|e| e.to_string());
+    // A device seen for the first time takes over the sound in use.
+    state.persist.touch();
+    done
 }
 
 #[derive(Debug, Serialize)]
@@ -544,6 +577,8 @@ pub fn set_device_volume(
 mod tests {
     use super::*;
     use crate::devices::Level;
+    use iwaks_player::shape::Compressor;
+    use iwaks_player::Shape;
 
     fn facts(bus: Bus, hardware: bool, db: f64, min_db: f64) -> Facts {
         Facts {
@@ -563,8 +598,7 @@ mod tests {
         PlayerState {
             volume: 50,
             replaygain: ReplayGainMode::Off,
-            eq_preamp: 0.0,
-            eq: vec![0.0; 10],
+            shape: Shape::default(),
             ..crate::persist::tests::state()
         }
     }
@@ -641,23 +675,45 @@ mod tests {
             ..state()
         };
         assert_eq!(taken_away(&full), 0.0);
-        let mut eq = vec![6.0; 10];
-        eq[3] = -4.0;
+        let mut one_down = [0.0; 10];
+        one_down[3] = -4.0;
         let shaped = PlayerState {
             replaygain: ReplayGainMode::Track,
             replaygain_db: -16.5,
-            eq_preamp: -3.0,
-            eq,
+            shape: Shape::from_ten_bands(-3.0, &one_down),
             ..full.clone()
         };
         assert!(close(taken_away(&shaped), 23.5));
         // What makes it louder in Adjusted does not count against that.
         let boosted = PlayerState {
-            eq_preamp: 5.0,
+            shape: Shape::from_ten_bands(5.0, &[]),
             ..full.clone()
         };
         assert_eq!(taken_away(&boosted), 0.0);
         assert_eq!(own_level(&boosted), 5.0);
+        // A boost with headroom leaves the bands around it quieter.
+        let roomy = PlayerState {
+            shape: Shape {
+                bass: 6.0,
+                ..Shape::default()
+            },
+            ..full.clone()
+        };
+        assert!(close(own_level(&roomy), 0.0));
+        assert!((taken_away(&roomy) - 6.0).abs() < 0.1);
+        let squeezed = PlayerState {
+            shape: Shape {
+                compressor: Compressor {
+                    on: true,
+                    threshold: -20.0,
+                    ratio: 2.0,
+                    ..Compressor::default()
+                },
+                ..Shape::default()
+            },
+            ..full.clone()
+        };
+        assert!(close(taken_away(&squeezed), 10.0));
         // This song has no tag; the next one may be loud.
         let untagged = PlayerState {
             replaygain: ReplayGainMode::Track,
@@ -669,6 +725,62 @@ mod tests {
             ..state()
         };
         assert_eq!(taken_away(&silent), 60.0, "a number, not infinity");
+    }
+
+    /// Every launch, whatever libmpv calls the system default.
+    #[test]
+    fn the_sound_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("iwaks-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("settings.db");
+        let _ = std::fs::remove_file(&db);
+        let start = || {
+            let options = iwaks_player::Options {
+                ao_null: true,
+                audio_exclusive: false,
+                audio_device: String::new(),
+            };
+            // Without libmpv there is nothing to test.
+            let player = Player::start(&options, Box::new(|_| {})).ok()?;
+            let unread = crate::persist::restore_settings(&player, &db);
+            assert!(unread.is_none());
+            restore(&SoundOutput::default(), &player, &db);
+            player.sync();
+            Some(player)
+        };
+        let lib = Library::open(&db.to_string_lossy()).unwrap();
+        let old = crate::persist::settings_from(&PlayerState {
+            shape: Shape::from_ten_bands(0.0, &[4.0; 10]),
+            ..state()
+        });
+        lib.save_player_settings(&old).unwrap();
+        let Some(player) = start() else { return };
+        assert_eq!(
+            player.snapshot().shape,
+            Shape::from_ten_bands(0.0, &[4.0; 10]),
+            "after the update from 1.5.0, as loud as it was"
+        );
+        player.shutdown();
+
+        let mine = Shape {
+            bass: 4.0,
+            headroom: true,
+            limiter: true,
+            ..Shape::from_ten_bands(0.0, &[8.0; 10])
+        };
+        shapes::save(&lib, "auto", &mine, true).unwrap();
+        for _ in 0..2 {
+            let player = start().unwrap();
+            assert_eq!(player.snapshot().shape, mine);
+            player.shutdown();
+        }
+
+        // A device whose sound was never stored must not be louder.
+        lib.set_setting(SETTING_AUDIO_DEVICE, "wasapi/{new}")
+            .unwrap();
+        let player = start().unwrap();
+        assert!(player.snapshot().shape.headroom);
+        player.shutdown();
     }
 
     #[test]

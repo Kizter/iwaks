@@ -10,7 +10,9 @@ import type {
   DownloadItem,
   DownloadOption,
   DownloadProgress,
-  EqPreset,
+  ImportedPreset,
+  Shape,
+  SoundPreset,
   ExtensionOverview,
   ExtensionSetting,
   Feed,
@@ -193,9 +195,9 @@ export function playerSetSleepTimer(seconds: number | null): Promise<void> {
   return invoke<void>("set_sleep_timer", { seconds });
 }
 
-/** Graphic EQ: master `preamp` dB + 10 band gains (dB). */
-export function playerSetEq(preamp: number, gains: number[]): Promise<void> {
-  return invoke<void>("set_eq", { preamp, eq: gains });
+/** Equalizer, tone, balance and dynamics. Ignored once `device` is not in use. */
+export function playerSetShape(shape: Shape, device: string): Promise<void> {
+  return invoke<void>("set_shape", { shape, device });
 }
 
 /** Path of this session's log file, or `null` when disk logging is off. */
@@ -291,14 +293,19 @@ export function setCrossfade(crossfade: CrossfadeSettings): Promise<void> {
   return invoke<void>("set_crossfade", { crossfade });
 }
 
-/** The user's saved equalizer presets (empty when none have been saved). */
-export function getEqPresets(): Promise<EqPreset[]> {
-  return invoke<EqPreset[]>("get_eq_presets");
+/** The user's saved presets (empty when none have been saved). */
+export function getSoundPresets(): Promise<SoundPreset[]> {
+  return invoke<SoundPreset[]>("get_sound_presets");
 }
 
-/** Replace the user's saved equalizer presets. */
-export function setEqPresets(presets: EqPreset[]): Promise<void> {
-  return invoke<void>("set_eq_presets", { presets });
+/** Replace the user's saved presets. */
+export function setSoundPresets(presets: SoundPreset[]): Promise<void> {
+  return invoke<void>("set_sound_presets", { presets });
+}
+
+/** Let the user pick an Equalizer APO or AutoEq file; `null` when cancelled. */
+export function importEqPreset(): Promise<ImportedPreset | null> {
+  return invoke<ImportedPreset | null>("import_eq_preset");
 }
 
 export function playerSetReplayGain(mode: ReplayGainMode): Promise<void> {
