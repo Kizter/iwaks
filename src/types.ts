@@ -89,10 +89,12 @@ export interface PlayerState {
   speed: number;
   /** Seconds left on the sleep timer, or `null` when none is armed. */
   sleepRemaining: number | null;
-  /** Master EQ gain in dB (±12). */
-  eqPreamp: number;
-  /** 10 band gains in dB at the ISO frequencies (all 0 = flat). */
-  eq: number[];
+  /** The user's equalizer, tone, balance and dynamics. */
+  shape: Shape;
+  /** What the automatic headroom takes from this song, in dB. */
+  headroomDb: number;
+  /** The song plays without the shape, because libmpv could not build it. */
+  shapeFailed: boolean;
   /** ReplayGain mode applied by libmpv. */
   replaygain: ReplayGainMode;
   /** Active mpv `audio-device` (empty = system default). */
@@ -151,13 +153,55 @@ export interface CrossfadeSettings {
   seconds: number;
 }
 
-/** Mirrors iwaks_library::persist::EqPreset (serde camelCase). */
-export interface EqPreset {
+/** Mirrors iwaks_player::shape::Band. */
+export interface EqFilter {
+  kind: "peak" | "lowShelf" | "highShelf";
+  freq: number;
+  gain: number;
+  /** One of the two. */
+  width: { q?: number; octaves?: number };
+}
+
+/** Mirrors iwaks_player::shape::Imported. */
+export interface ImportedPreset {
   name: string;
   preamp: number;
-  /** 10 band gains in dB at the ISO frequencies. */
-  gains: number[];
+  filters: EqFilter[];
 }
+
+/** Mirrors iwaks_player::shape::Compressor. */
+export interface Compressor {
+  on: boolean;
+  /** In dB. */
+  threshold: number;
+  ratio: number;
+  /** In milliseconds. */
+  attack: number;
+  release: number;
+}
+
+/** Mirrors iwaks_player::shape::Shape. */
+export interface Shape {
+  /** 5, 10, 15 or 31. */
+  bands: number;
+  /** A curve for each number of bands. One that is missing is flat. */
+  gains: Record<number, number[]>;
+  /** In use instead of the bands. */
+  imported: ImportedPreset | null;
+  preamp: number;
+  bass: number;
+  treble: number;
+  /** -1 is left only, 1 is right only. */
+  balance: number;
+  headroom: boolean;
+  limiter: boolean;
+  compressor: Compressor;
+}
+
+/** Mirrors shapes::Preset: a curve, or a preset from a file. */
+export type SoundPreset =
+  | { name: string; preamp: number; gains: number[] }
+  | { name: string; imported: ImportedPreset };
 
 /** Mirrors iwaks_library::db::TrackFilter (serde camelCase). */
 export interface TrackFilter {

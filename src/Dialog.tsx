@@ -8,12 +8,14 @@ export function Dialog({
   title,
   onClose,
   closedby,
+  className,
   children,
 }: {
   title: string;
   onClose: () => void;
   /** "any" also closes it with a click beside it. */
   closedby?: "any";
+  className?: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -29,7 +31,7 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
-      className="dialog"
+      className={className ? `dialog ${className}` : "dialog"}
       aria-labelledby="dialog-title"
       closedby={closedby}
       onCancel={(e) => {
