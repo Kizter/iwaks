@@ -105,7 +105,15 @@ export function Cover({
   return (
     <span ref={ref} className={`cover cover-${fmt}`} aria-hidden="true">
       {src ? (
-        <img className="cover-art" src={src} alt="" loading="lazy" decoding="async" />
+        // Not draggable, or it would be dragged instead of the row it is in.
+        <img
+          className="cover-art"
+          src={src}
+          alt=""
+          draggable={false}
+          loading="lazy"
+          decoding="async"
+        />
       ) : (
         <NoteIcon size={size} />
       )}

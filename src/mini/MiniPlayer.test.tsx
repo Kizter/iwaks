@@ -11,6 +11,8 @@ vi.mock("../api", async (original) => {
   const real = await original<typeof import("../api")>();
   return Object.fromEntries(Object.keys(real).map((name) => [name, vi.fn()]));
 });
+const scale = new EventTarget();
+window.matchMedia ??= () => scale as MediaQueryList;
 globalThis.ResizeObserver ??= class {
   observe() {}
   unobserve() {}
@@ -63,6 +65,7 @@ beforeEach(() => {
 });
 
 const push = (state: PlayerState) => act(() => m.listenPlayer.mock.lastCall![0](state));
+const panelCalls = () => m.setMiniPanel.mock.calls.slice(1); // the first is from the start
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const click = (name: string | RegExp) => userEvent.click(button(name));
 async function start(shape: "compact" | "square" = "compact") {
@@ -195,12 +198,47 @@ describe("mini player", () => {
     await click("Queue");
     const queue = await screen.findByRole("region", { name: "Queue" });
     expect(screen.queryByRole("region", { name: "Lyrics" })).toBeNull();
-    expect(m.setMiniPanel.mock.calls).toEqual([[true]]);
+    expect(panelCalls()).toEqual([[true]]);
     // The list only; saving and clearing are for the main window.
     expect(within(queue).queryByRole("button", { name: "Clear queue" })).toBeNull();
     await click("Queue");
     await waitFor(() => expect(screen.queryByRole("region", { name: "Queue" })).toBeNull());
-    expect(m.setMiniPanel.mock.calls).toEqual([[true], [false]]);
+    expect(panelCalls()).toEqual([[true], [false]]);
+  });
+
+  it("closes again with a second click, however fast", async () => {
+    await start();
+    const lyrics = button("Lyrics");
+    fireEvent.click(lyrics);
+    fireEvent.click(lyrics);
+    await waitFor(() => expect(panelCalls()).toEqual([[true], [false]]));
+    expect(screen.queryByRole("region", { name: "Lyrics" })).toBeNull();
+  });
+
+  it("gives the keyboard back when a panel closes", async () => {
+    await start();
+    await click("Queue");
+    await screen.findByRole("region", { name: "Queue" });
+    button("Close queue").focus();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(button("Queue")).toHaveFocus());
+  });
+
+  it("keeps a panel opened while a playlist was loading", async () => {
+    let load = (_: Track[]) => {};
+    m.getPlaylistTracks.mockReturnValue(new Promise((done) => (load = done)));
+    await start();
+    await click("Options");
+    await click("Choose what to play");
+    await userEvent.click(await screen.findByRole("button", { name: /Night/ }));
+    await click("Queue");
+    await screen.findByRole("region", { name: "Queue" });
+    await act(async () => load([track]));
+    expect(api.playTracks).toHaveBeenCalled();
+    expect(screen.getByRole("region", { name: "Queue" })).toBeInTheDocument();
+    await click("Options");
+    await click("Choose what to play");
+    expect(await screen.findByRole("button", { name: /Night/ })).toHaveAttribute("aria-current");
   });
 
   it("puts the panel above when there is no room below", async () => {
@@ -257,6 +295,14 @@ describe("mini player", () => {
     expect(api.playerTogglePlay).toHaveBeenCalledOnce();
     expect(m.playerSeekRelative.mock.calls).toEqual([[10]]);
     expect(api.playerPrev).toHaveBeenCalledOnce();
+  });
+
+  it("tells the window when the text size of Windows changes, every time", async () => {
+    m.miniRescaled.mockResolvedValue();
+    await start();
+    scale.dispatchEvent(new Event("change"));
+    scale.dispatchEvent(new Event("change"));
+    expect(api.miniRescaled).toHaveBeenCalledTimes(2);
   });
 
   it("says so when something does not work", async () => {

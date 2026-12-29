@@ -176,7 +176,8 @@ fn holding() -> bool {
 
 /// Create the window if it does not exist yet. It loads the same page with the
 /// shape in the address; `main.tsx` picks the mini player then.
-fn open(app: &AppHandle) -> Result<(), String> {
+/// Opening by itself, it must not take the keyboard from another app.
+fn open(app: &AppHandle, focus: bool) -> Result<(), String> {
     if app.get_webview_window(LABEL).is_some() {
         return Ok(());
     }
@@ -213,6 +214,7 @@ fn open(app: &AppHandle) -> Result<(), String> {
         .disable_drag_drop_handler()
         .background_color(if dark { DARK } else { LIGHT })
         .visible(false)
+        .focused(focus)
         .build()
         .map_err(text)?;
     if let Err(e) = place(&window, rect) {
@@ -230,7 +232,9 @@ fn open(app: &AppHandle) -> Result<(), String> {
         }
     });
     window.show().map_err(text)?;
-    let _ = window.set_focus();
+    if focus {
+        let _ = window.set_focus();
+    }
     Ok(())
 }
 
@@ -340,6 +344,12 @@ pub fn set_mini_panel(app: AppHandle, open: bool) -> Result<bool, String> {
     change(&app, |mini, now, screen| mini.set_panel(open, now, screen))
 }
 
+/// The page became larger or smaller inside its window: another text size.
+#[tauri::command]
+pub fn mini_rescaled(app: AppHandle) {
+    moved(&app);
+}
+
 /// Whether that room would be above the player.
 #[tauri::command]
 pub fn mini_opens_above(app: AppHandle) -> Result<bool, String> {
@@ -389,7 +399,7 @@ pub fn sync(app: &AppHandle) {
             let automatic = &inner.state::<AppState>().mini.automatic;
             let exists = inner.get_webview_window(LABEL).is_some();
             match mini::next(minimized, exists, automatic.load(Ordering::Relaxed)) {
-                MiniAction::Open => match open(&inner) {
+                MiniAction::Open => match open(&inner, false) {
                     Ok(()) => automatic.store(true, Ordering::Relaxed),
                     Err(e) => warn("open it", e),
                 },
@@ -415,6 +425,6 @@ pub fn toggle_mini_player(app: AppHandle, state: State<'_, AppState>) -> Result<
             close(&app);
             Ok(())
         }
-        None => open(&app),
+        None => open(&app, true),
     }
 }

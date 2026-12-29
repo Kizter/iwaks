@@ -261,6 +261,11 @@
 .mini-source-list button:hover {
   background: var(--mint);
 }
+.mini-source-list button[aria-current] {
+  background: var(--ice);
+  color: var(--ink-strong);
+  font-weight: 600;
+}
 .mini-source-list button:focus-visible {
   outline-offset: -2px;
 }

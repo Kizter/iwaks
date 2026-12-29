@@ -149,13 +149,14 @@ const REPEAT_ORDER: RepeatMode[] = ["off", "all", "one"];
 function Options({ state, onSources }: { state: PlayerState | null; onSources: () => void }) {
   const shuffle = state?.shuffle ?? false;
   const repeat = state?.repeat ?? "off";
+  // What is on in there is not seen otherwise.
+  const active = [shuffle && "shuffle on", repeat !== "off" && `repeat ${repeat}`].filter(Boolean);
   const next = REPEAT_ORDER[(REPEAT_ORDER.indexOf(repeat) + 1) % REPEAT_ORDER.length];
   return (
     <Flyout
-      label="Options"
+      label={active.length > 0 ? `Options (${active.join(", ")})` : "Options"}
       icon={DotsThree}
-      // What is on in there is not seen otherwise.
-      on={shuffle || repeat !== "off"}
+      on={active.length > 0}
       disabled={!state}
     >
       {(close) => (

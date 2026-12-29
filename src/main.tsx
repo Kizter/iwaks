@@ -13,10 +13,13 @@ import { initTheme } from "./theme";
 // off the OS preference.
 initTheme();
 
-// A file dropped on the window would replace the page.
+// A file or link dropped on the window could replace the page. Text goes into
+// fields, and what the page can take cancels the event itself.
 for (const type of ["dragover", "drop"] as const) {
   window.addEventListener(type, (e) => {
-    if (!e.dataTransfer?.types.includes("Files")) return;
+    const files = e.dataTransfer?.types.includes("Files");
+    const field = (e.target as Element).closest?.("input, textarea");
+    if (!e.dataTransfer || (!files && (e.defaultPrevented || field))) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "none";
   });

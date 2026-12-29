@@ -192,6 +192,8 @@ pub struct Window {
     pub stored: Stored,
     /// Where it was put, or where the user left it.
     last: Rect,
+    /// The scale `last` was made for.
+    scale: f64,
     panel: bool,
     /// How far the panel reaches above the player, in CSS pixels.
     above: f64,
@@ -229,7 +231,18 @@ impl Window {
             };
             inside(corner, &home.area)
         });
+        self.scale = screen_of(&self.last, screens).unwrap_or(home).scale;
         self.last
+    }
+
+    /// The scale `now` has its size from: the text size of Windows can change
+    /// without the window changing.
+    fn scale_of(&self, now: Rect, screen: &Screen) -> f64 {
+        if now == self.last {
+            self.scale
+        } else {
+            screen.scale
+        }
     }
 
     /// The window without its panel.
@@ -272,8 +285,10 @@ impl Window {
             panel: true,
             above: 0.0,
             last: now,
+            scale: screen.scale,
         };
-        open.with_panel(self.base(now, screen.scale), screen);
+        let base = self.base(now, self.scale_of(now, screen));
+        open.with_panel(inside(base, &screen.area), screen);
         open.above > 0.0
     }
 
@@ -281,8 +296,17 @@ impl Window {
         if open == self.panel {
             return now;
         }
-        let base = self.base(now, screen.scale);
+        let base = self.base(now, self.scale_of(now, screen));
         self.panel = open;
+        self.fit(base, screen)
+    }
+
+    /// `base` in the size for this screen, all of it in there, with the panel.
+    fn fit(&mut self, base: Rect, screen: &Screen) -> Rect {
+        let base = resized(base, self.stored.size(screen.scale), &screen.area);
+        let base = inside(base, &screen.area);
+        self.stored.at = Some((base.x, base.y));
+        self.scale = screen.scale;
         self.last = self.with_panel(base, screen);
         self.last
     }
@@ -291,22 +315,22 @@ impl Window {
         if shape == self.stored.shape {
             return now;
         }
-        let base = self.base(now, screen.scale);
+        let base = self.base(now, self.scale_of(now, screen));
         self.stored.shape = shape;
-        let base = resized(base, self.stored.size(screen.scale), &screen.area);
-        let base = inside(base, &screen.area);
-        self.stored.at = Some((base.x, base.y));
-        self.last = self.with_panel(base, screen);
-        self.last
+        self.fit(base, screen)
     }
 
     /// The window stopped moving. `None` if it is where Iwaks put it. Otherwise
     /// the user moved it: the place stays, the size becomes one its shape allows.
     pub fn settle(&mut self, now: Rect, screen: &Screen) -> Option<Rect> {
-        if now == self.last {
-            return None;
-        }
         let scale = screen.scale;
+        if now == self.last {
+            if scale == self.scale {
+                return None;
+            }
+            let base = self.base(now, self.scale);
+            return Some(self.fit(base, screen));
+        }
         let width = f64::from(now.width) / scale;
         match self.stored.shape {
             Shape::Compact => {
@@ -328,6 +352,7 @@ impl Window {
         if self.has_room_for_panel() {
             size.1 = px(PANEL_HEIGHT, scale).min(screen.area.height);
         }
+        self.scale = scale;
         self.last = snapped(now, &self.last, size);
         let base = self.base(self.last, scale);
         self.stored.at = Some((base.x, base.y));
@@ -462,6 +487,40 @@ mod tests {
         let closed = w.set_panel(false, moved, &LAPTOP);
         assert_eq!(closed, rect(500, 1200, 878, 223));
         assert_eq!(w.stored.at, Some((500, 1200)));
+    }
+
+    #[test]
+    fn a_player_dragged_below_the_screen_comes_back_when_the_panel_closes() {
+        let mut w = window(Shape::Compact);
+        let open = w.set_panel(true, rect(100, 1400, 878, 223), &LAPTOP);
+        let low = Rect {
+            y: 1700 - (open.height - 223),
+            ..open
+        };
+        assert_eq!(w.settle(low, &LAPTOP), Some(low));
+        let closed = w.set_panel(false, low, &LAPTOP);
+        assert_eq!(closed, rect(100, 1720 - 223, 878, 223));
+    }
+
+    #[test]
+    fn another_text_size_changes_the_window_but_not_its_size_in_css_pixels() {
+        let large = Screen {
+            scale: 2.25,
+            ..LAPTOP
+        };
+        for panel in [false, true] {
+            let mut w = window(Shape::Compact);
+            let mut now = w.open(&[LAPTOP], LAPTOP);
+            now = w.set_panel(panel, now, &LAPTOP);
+            now = w.settle(now, &large).unwrap();
+            assert_eq!(now.width, 1170);
+            assert_eq!(now.height, if panel { 1035 } else { 297 });
+            assert!(now.right() <= 2880 && now.bottom() <= 1720);
+            assert_eq!(w.settle(now, &large), None);
+            assert_eq!(w.stored.compact, 520.0);
+            now = w.set_panel(false, now, &large);
+            assert_eq!((now.width, now.height), (1170, 297));
+        }
     }
 
     #[test]

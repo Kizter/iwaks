@@ -279,7 +279,8 @@ Alpha-ramp aksen `--ink-a07/a09/a10/a12/a15/a16/a18/a20/a35/a45` via `color-mix(
 - **Teks di atas cover** memakai warna sendiri (`--on-art`, `--art-scrim`), sama di kedua tema. Kontras terendah yang terukur 5,03:1, pada cover putih polos.
 - **Antrean:** klik memutar lagu tanpa mengubah urutan (`play_queue_at`), di kedua jendela.
 - **`dragDropEnabled: false`** di kedua jendela. Tanpa itu Tauri menahan drag and drop HTML5 di Windows, sehingga urutan antrean tidak bisa digeser dengan mouse. `main.tsx` menolak file yang dijatuhkan ke jendela.
-- **Lirik lagu yang sama di dua jendela** hanya dicari sekali (`LyricsState::turn`).
+- **Lirik lagu yang sama di dua jendela** dicari bergantian (`LyricsState::turn`): yang kedua memakai hasil yang sudah disimpan. Kalau LRCLIB tidak terjangkau, tidak ada yang disimpan dan yang kedua bertanya lagi.
+- **Yang terbuka sendiri tidak merebut keyboard** dari aplikasi yang sedang dipakai.
 
 ## 7. Open Items (bukan blocker)
 

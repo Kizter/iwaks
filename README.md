@@ -65,7 +65,11 @@ Iwaks runs on 64-bit Windows and uses WebView2, which comes with Windows 11.
 - Lyrics from tags or `.lrc` files, highlighted in time with the music. Missing ones can be looked
   up on [LRCLIB](https://lrclib.net) if you turn that on
 - Song and file details beside the page
-- Mini player, light and dark theme, and Discord Rich Presence
+- Mini player that stays on top, compact or square, with volume, lyrics and queue. It remembers
+  its shape and place
+- Light and dark theme, and Discord Rich Presence
+
+![The mini player in its compact and square shape](docs/screenshots/mini.png)
 
 ### Keyboard shortcuts
 

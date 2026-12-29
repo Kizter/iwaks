@@ -9,6 +9,7 @@ import {
   getPlayerState,
   listenPlayer,
   miniOpensAbove,
+  miniRescaled,
   setMiniPanel,
   setMiniShape,
 } from "../api";
@@ -22,7 +23,7 @@ import type { MiniShape, PlayerState } from "../types";
 import { useTransportKeys } from "../useTransportKeys";
 import { Controls, WindowButtons, type PanelId } from "./controls";
 import { Marquee } from "./Marquee";
-import { Sources } from "./Sources";
+import { Sources, type Source } from "./Sources";
 import "./mini.css";
 
 const TITLES: Record<PanelId, string> = {
@@ -43,6 +44,7 @@ export function MiniPlayer({ initial = "compact" }: { initial?: MiniShape }) {
   const [panel, setPanel] = useState<PanelId | null>(null);
   /** The panel is above the player, because there was no room below. */
   const [above, setAbove] = useState(false);
+  const [source, setSource] = useState<Source | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -80,13 +82,20 @@ export function MiniPlayer({ initial = "compact" }: { initial?: MiniShape }) {
     last.current = last.current.then(() => attempt(step));
   }, []);
 
+  // The keyboard goes back to the button that opened the panel.
+  const opener = useRef<HTMLElement | null>(null);
+
+  /** `next` gets the panel shown by then, after all clicks before this one. */
   const show = useCallback(
-    (wanted: PanelId | null) =>
+    (next: (now: PanelId | null) => PanelId | null) =>
       change(async () => {
+        const wanted = next(shown.current);
         if (wanted === shown.current) return;
         if (!wanted) {
           await setMiniPanel(false);
+          if (document.activeElement?.closest(".mini-panel")) opener.current?.focus();
         } else if (!shown.current) {
+          opener.current = document.activeElement as HTMLElement | null;
           // Known before the window grows, so the player does not jump.
           setAbove(await miniOpensAbove());
           await setMiniPanel(true);
@@ -101,13 +110,32 @@ export function MiniPlayer({ initial = "compact" }: { initial?: MiniShape }) {
     change(async () => {
       setAbove(await setMiniShape(wanted));
       setShape(wanted);
+      // For when the page is loaded again.
+      history.replaceState(null, "", wanted === "square" ? "#mini-square" : "#mini");
     });
+
+  // A page that was loaded again shows no panel.
+  useEffect(() => change(async () => void (await setMiniPanel(false))), [change]);
+
+  useEffect(() => {
+    let query: MediaQueryList;
+    const watch = () => {
+      query = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      query.addEventListener?.("change", onScale, { once: true });
+    };
+    const onScale = () => {
+      void attempt(miniRescaled);
+      watch();
+    };
+    watch();
+    return () => query.removeEventListener?.("change", onScale);
+  }, []);
 
   useEffect(() => {
     if (!panel) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || document.querySelector("dialog[open]")) return;
-      show(null);
+      show(() => null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -173,7 +201,7 @@ export function MiniPlayer({ initial = "compact" }: { initial?: MiniShape }) {
           <Controls
             state={state}
             panel={panel}
-            onPanel={(id) => show(id === shown.current ? null : id)}
+            onPanel={(id) => show((now) => (now === id ? null : id))}
           />
         </div>
       </main>
@@ -185,7 +213,7 @@ export function MiniPlayer({ initial = "compact" }: { initial?: MiniShape }) {
               className="icon-btn"
               aria-label={`Close ${TITLES[panel].toLowerCase()}`}
               title="Close"
-              onClick={() => show(null)}
+              onClick={() => show(() => null)}
             >
               <CaretDown size={14} aria-hidden="true" />
             </button>
@@ -198,7 +226,16 @@ export function MiniPlayer({ initial = "compact" }: { initial?: MiniShape }) {
               </div>
             )}
             {panel === "queue" && <QueuePanel state={state} />}
-            {panel === "sources" && <Sources onPlayed={() => show(null)} />}
+            {panel === "sources" && (
+              <Sources
+                chosen={source}
+                onPlayed={(chosen) => {
+                  setSource(chosen);
+                  // Unless another panel was opened meanwhile.
+                  show((now) => (now === "sources" ? null : now));
+                }}
+              />
+            )}
           </div>
         </section>
       )}

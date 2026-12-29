@@ -1250,6 +1250,7 @@ pub fn run() {
             mini_window::set_mini_shape,
             mini_window::set_mini_panel,
             mini_window::mini_opens_above,
+            mini_window::mini_rescaled,
             mini_window::open_main,
             list_playlists,
             create_playlist,

@@ -4,8 +4,17 @@ import { getPlaylistTracks, getQueue, listPlaylists, playTracks } from "../api";
 import { friendlyError } from "../format";
 import type { Playlist, Track } from "../types";
 
+export type Source = "queue" | number;
+
 /** The queue from its start, or a playlist. */
-export function Sources({ onPlayed }: { onPlayed: () => void }) {
+export function Sources({
+  chosen,
+  onPlayed,
+}: {
+  /** What was chosen here last. */
+  chosen: Source | null;
+  onPlayed: (source: Source) => void;
+}) {
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -19,13 +28,13 @@ export function Sources({ onPlayed }: { onPlayed: () => void }) {
     };
   }, []);
 
-  const play = async (load: () => Promise<Track[] | null>) => {
+  const play = async (source: Source, load: () => Promise<Track[] | null>) => {
     setError(null);
     try {
       const tracks = await load();
       if (!tracks?.length) return setError("There are no songs in there.");
       await playTracks(tracks, 0);
-      onPlayed();
+      onPlayed(source);
     } catch (e) {
       setError(friendlyError(e));
     }
@@ -40,14 +49,22 @@ export function Sources({ onPlayed }: { onPlayed: () => void }) {
       )}
       <ul>
         <li>
-          <button type="button" onClick={() => void play(getQueue)}>
+          <button
+            type="button"
+            aria-current={chosen === "queue" || undefined}
+            onClick={() => void play("queue", getQueue)}
+          >
             <QueueIcon size={16} aria-hidden="true" />
             <span className="mini-source-name">Queue (session)</span>
           </button>
         </li>
         {playlists?.map((p) => (
           <li key={p.id}>
-            <button type="button" onClick={() => void play(() => getPlaylistTracks(p.id))}>
+            <button
+              type="button"
+              aria-current={chosen === p.id || undefined}
+              onClick={() => void play(p.id, () => getPlaylistTracks(p.id))}
+            >
               <ListBullets size={16} aria-hidden="true" />
               <span className="mini-source-name">{p.name}</span>
               <span className="mini-source-count">{p.trackCount}</span>

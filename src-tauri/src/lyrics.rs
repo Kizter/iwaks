@@ -453,7 +453,9 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
         use std::time::Duration;
 
-        let state = LyricsState::new(Path::new("no-such-folder/iwaks.db"));
+        let dir = std::env::temp_dir().join(format!("iwaks-lyrics-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = LyricsState::new(&dir.join("iwaks.db"));
         let (inside, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
         std::thread::scope(|scope| {
             for _ in 0..4 {
@@ -470,6 +472,7 @@ mod tests {
         // Another song does not wait.
         let _a = state.turn("a.flac");
         drop(state.turn("b.flac"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn the_users_own_lyrics_come_first() {

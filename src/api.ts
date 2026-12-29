@@ -417,6 +417,11 @@ export function miniOpensAbove(): Promise<boolean> {
   return invoke<boolean>("mini_opens_above");
 }
 
+/** Another text size of Windows: the window has to follow. */
+export function miniRescaled(): Promise<void> {
+  return invoke<void>("mini_rescaled");
+}
+
 /** Bring back the main window; the mini player closes. */
 export function openMain(): Promise<void> {
   return invoke<void>("open_main");
