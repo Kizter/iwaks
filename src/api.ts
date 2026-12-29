@@ -3,6 +3,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
+  SoundMode,
+  OriginalPreview,
   CrossfadeSettings,
   DownloadFolder,
   DownloadItem,
@@ -238,17 +240,40 @@ export function setAudioDevice(name: string): Promise<void> {
   return invoke<void>("set_audio_device", { name });
 }
 
+export function previewOriginal(): Promise<OriginalPreview> {
+  return invoke<OriginalPreview>("preview_original");
+}
+
+/** For the chosen device, from now on. Playback is paused. */
+export function setSoundMode(mode: SoundMode): Promise<void> {
+  return invoke<void>("set_sound_mode", { mode });
+}
+
+/** Use the output again after it was lost. */
+export function retryOutput(): Promise<void> {
+  return invoke<void>("retry_output");
+}
+
+/** The device's own volume in percent, in Original; `null` when it has none. */
+export function getDeviceVolume(): Promise<number | null> {
+  return invoke<number | null>("get_device_volume");
+}
+
+export function setDeviceVolume(percent: number): Promise<void> {
+  return invoke<void>("set_device_volume", { percent });
+}
+
 /** The stored device name (`""` = system default). */
 export function getAudioDevice(): Promise<string> {
   return invoke<string>("get_audio_device");
 }
 
-/** Whether exclusive (bit-perfect) output is on (issue #24). */
+/** Whether Adjusted uses exclusive output (issue #24). */
 export function getAudioExclusive(): Promise<boolean> {
   return invoke<boolean>("get_audio_exclusive");
 }
 
-/** Turn exclusive output on/off; applied at the next start. */
+/** Turn exclusive output on/off. */
 export function setAudioExclusive(enabled: boolean): Promise<void> {
   return invoke<void>("set_audio_exclusive", { enabled });
 }

@@ -155,7 +155,7 @@ export function extensionError(e: unknown): string {
 /** Why playback skipped or stopped. */
 export function playFailure({ title, count, output }: PlayFailure): string {
   if (output) {
-    return "Iwaks couldn't open the audio output. It may be unplugged, or in use by another app.";
+    return "Iwaks couldn't open the audio output. It may be unplugged, or in use by another app. Playback waits where it was.";
   }
   return count === 1
     ? `Couldn't play “${title}”. The file may be missing or damaged.`

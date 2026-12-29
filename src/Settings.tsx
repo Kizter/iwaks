@@ -55,11 +55,14 @@ type Group = "appearance" | "audio" | "library" | "lyrics" | "downloads";
 export default function Settings({
   scanning,
   messages,
+  original = false,
   onScan,
 }: {
   scanning: boolean;
   /** Scan progress and banners, shared with the Library page. */
   messages: ReactNode;
+  /** The device plays in Original, see SoundMode. */
+  original?: boolean;
   onScan: () => void;
 }) {
   // `null` until the stored value arrives, so the switch never flashes the
@@ -358,7 +361,7 @@ export default function Settings({
           <Row
             id="set-device"
             title="Output device"
-            note="The list is read each time you open this page, so a device you just plugged in is here."
+            note="The list is read each time you open this page, so a device you just plugged in is here. Each device remembers whether it plays in Original or Adjusted, which you choose in the Sound panel."
           >
             {/* Disabled only until the stored choice arrives, so the control
                 never flashes "System default" over a saved device. Never
@@ -382,16 +385,27 @@ export default function Settings({
           <Row
             id="set-exclusive"
             title="Exclusive mode"
-            note="Gives Iwaks the device to itself, so other apps are silent. The equalizer, ReplayGain and volume still change the sound. Turning this off hands the device back straight away."
+            note={
+              original
+                ? "Original always uses exclusive mode. This setting is for Adjusted."
+                : "Gives Iwaks the device to itself, so other apps are silent. The equalizer, ReplayGain and volume still change the sound. Turning this off hands the device back straight away."
+            }
           >
-            <Switch labelledBy="set-exclusive" on={exclusive} onChange={toggleExclusive} />
+            <Switch
+              labelledBy="set-exclusive"
+              on={original || exclusive}
+              disabled={original}
+              onChange={toggleExclusive}
+            />
           </Row>
           <Row
             id="set-crossfade"
             title="Crossfade"
             note={
               "Overlaps the end of one song with the start of the next. Playback is not gapless while this is on." +
-              (exclusive
+              (original
+                ? " It waits while your device plays in Original."
+                : exclusive
                 ? " Exclusive mode is on, so crossfade stays inactive until you turn it off."
                 : " It does not work together with exclusive mode.")
             }

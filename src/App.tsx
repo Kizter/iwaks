@@ -1111,6 +1111,7 @@ function App() {
           <Settings
             scanning={scanning || adding}
             messages={messages}
+            original={playerState?.soundMode === "original"}
             onScan={() => void onScan()}
           />
         ) : view.kind === "repo" ? (

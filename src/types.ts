@@ -102,6 +102,28 @@ export interface PlayerState {
   prefetched: boolean;
   /** What could not be played since the user last chose something. */
   failure: PlayFailure | null;
+  soundMode: SoundMode;
+  /** Whether the file reaches the device unchanged. Only in Original. */
+  signal: Signal | null;
+}
+
+/** Mirrors iwaks_player::SoundMode. */
+export type SoundMode = "adjusted" | "original";
+
+/** Mirrors iwaks_player::Signal. */
+export type Signal =
+  | { kind: "bitPerfect"; rate: number; bits: number }
+  | { kind: "converted"; rate: number; bits: number; channels: number }
+  | { kind: "lossy" }
+  | { kind: "unconfirmed" };
+
+/** What turning on Original would mean for the chosen device. */
+export interface OriginalPreview {
+  /** Why it is not possible. */
+  refusal: "noDevice" | "bluetooth" | "notConnected" | null;
+  bus: "usb" | "bluetooth" | "other" | "unknown";
+  hardwareVolume: boolean;
+  louderDb: number;
 }
 
 /** Mirrors iwaks_player::PlayFailure (serde camelCase). */
@@ -112,6 +134,8 @@ export interface PlayFailure {
   count: number;
   /** The audio output is the problem, not the song. */
   output: boolean;
+  /** Second at which playback stopped. */
+  position: number;
 }
 
 /** Mirrors iwaks_player::ReplayGainMode (serde lowercase; mpv: no|track|album). */

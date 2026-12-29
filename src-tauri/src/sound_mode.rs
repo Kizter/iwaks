@@ -221,6 +221,8 @@ impl SoundOutput {
                 });
             }
         }
+        // Known from now on, even if Iwaks does not close properly.
+        remember_level(lowered.as_ref(), db_path);
         done
     }
 
