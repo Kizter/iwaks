@@ -88,8 +88,10 @@ function Flyout({
 
   useEffect(() => {
     if (!open) return;
-    const first = (what: string) => box.current!.querySelector<HTMLElement>(`${what}:enabled`);
-    (first("input") ?? first("button"))?.focus();
+    // The volume takes it itself.
+    if (!box.current?.contains(document.activeElement)) {
+      box.current?.querySelector<HTMLElement>("button")?.focus();
+    }
     const onPress = (e: PointerEvent) => {
       if (!box.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -198,7 +200,7 @@ function Volume({ state }: { state: PlayerState | null }) {
             icon={icon}
             onClick={() => void attempt(playerToggleMute)}
           />
-          <VolumeSlider state={state} />
+          <VolumeSlider state={state} takeFocus />
         </>
       )}
     </Flyout>

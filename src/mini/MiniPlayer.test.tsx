@@ -120,6 +120,22 @@ describe("mini player", () => {
     expect(screen.getByRole("slider", { name: "Seek" })).toBeDisabled();
   });
 
+  it("scrolls the artist and album only when they do not fit", async () => {
+    const width = vi.spyOn(Element.prototype, "getBoundingClientRect");
+    width.mockImplementation(function (this: Element) {
+      return { width: this.className === "marquee-text" ? 300 : 200 } as DOMRect;
+    });
+    await start();
+    const line = () => document.querySelector<HTMLElement>(".marquee")!;
+    expect(line().dataset).toMatchObject({ moving: "true", running: "true" });
+    push({ ...playing, paused: true });
+    expect(line().dataset.running).toBe("false");
+    width.mockReturnValue({ width: 200 } as DOMRect);
+    push({ ...playing, current: { ...track, album: null } });
+    expect(line().dataset.moving).toBe("false");
+    expect(line()).toHaveTextContent(/^Crayon Case$/);
+  });
+
   it("seeks once on release without moving the window", async () => {
     await start();
     const seek = screen.getByRole("slider", { name: "Seek" });
@@ -165,6 +181,7 @@ describe("mini player", () => {
     await click("Volume");
     const volume = await screen.findByRole("slider", { name: "Volume of your device" });
     await waitFor(() => expect(volume).toHaveValue("40"));
+    expect(volume).toHaveFocus();
     fireEvent.change(volume, { target: { value: "35" } });
     fireEvent.pointerUp(volume);
     expect(api.setDeviceVolume).toHaveBeenCalledWith(35, "dac");

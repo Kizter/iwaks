@@ -270,6 +270,17 @@ Alpha-ramp aksen `--ink-a07/a09/a10/a12/a15/a16/a18/a20/a35/a45` via `color-mix(
 - **Impor** (`eq_import.rs`) menjalankan preset persis seperti ditulis atau menolaknya dengan nomor baris. `GraphicEQ`, konvolusi, dan kurva kiri/kanan terpisah tidak didukung.
 - **Penyimpanan** (`src-tauri/src/shapes.rs`): `sound.shapes.v1` per perangkat dan `sound.presets.v1`. Kurva 10 band dan preset lama tetap ditulis dalam format 1.5.0. Pengaman volume Original memakai respons yang sama.
 
+**Amendemen v1.7.0 (mini player ringkas dan kotak):**
+
+- **Backend yang mengatur jendela.** `src-tauri/src/mini.rs` menghitung posisi dan ukuran tanpa efek samping; `mini_window.rs` menerapkannya. Halaman hanya meminta bentuk atau panel. Ukuran disimpan dalam px CSS di setting `mini.window.v1`, posisinya dalam piksel layar.
+- **Skala halaman = skala layar × "Text size" Windows.** WebView2 memperbesar halaman dengan keduanya, sedangkan Tauri hanya melaporkan skala layar.
+- **Jendela ringkas memanjang selama lirik, antrean, atau daftar playlist terbuka**, ke atas kalau di bawah tidak cukup, lalu kembali persis ke tempatnya. Ini menggantikan keputusan M4 bahwa ukurannya tetap; disetujui pengguna untuk 1.7.0. Bentuk kotak tidak berubah ukuran.
+- **Posisi dan ukuran sekaligus lewat `SetWindowPos`**, supaya jendela yang tumbuh ke atas tidak melompat. Ukuran dirapikan setelah tombol mouse dilepas.
+- **Teks di atas cover** memakai warna sendiri (`--on-art`, `--art-scrim`), sama di kedua tema. Kontras terendah yang terukur 5,03:1, pada cover putih polos.
+- **Antrean:** klik memutar lagu tanpa mengubah urutan (`play_queue_at`), di kedua jendela.
+- **`dragDropEnabled: false`** di kedua jendela. Tanpa itu Tauri menahan drag and drop HTML5 di Windows, sehingga urutan antrean tidak bisa digeser dengan mouse. `main.tsx` menolak file yang dijatuhkan ke jendela.
+- **Lirik lagu yang sama di dua jendela** hanya dicari sekali (`LyricsState::turn`).
+
 ## 7. Open Items (bukan blocker)
 
 - Skill `rust-architect` (nanlong) — 21 install, opsional; default pakai tauri-v2 + clean-code.

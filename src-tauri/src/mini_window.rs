@@ -56,7 +56,24 @@ fn warn(what: &str, e: impl std::fmt::Display) {
     );
 }
 
-fn screen(monitor: &Monitor) -> Screen {
+/// "Text size" in the accessibility settings of Windows. WebView2 enlarges the
+/// whole page by it, on top of the scale of the screen.
+#[cfg(windows)]
+fn text_scale() -> f64 {
+    windows::UI::ViewManagement::UISettings::new()
+        .and_then(|settings| settings.TextScaleFactor())
+        .ok()
+        .filter(|factor| (1.0..=2.25).contains(factor))
+        .unwrap_or(1.0)
+}
+
+#[cfg(not(windows))]
+fn text_scale() -> f64 {
+    1.0
+}
+
+/// The scale is the one of the page, `devicePixelRatio`.
+fn screen(monitor: &Monitor, text_scale: f64) -> Screen {
     let area = monitor.work_area();
     Screen {
         area: Rect {
@@ -65,21 +82,22 @@ fn screen(monitor: &Monitor) -> Screen {
             width: area.size.width as i32,
             height: area.size.height as i32,
         },
-        scale: monitor.scale_factor(),
+        scale: monitor.scale_factor() * text_scale,
     }
 }
 
 /// All screens, and the one with the main window.
 fn screens(app: &AppHandle) -> Result<(Vec<Screen>, Screen), String> {
     let main = app.get_webview_window("main").ok_or("no main window")?;
+    let text_scale = text_scale();
     let all: Vec<_> = main
         .available_monitors()
         .map_err(text)?
         .iter()
-        .map(screen)
+        .map(|monitor| screen(monitor, text_scale))
         .collect();
     let home = match main.current_monitor().map_err(text)? {
-        Some(monitor) => screen(&monitor),
+        Some(monitor) => screen(&monitor, text_scale),
         None => *all.first().ok_or("no screen")?,
     };
     Ok((all, home))
@@ -182,11 +200,11 @@ fn open(app: &AppHandle) -> Result<(), String> {
     };
     let window = tauri::WebviewWindowBuilder::new(app, LABEL, tauri::WebviewUrl::App(page.into()))
         .title("Iwaks Mini Player")
-        .inner_size(
-            f64::from(rect.width) / home.scale,
-            f64::from(rect.height) / home.scale,
+        // Its size comes from `place` below.
+        .min_inner_size(
+            mini::MIN_SIZE.0 * text_scale(),
+            mini::MIN_SIZE.1 * text_scale(),
         )
-        .min_inner_size(mini::MIN_SIZE.0, mini::MIN_SIZE.1)
         .resizable(true)
         .maximizable(false)
         .always_on_top(true)

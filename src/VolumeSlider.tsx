@@ -9,7 +9,15 @@ const REFRESH_MS = 1000;
  * The volume of Iwaks, or in Original the volume of the device itself, which
  * leaves the file untouched.
  */
-export function VolumeSlider({ state }: { state: PlayerState | null }) {
+export function VolumeSlider({
+  state,
+  takeFocus = false,
+}: {
+  state: PlayerState | null;
+  /** Focus it as soon as it can be used; the device answers a moment later. */
+  takeFocus?: boolean;
+}) {
+  const slider = useRef<HTMLInputElement>(null);
   const original = state?.soundMode === "original";
   const device = state?.audioDevice ?? "";
   const [draft, setDraft] = useState<number | null>(null);
@@ -48,6 +56,11 @@ export function VolumeSlider({ state }: { state: PlayerState | null }) {
   };
 
   const locked = original && level === null;
+  const usable = !!state && !locked;
+  useEffect(() => {
+    if (takeFocus && usable) slider.current?.focus();
+  }, [takeFocus, usable]);
+
   const title = locked
     ? "Set the volume on your DAC or amplifier"
     : original
@@ -55,13 +68,14 @@ export function VolumeSlider({ state }: { state: PlayerState | null }) {
       : undefined;
   return (
     <input
+      ref={slider}
       type="range"
       className="vol"
       min={0}
       max={100}
       step={1}
       value={draft ?? (original ? (level ?? 100) : (state?.volume ?? 0))}
-      disabled={!state || locked}
+      disabled={!usable}
       title={title}
       aria-label={title ?? "Volume"}
       // The thumb follows the local value during a drag; one call on release.

@@ -13,6 +13,15 @@ import { initTheme } from "./theme";
 // off the OS preference.
 initTheme();
 
+// A file dropped on the window would replace the page.
+for (const type of ["dragover", "drop"] as const) {
+  window.addEventListener(type, (e) => {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "none";
+  });
+}
+
 function Root() {
   // The mini player window loads this same app with `#mini` in the URL.
   const { hash } = window.location;

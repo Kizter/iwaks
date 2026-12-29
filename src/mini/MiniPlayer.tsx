@@ -178,7 +178,7 @@ export function MiniPlayer({ initial = "compact" }: { initial?: MiniShape }) {
         </div>
       </main>
       {panel && state && (
-        <section className={`mini-panel panel-${panel}`} aria-label={TITLES[panel]}>
+        <section className={`mini-panel mini-${panel}`} aria-label={TITLES[panel]}>
           <div className="mini-panel-head">
             <button
               type="button"

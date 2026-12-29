@@ -14,13 +14,13 @@ export function Marquee({ text, running }: { text: string; running: boolean }) {
 
   useLayoutEffect(() => {
     const measure = () => {
-      const needed = copy.current!.scrollWidth;
-      setWidth(needed > box.current!.clientWidth ? needed : null);
+      // Not `scrollWidth`, which is 0 for text in a line.
+      const needed = copy.current!.getBoundingClientRect().width;
+      setWidth(needed > box.current!.getBoundingClientRect().width ? needed : null);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(box.current!);
-    observer.observe(copy.current!);
     return () => observer.disconnect();
   }, [text]);
 

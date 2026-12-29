@@ -122,17 +122,20 @@
   top: 50%;
   left: 0;
   z-index: 2;
+  min-width: 100%;
+  height: calc(100% + 2px);
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 12px 3px 0;
+  padding-right: 12px;
   translate: 0 -50%;
   border-radius: var(--radius-pill);
   background: var(--surface);
   box-shadow: 0 2px 10px var(--shadow-float);
 }
 .mini-flyout input[type="range"].vol {
-  width: 132px;
+  flex: 1;
+  width: 0;
 }
 
 .mini-window {
@@ -167,7 +170,7 @@
   animation: marquee linear infinite;
 }
 [data-moving="true"] .marquee-text {
-  padding-right: 48px; /* GAP in Marquee.tsx */
+  margin-right: 48px; /* GAP in Marquee.tsx */
 }
 [data-running="false"] > .marquee-track {
   animation-play-state: paused;
@@ -219,22 +222,29 @@
   display: flex;
   flex-direction: column;
 }
+.mini-queue .panel-body {
+  overflow: hidden; /* the list inside scrolls */
+}
+.mini-lyrics .lyr-plain {
+  max-height: none;
+  padding: 0 8px;
+}
 .mini .track-row {
   padding: 0 8px;
   gap: 10px;
 }
 
-.mini-sources {
+.mini-source-list {
   min-height: 0;
   padding: 0 8px 8px;
   overflow-y: auto;
 }
-.mini-sources ul {
+.mini-source-list ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.mini-sources button {
+.mini-source-list button {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -248,10 +258,10 @@
   text-align: left;
   cursor: pointer;
 }
-.mini-sources button:hover {
+.mini-source-list button:hover {
   background: var(--mint);
 }
-.mini-sources button:focus-visible {
+.mini-source-list button:focus-visible {
   outline-offset: -2px;
 }
 .mini-source-name {
@@ -304,7 +314,7 @@
 }
 .mini-blur .cover {
   filter: blur(24px);
-  scale: 1.2;
+  scale: 1.6; /* the soft edges of the blur stay outside */
 }
 .mini-blur::after {
   content: "";
@@ -347,7 +357,7 @@
     animation: none;
   }
   [data-moving="true"] .marquee-text {
-    padding: 0;
+    margin: 0;
   }
   .marquee-text[aria-hidden] {
     display: none;

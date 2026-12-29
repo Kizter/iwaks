@@ -32,7 +32,7 @@ export function Sources({ onPlayed }: { onPlayed: () => void }) {
   };
 
   return (
-    <div className="mini-sources">
+    <div className="mini-source-list">
       {error && (
         <p className="panel-note error" role="alert">
           {error}
