@@ -34,8 +34,9 @@ fn bare_player(thread: Option<JoinHandle<()>>, pump_thread: Option<ThreadId>) ->
             queue_version: 1,
             speed: 1.0,
             sleep_remaining: None,
-            eq_preamp: 0.0,
-            eq: vec![0.0; EQ_BANDS.len()],
+            shape: Shape::default(),
+            headroom_db: 0.0,
+            shape_failed: false,
             replaygain: ReplayGainMode::Track,
             audio_device: String::new(),
             prefetched: false,
@@ -50,7 +51,8 @@ fn bare_player(thread: Option<JoinHandle<()>>, pump_thread: Option<ThreadId>) ->
         sink: Mutex::new(None),
         commands: Mutex::new(VecDeque::new()),
         sleep_deadline: Mutex::new(None),
-        eq: Mutex::new(EqSettings::default()),
+        shape: Mutex::new(Shape::default()),
+        effects: Mutex::new(Effects::default()),
         replaygain: Mutex::new(ReplayGainMode::Track),
         speed: Mutex::new(1.0),
         exclusive: AtomicBool::new(false),
@@ -530,39 +532,6 @@ fn sleep_timer_cancelled_keeps_playing() {
 // ---- EQ + ReplayGain (slice 2) ----
 
 #[test]
-fn eq_af_chain_flat_is_none() {
-    assert_eq!(eq_af_chain(0.0, &[0.0; EQ_BANDS.len()]), None);
-    // Sub-0.05 dB values round to flat.
-    assert_eq!(eq_af_chain(0.04, &[0.01; EQ_BANDS.len()]), None);
-}
-
-#[test]
-fn eq_af_chain_builds_lavfi_graph() {
-    let mut gains = [0.0; EQ_BANDS.len()];
-    gains[5] = 2.0; // 1 kHz band
-    let chain = eq_af_chain(3.0, &gains).expect("non-flat gains produce a chain");
-    assert!(chain.starts_with("lavfi=["));
-    assert!(chain.contains("equalizer=f=1000:t=o:w=1:g=2"));
-    assert!(chain.ends_with("volume=volume=3dB]"), "preamp applied last");
-    assert_eq!(
-        chain.matches("equalizer=").count(),
-        1,
-        "only the boosted band is included"
-    );
-}
-
-#[test]
-fn eq_af_chain_clamps_and_rounds() {
-    let mut gains = [0.0; EQ_BANDS.len()];
-    gains[0] = 99.0;
-    gains[1] = -0.04; // rounds to 0 dB → excluded
-    let chain = eq_af_chain(-99.0, &gains).expect("chain for out-of-range preamp");
-    assert!(chain.contains("equalizer=f=31:t=o:w=1:g=12"));
-    assert!(chain.contains("volume=volume=-12dB"));
-    assert!(!chain.contains("f=62"), "sub-0.05 band is dropped");
-}
-
-#[test]
 fn replaygain_mode_roundtrip() {
     if !have_libmpv() {
         return;
@@ -586,62 +555,6 @@ fn replaygain_mode_roundtrip() {
     .expect("switches to Off");
     player.shutdown();
 }
-
-#[test]
-fn eq_applies_filter_and_clears_without_breaking_playback() {
-    if !have_libmpv() {
-        return;
-    }
-    let a = test_dir("eq").join("a.wav");
-    write_wav(&a, 2.0);
-    let tracks = vec![track(a.to_str().unwrap(), "A", 2.0)];
-
-    let player = start_player();
-    player.play_tracks(tracks, 0);
-    wait_for(&player, Duration::from_secs(5), |s| {
-        !s.paused && s.duration > 0.2
-    })
-    .expect("starts playing");
-
-    // Boost band 5 (1 kHz) + preamp, plus out-of-range values to prove
-    // clamping and padding happen.
-    let mut gains = vec![0.0; EQ_BANDS.len()];
-    gains[5] = 2.5;
-    player.set_eq(99.0, gains);
-    wait_for(&player, Duration::from_secs(2), |s| {
-        s.eq_preamp == 12.0 && s.eq[5] == 2.5
-    })
-    .expect("EQ stored with clamped preamp");
-
-    // A short (2 s) gain array is padded with zeros to 10 bands.
-    player.set_eq(0.0, vec![1.0, -2.0]);
-    wait_for(&player, Duration::from_secs(2), |s| {
-        s.eq_preamp == 0.0 && s.eq.len() == EQ_BANDS.len() && s.eq[1] == -2.0 && s.eq[9] == 0.0
-    })
-    .expect("padded to 10 bands");
-
-    // Playback keeps advancing while the filter chain is active…
-    let base = player.snapshot().position;
-    wait_for(&player, Duration::from_secs(2), |s| {
-        s.position > base + 0.25
-    })
-    .expect("position advances with the lavfi chain");
-
-    // …and survives clearing back to flat (`set af ""`).
-    player.set_eq(0.0, vec![0.0; EQ_BANDS.len()]);
-    wait_for(&player, Duration::from_secs(2), |s| {
-        s.eq.iter().all(|g| *g == 0.0) && s.eq_preamp == 0.0
-    })
-    .expect("EQ reset to flat");
-    let base = player.snapshot().position;
-    wait_for(&player, Duration::from_secs(2), |s| {
-        !s.paused && s.position > base + 0.25
-    })
-    .expect("playback intact after clearing the chain");
-    player.shutdown();
-}
-
-// ---- session queue: order read + manual reorder (M4 slice 2) ----
 
 #[test]
 fn reorder_queue_changes_upcoming_order_without_touching_playback() {
@@ -1264,7 +1177,7 @@ fn a_prefetched_core_is_given_the_current_eq() {
     // A real (non-flat) curve, so "same EQ as the audible core" is a
     // statement about content rather than two empty strings.
     let gains = vec![4.0, 3.0, 1.0, -1.0, -2.0, -1.0, 1.0, 3.0, 4.0, 4.0];
-    player.set_eq(-2.0, gains.clone());
+    player.set_shape(&Shape::from_ten_bands(-2.0, &gains));
     player.set_crossfade(Crossfade {
         enabled: true,
         seconds: DEFAULT_CROSSFADE_SECONDS,
@@ -1272,18 +1185,20 @@ fn a_prefetched_core_is_given_the_current_eq() {
     player.play_tracks(tracks, 0);
 
     wait_for(&player, Duration::from_secs(10), |s| s.prefetched).expect("prefetched");
-    let applied = player
-        .engine
-        .lock()
-        .unwrap()
-        .idle_af()
-        .expect("a prefetched core has an af chain")
-        .to_string();
-    assert_eq!(
-        applied,
-        eq_af_chain(-2.0, &gains).expect("the chain we asked for"),
-        "the incoming track is filtered exactly like the current one"
-    );
+    let idle = player.engine.lock().unwrap().live_slots();
+    assert_eq!(idle.len(), 2);
+    let text = |slot| {
+        player
+            .engine
+            .lock()
+            .unwrap()
+            .core(slot)
+            .unwrap()
+            .get_string("af")
+            .unwrap()
+    };
+    assert!(text(1).contains("equalizer@b9"), "{}", text(1));
+    assert_eq!(text(0), text(1), "the incoming track is filtered alike");
     player.shutdown();
 }
 
@@ -1816,7 +1731,7 @@ fn original_does_not_change_the_users_choices() {
     let player = start_player();
     player.set_speed(1.25);
     player.set_replaygain(ReplayGainMode::Album);
-    player.set_eq(-2.0, vec![3.0; 10]);
+    player.set_shape(&Shape::from_ten_bands(-2.0, &[3.0; 10]));
     player.set_volume(40);
     player.play_tracks(vec![stereo(&dir, "a", 44_100, 16, 20.0)], 0);
     let before = wait_for(&player, SOON, |s| s.position > 0.3).expect("plays");
@@ -1827,8 +1742,8 @@ fn original_does_not_change_the_users_choices() {
     assert_eq!(s.sound_mode, SoundMode::Original);
     assert!(s.paused, "waits for the user");
     assert_eq!(
-        (s.speed, s.replaygain, s.volume, &s.eq, s.eq_preamp),
-        (1.25, ReplayGainMode::Album, 40, &before.eq, -2.0)
+        (s.speed, s.replaygain, s.volume, &s.shape),
+        (1.25, ReplayGainMode::Album, 40, &before.shape)
     );
     assert_eq!(mpv_value(&player, "speed"), "1.000000");
     assert_eq!(mpv_value(&player, "replaygain"), "no");
@@ -2020,6 +1935,7 @@ fn a_switch_nobody_waits_for_never_happens() {
     player.push(Cmd::SetOutput {
         device: String::new(),
         mode: SoundMode::Original,
+        shape: None,
         claimed: Arc::new(AtomicBool::new(true)),
         reply: tx,
     });
@@ -2058,4 +1974,294 @@ fn a_song_that_is_not_open_yet_is_where_it_will_start() {
     player.sync();
     assert_eq!(player.snapshot().position, 42.0);
     player.shutdown();
+}
+
+// ---- sound settings while playing ----
+
+fn curve(gain: f64) -> Shape {
+    Shape {
+        headroom: false,
+        ..Shape::from_ten_bands(0.0, &[gain; 10])
+    }
+}
+
+/// A steady 1 kHz tone, stereo, 16 bits.
+fn tone(dir: &Path, name: &str, rate: u32, seconds: f64) -> Track {
+    let track = stereo(dir, name, rate, 16, seconds);
+    let mut wav = std::fs::read(&track.path).unwrap();
+    for (i, frame) in wav[44..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let at = i as f64 / f64::from(rate) * 1_000.0 * std::f64::consts::TAU;
+        let v = ((at.sin() * 3_000.0) as i16).to_le_bytes();
+        *frame = [v[0], v[1], v[0], v[1]];
+    }
+    std::fs::write(&track.path, wav).unwrap();
+    track
+}
+
+fn settled(player: &Player) -> bool {
+    !player.is_dipping() && !player.is_gliding()
+}
+
+fn text(player: &Player) -> String {
+    mpv_value(player, "af")
+}
+
+#[test]
+fn a_moved_slider_does_not_build_a_new_chain() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("shape-slider");
+    let player = start_player();
+    player.set_shape(&curve(1.0));
+    player.play_tracks(vec![tone(&dir, "a", 44_100, 30.0)], 0);
+    wait_for(&player, SOON, |s| s.position > 0.4).expect("plays");
+    let first = text(&player);
+    player.set_shape(&curve(6.0));
+    wait_for(&player, SOON, |s| s.shape == curve(6.0) && settled(&player)).expect("there");
+    assert_eq!(text(&player), first);
+    assert!(!player.text_is_current(0));
+
+    // libmpv forgets commands in a seek, so the text has to be new by then.
+    player.seek(10.0);
+    wait_for(&player, SOON, |s| s.position > 10.2).expect("goes on");
+    assert!(text(&player).contains("g=6.000"));
+    assert!(player.text_is_current(0));
+    assert!(!player.snapshot().shape_failed);
+    player.shutdown();
+}
+
+#[test]
+fn a_new_stage_comes_behind_a_dip_and_the_volume_returns() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("shape-dip");
+    let player = start_player();
+    player.set_volume(70);
+    player.play_tracks(vec![tone(&dir, "a", 44_100, 30.0)], 0);
+    wait_for(&player, SOON, |s| s.position > 0.4).expect("plays");
+    assert_eq!(text(&player), "");
+    player.set_shape(&curve(3.0));
+    let dip = wait_for(&player, SOON, |_| player.is_dipping()).expect("dips");
+    assert_eq!(dip.volume, 70, "the user's volume does not move");
+    wait_for(&player, SOON, |_| settled(&player)).expect("over");
+    assert!(text(&player).contains("g=3.000"));
+    player.sync();
+    assert_eq!(player.api().get_double("volume"), Ok(70.0));
+
+    // Paused there is nothing to hide.
+    player.toggle_play();
+    wait_for(&player, SOON, |s| s.paused).expect("paused");
+    player.set_shape(&Shape {
+        limiter: true,
+        ..curve(3.0)
+    });
+    player.sync();
+    assert!(text(&player).contains("alimiter@lim") && settled(&player));
+    player.shutdown();
+}
+
+#[test]
+fn flat_again_has_no_chain_from_the_next_song_on() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("shape-flat");
+    let player = start_player();
+    player.set_shape(&curve(3.0));
+    let songs = vec![tone(&dir, "a", 44_100, 20.0), tone(&dir, "b", 44_100, 20.0)];
+    player.play_tracks(songs, 0);
+    wait_for(&player, SOON, |s| s.position > 0.4).expect("plays");
+    player.set_shape(&Shape::default());
+    wait_for(&player, SOON, |s| {
+        s.shape == Shape::default() && settled(&player)
+    })
+    .expect("flat");
+    assert!(!text(&player).is_empty());
+    player.next();
+    wait_for(&player, SOON, |s| s.index == Some(1) && s.position > 0.2).expect("next");
+    assert_eq!(text(&player), "");
+    player.shutdown();
+}
+
+/// In 1.5.0 the 16 kHz band made a 32 kHz song silent.
+#[test]
+fn songs_with_a_low_sample_rate_play_with_every_band() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("shape-rates");
+    let player = start_player();
+    player.set_shape(&Shape {
+        gains: [(31, vec![4.0; 31])].into(),
+        bands: 31,
+        treble: 3.0,
+        ..Shape::default()
+    });
+    for rate in [8_000, 22_050, 32_000] {
+        // The library can be wrong or know nothing.
+        for known in [Some(i64::from(rate)), None] {
+            let song = Track {
+                sample_rate: known,
+                ..tone(&dir, "low", rate, 20.0)
+            };
+            player.play_tracks(vec![song], 0);
+            std::thread::sleep(Duration::from_millis(1_500));
+            let s = wait_for(&player, SOON, |s| s.position > 0.5 && settled(&player)).unwrap();
+            assert!(!s.shape_failed, "{rate} {known:?}");
+            assert!(player
+                .api()
+                .command(&["af-command", "shape", "volume", "0dB", "volume@gain"])
+                .is_ok());
+            assert!(!text(&player).contains("f=20000"));
+        }
+    }
+    player.shutdown();
+}
+
+#[test]
+fn a_chain_that_cannot_be_built_is_reported_and_taken_out() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("shape-broken");
+    let player = start_player();
+    player.set_shape(&curve(3.0));
+    player.play_tracks(vec![tone(&dir, "a", 44_100, 30.0)], 0);
+    wait_for(&player, SOON, |s| s.position > 0.4).expect("plays");
+    // Stands for anything FFmpeg may refuse once the song is known.
+    let broken = "@shape:lavfi=[equalizer@b0=f=90000:t=o:w=1:g=1]";
+    player.api().command(&["set", "af", broken]).unwrap();
+    let s = wait_for(&player, SOON, |s| s.shape_failed).expect("noticed");
+    assert_eq!(s.shape, curve(3.0), "still what the user wants");
+    assert_eq!(text(&player), "");
+    player.set_shape(&curve(4.0));
+    wait_for(&player, SOON, |s| !s.shape_failed && settled(&player)).expect("tried again");
+    assert!(text(&player).contains("g=4.000"));
+    player.shutdown();
+}
+
+#[test]
+fn both_songs_of_a_crossfade_follow_a_slider() {
+    if !have_libmpv() {
+        return;
+    }
+    let (_dirs, tracks) = crossfade_fixture("shape-fade", 6.0);
+    let player = start_player();
+    player.set_shape(&curve(2.0));
+    player.set_crossfade(Crossfade {
+        enabled: true,
+        seconds: DEFAULT_CROSSFADE_SECONDS,
+    });
+    player.play_tracks(tracks, 0);
+    wait_for(&player, Duration::from_secs(10), |s| s.prefetched).expect("prefetched");
+    player.set_shape(&curve(5.0));
+    wait_for(&player, SOON, |_| player.is_gliding()).expect("moves");
+    wait_for(&player, SOON, |_| !player.is_gliding()).expect("there");
+    for slot in 0..2 {
+        assert!(!player.text_is_current(slot), "{slot} went along");
+    }
+    player.shutdown();
+}
+
+#[test]
+fn a_device_brings_its_own_sound() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("shape-device");
+    let player = start_player();
+    player.set_shape(&curve(3.0));
+    player.play_tracks(vec![tone(&dir, "a", 44_100, 30.0)], 0);
+    wait_for(&player, SOON, |s| s.position > 0.4).expect("plays");
+    player
+        .set_output_with("", SoundMode::Adjusted, Some(&curve(-4.0)))
+        .unwrap();
+    assert_eq!(player.snapshot().shape, curve(-4.0));
+    assert!(text(&player).contains("g=-4.000"), "at once");
+    player.set_output("", SoundMode::Original).unwrap();
+    assert_eq!(text(&player), "");
+    assert_eq!(player.snapshot().shape, curve(-4.0), "kept");
+    player.shutdown();
+}
+
+/// Runs a click through the real chain and compares what comes out with what
+/// [`Filters::response_at`] says.
+#[test]
+fn the_formulas_match_what_libmpv_plays() {
+    if !have_libmpv() {
+        return;
+    }
+    let dir = test_dir("shape-response");
+    let out = dir.join("out.wav");
+    let wide = |count: usize| Shape {
+        bands: count,
+        gains: [(count, (0..count).map(|i| [6.0, -4.0, 2.5][i % 3]).collect())].into(),
+        bass: 4.0,
+        treble: -5.0,
+        preamp: -3.0,
+        ..Shape::default()
+    };
+    for (rate, count) in [
+        (44_100, 10),
+        (48_000, 5),
+        (48_000, 15),
+        (96_000, 31),
+        (32_000, 31),
+    ] {
+        let song = stereo(&dir, "click", rate, 16, 2.0);
+        let mut wav = std::fs::read(&song.path).unwrap();
+        for at in [44 + 4_000, 44 + 4_002] {
+            wav[at..at + 2].copy_from_slice(&16_384i16.to_le_bytes());
+        }
+        std::fs::write(&song.path, wav).unwrap();
+
+        let filters = wide(count).filters(Format {
+            rate: rate.into(),
+            channels: 2,
+        });
+        let core = Mpv::new().unwrap();
+        for (key, value) in [
+            ("vo", "null"),
+            ("ao", "pcm"),
+            ("ao-pcm-file", out.to_str().unwrap()),
+            ("audio-format", "float"),
+            ("af", &filters.chain()),
+        ] {
+            core.set_option(key, value).unwrap();
+        }
+        core.initialize().unwrap();
+        core.command(&["loadfile", &song.path]).unwrap();
+        while !matches!(core.wait_event(5.0), Some(MpvEvent::EndFile(_)) | None) {}
+        drop(core);
+
+        let wav = std::fs::read(&out).unwrap();
+        let data = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
+        let left: Vec<f64> = wav[data..]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|f| f64::from(f32::from_le_bytes([f[0], f[1], f[2], f[3]])))
+            .collect();
+        for step in 0..40 {
+            let freq = 40.0 * (15_000f64 / 40.0).powf(f64::from(step) / 39.0);
+            if freq > f64::from(rate) * 0.45 {
+                continue;
+            }
+            let w = std::f64::consts::TAU * freq / f64::from(rate);
+            let (re, im) = left
+                .iter()
+                .enumerate()
+                .fold((0.0, 0.0), |(re, im), (i, v)| {
+                    (re + v * (w * i as f64).cos(), im + v * (w * i as f64).sin())
+                });
+            let heard = 20.0 * (f64::hypot(re, im) / 0.5).log10();
+            let said = filters.response_at(freq, rate.into());
+            assert!(
+                (heard - said).abs() < 0.1,
+                "{rate} {count} {freq:.0} Hz: {heard} {said}"
+            );
+        }
+    }
 }

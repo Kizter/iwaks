@@ -9,6 +9,7 @@ pub mod ffi;
 pub mod output;
 pub mod player;
 pub mod queue;
+pub mod shape;
 
 pub use engine::Engine;
 pub use output::{volume_db, Signal, SoundMode};
@@ -17,3 +18,4 @@ pub use player::{
     DEFAULT_CROSSFADE_SECONDS,
 };
 pub use queue::RepeatMode;
+pub use shape::Shape;

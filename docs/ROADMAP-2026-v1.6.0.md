@@ -2,7 +2,7 @@
 title: "Roadmap v1.6.0: equalizer, tone, dynamics and preset import"
 labels: ["roadmap", "enhancement", "priority:P1"]
 milestone: "v1.6.0"
-status: "waiting for approval"
+status: "approved 2026-12-29"
 ---
 
 # Iwaks 1.6.0 Implementation Plan
@@ -38,6 +38,9 @@ Measured on 2026-12-29 with the libmpv that Iwaks ships, rendered to a file.
 | `equalizer`, `lowshelf`, `highshelf`, `volume`, `stereotools`, `acompressor` and `alimiter` all exist and take commands while playing | No other filter library is needed |
 | A command reaches a filter only through its full name, for example `equalizer@b1` | Every filter gets a name |
 | Changing a band by up to 6 dB at once leaves no click. Changing preamp or balance at once does | Preamp and balance move in small steps |
+| Noise a change makes above a 200 Hz tone: steady -85 dB, 12 dB on a band or the bass in steps -84 dB, on the treble -70 dB, on the preamp -39 dB in steps and -23 dB at once | Preamp steps are as small as those of the volume slider |
+| A seek or a new song builds the chain from its text again, and what commands changed is lost | The text is renewed before a seek and a song, and values are sent again on every tick |
+| A command to a chain that FFmpeg refused gives an error | Iwaks notices it and says so |
 | On a 16-bit song the present chain strays up to 1.4 dB from its curve in a very quiet test signal. With `aformat=sample_fmts=dblp` first, 0.005 dB | The chain starts with `aformat` |
 | All bands at 0 change the sound by less than 1e-11 | Unused bands may stay in the chain |
 | All bands at +6 dB add up to +8.8 dB (5 bands) and +10.3 dB (31 bands) | Headroom comes from the whole curve, not from the highest slider |
