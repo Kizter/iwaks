@@ -2,8 +2,8 @@
 //!
 //! [`start`] spawns a single driver thread that owns a [`Client`] state
 //! machine and a [`Transport`] (the Windows named pipe). It consumes
-//! [`NowPlaying`] events from a channel, dedupes by track *content* (position
-//! ticks do not re-send), and reconnects with backoff — all behaviours that
+//! [`NowPlaying`] events from a channel, dedupes them (position ticks do not
+//! re-send, a jump in the song does), and reconnects with backoff — all behaviours that
 //! are unit-tested at the [`Client`] level and end-to-end below with a
 //! scripted transport.
 
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::client::{Client, Effect, Event, Phase, Transport};
 use crate::pipe::NamedPipe;
-use crate::protocol::{Activity, Timestamps, FIELD_LIMIT, OP_CLOSE};
+use crate::protocol::{Activity, Timestamps, OP_CLOSE};
 
 /// What the user is listening to right now (player-agnostic — the Tauri
 /// layer converts its own state into this).
@@ -23,8 +23,12 @@ pub struct NowPlaying {
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
-    /// Position in the track, in seconds (used to anchor the elapsed timer).
+    /// Position in the track, in seconds.
     pub position_secs: f64,
+    /// Length of the track in seconds; 0 when it is not known.
+    pub duration_secs: f64,
+    /// How fast it really plays, 1 is normal.
+    pub speed: f64,
     pub playing: bool,
     /// Album art as a URL Discord's servers can fetch, when one was resolved.
     /// `None` keeps the app logo as the card image. This crate never resolves
@@ -32,15 +36,23 @@ pub struct NowPlaying {
     pub cover_url: Option<String>,
 }
 
-/// App name shown next to the track title.
+/// Heading of the card: "Listening to Iwaks".
 const APP_NAME: &str = "Iwaks";
 
-/// Appended to the track title so the member-list line reads
-/// "<judul> - Iwaks".
-const TITLE_SUFFIX: &str = " - Iwaks";
+/// Portal asset key used when `IWAKS_DISCORD_ASSET_KEY` is unset. The portal
+/// added the end of the name itself.
+const DEFAULT_ASSET_KEY: &str = "iwaks-mark-bqwovey0";
 
-/// Portal asset key used when `IWAKS_DISCORD_ASSET_KEY` is unset.
-const DEFAULT_ASSET_KEY: &str = "logo";
+/// The time on the card may be this many seconds off before it is sent again.
+const TIME_TOLERANCE: u64 = 2;
+
+/// Discord takes this many activities in [`WINDOW`]. What comes sooner waits.
+const MOST_SENT: usize = 5;
+const WINDOW: Duration = Duration::from_secs(20);
+
+/// Shortest pause between two activities that correct only the time, so that
+/// seeking around leaves room for a pause or another song.
+const TIME_RESEND: Duration = Duration::from_secs(5);
 
 /// Image asset keys, resolved by Discord against the Rich Presence assets
 /// uploaded in the Developer Portal.
@@ -131,9 +143,9 @@ fn run_with_transport(
     let mut effects: VecDeque<Effect> = client.on_event(Event::Timer).into();
     let mut wait_until: Option<Instant> = None;
     let mut last_phase = client.phase();
-    // Content identity of the activity last sent — position ticks are
-    // ignored so a playing track does not re-send 10×/s.
-    let mut last_key: Option<String> = None;
+    // What Discord should show now, and what it was given.
+    let mut wanted: Option<Card> = None;
+    let mut pace = Pace::default();
 
     loop {
         // (1) Carry out effects; they may schedule more (connect → handshake
@@ -185,6 +197,12 @@ fn run_with_transport(
                             ),
                         );
                     }
+                    if cfg!(debug_assertions) && frame.payload.contains("\"evt\":\"ERROR\"") {
+                        iwaks_log::line(
+                            iwaks_log::Level::Debug,
+                            &format!("discord presence: refused: {}", frame.payload),
+                        );
+                    }
                     effects.extend(client.on_event(Event::Frame(frame)));
                 }
                 Ok(None) => {}
@@ -216,22 +234,19 @@ fn run_with_transport(
             None => MAX_IDLE,
         };
         match rx.recv_timeout(idle) {
-            Ok(None) => {
-                if last_key.is_some() {
-                    effects.extend(client.set_activity(None));
-                    last_key = None;
-                }
-            }
-            Ok(Some(np)) => {
-                let key = content_key(&np);
-                if last_key.as_deref() != Some(key.as_str()) {
-                    let activity = activity_for(&np, unix_now(), &assets);
-                    effects.extend(client.set_activity(Some(activity)));
-                    last_key = Some(key);
-                }
+            Ok(first) => {
+                // Only the newest counts: the time of an older one is off.
+                let newest = rx.try_iter().last().unwrap_or(first);
+                wanted = newest.map(|np| Card::new(&np, unix_now(), &assets));
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return, // app shutting down
+        }
+        // Checked every round, so what had to wait goes out later. Until Discord
+        // is there the client only keeps it, which costs nothing.
+        let ready = client.phase() == Phase::Ready;
+        if pace.take(&wanted, ready, Instant::now()) {
+            effects.extend(client.set_activity(wanted.as_ref().map(|card| card.activity.clone())));
         }
 
         // (5) Diagnostics: log connection-phase transitions once each.
@@ -260,8 +275,95 @@ fn log_phase_change(before: Phase, after: Phase) {
     );
 }
 
-/// Content identity: position and timestamps are deliberately excluded so
-/// steady playback does not resend the activity for every state tick. The
+/// An activity and what it takes to tell it from the next one.
+#[derive(Clone)]
+struct Card {
+    key: String,
+    activity: Activity,
+}
+
+impl Card {
+    fn new(np: &NowPlaying, now: u64, assets: &AssetKeys) -> Self {
+        Self {
+            key: content_key(np),
+            activity: activity_for(np, timeline(np, now), assets),
+        }
+    }
+}
+
+/// Decides when Discord gets a card.
+#[derive(Default)]
+struct Pace {
+    sent: Option<Card>,
+    /// When the last ones went out, oldest first.
+    times: VecDeque<Instant>,
+    /// When the last one went out, if it only corrected the time.
+    corrected: Option<Instant>,
+}
+
+impl Pace {
+    /// Whether to send `wanted` now. It then counts as sent.
+    fn take(&mut self, wanted: &Option<Card>, ready: bool, now: Instant) -> bool {
+        let recent = |at: &Instant, span| now.duration_since(*at) < span;
+        let only_time = match (wanted, &self.sent) {
+            (None, None) => return false,
+            (Some(new), Some(old)) if new.key == old.key => {
+                if !moved(
+                    new.activity.timestamps.as_ref(),
+                    old.activity.timestamps.as_ref(),
+                ) {
+                    return false;
+                }
+                true
+            }
+            _ => false,
+        };
+        if ready {
+            while self.times.front().is_some_and(|at| !recent(at, WINDOW)) {
+                self.times.pop_front();
+            }
+            let too_soon = only_time && self.corrected.is_some_and(|at| recent(&at, TIME_RESEND));
+            if too_soon || self.times.len() >= MOST_SENT {
+                return false;
+            }
+            self.times.push_back(now);
+            self.corrected = only_time.then_some(now);
+        }
+        self.sent = wanted.clone();
+        true
+    }
+}
+
+/// Whether the times are too far apart to leave them (seek, speed, repeat, a
+/// stall).
+fn moved(a: Option<&Timestamps>, b: Option<&Timestamps>) -> bool {
+    let off = |a: Option<u64>, b: Option<u64>| match (a, b) {
+        (Some(a), Some(b)) => a.abs_diff(b) >= TIME_TOLERANCE,
+        (a, b) => a != b,
+    };
+    match (a, b) {
+        (Some(a), Some(b)) => off(a.start, b.start) || off(a.end, b.end),
+        (a, b) => a != b,
+    }
+}
+
+/// When the song began and when it ends, from which Discord draws the times and
+/// the bar. `None` while paused, because Discord would keep counting.
+fn timeline(np: &NowPlaying, now: u64) -> Option<Timestamps> {
+    if !np.playing {
+        return None;
+    }
+    let speed = if np.speed > 0.0 { np.speed } else { 1.0 };
+    let seconds = |song: f64| (song.max(0.0) / speed).round() as u64;
+    let start = now.saturating_sub(seconds(np.position_secs));
+    let length = seconds(np.duration_secs);
+    Some(Timestamps {
+        start: Some(start),
+        end: (length > 0).then(|| start + length),
+    })
+}
+
+/// Content identity: without the time, which `moved` compares. The
 /// cover *is* included — it arrives after the track started, and without it the
 /// enriched activity would be treated as a duplicate and never sent.
 fn content_key(np: &NowPlaying) -> String {
@@ -275,59 +377,29 @@ fn content_key(np: &NowPlaying) -> String {
     )
 }
 
-/// Build the activity for what is playing. The elapsed timer (Discord renders
-/// it automatically from `start`) is anchored at `now − position`.
+/// Build the activity for what is playing: "Listening to Iwaks", the title, the
+/// artist below it, and the cover with the Iwaks icon on its corner.
 ///
-/// Field placement was determined by probing the live client, not by guessing:
-/// Discord shows `name` next to the user in the member list ("Listening to
-/// &lt;title&gt; - Iwaks") and `details` / `state` only on the profile card. So
-/// the track title goes in `name` and the artist/album line in `details`.
-fn activity_for(np: &NowPlaying, now: u64, assets: &AssetKeys) -> Activity {
-    // Reserve room for the suffix first: clamping the finished string would
-    // cut the app name off whenever the title is long.
-    let room = FIELD_LIMIT - TITLE_SUFFIX.chars().count();
-    let title: String = np.title.chars().take(room).collect();
-    let mut activity = Activity::listening().name(&format!("{title}{TITLE_SUFFIX}"));
-    match (&np.artist, &np.album) {
-        (Some(artist), Some(album)) => {
-            activity = activity.details(&format!("{artist} — {album}"));
-        }
-        (Some(artist), None) => activity = activity.details(artist),
-        (None, Some(album)) => activity = activity.details(album),
-        (None, None) => {}
+/// The album is not sent, because Discord prints `large_text` of a Listening
+/// card as a third line. The member list shows the title all the same, see
+/// `STATUS_DISPLAY_DETAILS`.
+fn activity_for(np: &NowPlaying, times: Option<Timestamps>, assets: &AssetKeys) -> Activity {
+    let mut activity = Activity::listening().name(APP_NAME).details(&np.title);
+    if let Some(artist) = &np.artist {
+        activity = activity.state(artist);
     }
-    match (&np.cover_url, &assets.large) {
-        // A resolved cover takes the large slot; the portal asset moves to the
-        // badge so the card still says which app is playing.
-        (Some(url), Some(logo)) => {
-            activity = activity
-                .large_image(url)
-                .large_text(np.album.as_deref().unwrap_or(APP_NAME))
-                .small_image(assets.small.as_deref().unwrap_or(logo));
-        }
-        (Some(url), None) => {
-            activity = activity
-                .large_image(url)
-                .large_text(np.album.as_deref().unwrap_or(APP_NAME));
-        }
-        (None, Some(key)) => {
-            activity = activity.large_image(key).large_text(APP_NAME);
-            if let Some(key) = &assets.small {
-                activity = activity.small_image(key);
-            }
-        }
-        (None, None) => {
-            if let Some(key) = &assets.small {
-                activity = activity.small_image(key);
-            }
-        }
+    // The cover takes the large slot and the logo becomes its badge. Without a
+    // cover the logo is the large image, and a badge only if one was chosen.
+    let large = np.cover_url.as_ref().or(assets.large.as_ref());
+    let logo = np.cover_url.as_ref().and(assets.large.as_ref());
+    if let Some(image) = large {
+        activity = activity.large_image(image);
     }
-    if np.playing {
-        let start = now.saturating_sub(np.position_secs.max(0.0) as u64);
-        activity = activity.timestamps(Timestamps {
-            start: Some(start),
-            end: None,
-        });
+    if let Some(badge) = assets.small.as_ref().or(logo) {
+        activity = activity.small_image(badge).small_text(APP_NAME);
+    }
+    if let Some(times) = times {
+        activity = activity.timestamps(times);
     }
     activity
 }
@@ -352,6 +424,8 @@ mod tests {
             artist: Some("Artis".to_string()),
             album: Some("Album".to_string()),
             position_secs: position,
+            duration_secs: 310.0,
+            speed: 1.0,
             playing,
             cover_url: None,
         }
@@ -396,7 +470,7 @@ mod tests {
         let url = "https://cdn.example/album/600x600bb.jpg";
         let assets = assets_of(&activity_for(
             &np_with_cover("Lagu", url),
-            0,
+            None,
             &AssetKeys::default(),
         ));
         assert_eq!(assets["large_image"], url);
@@ -409,7 +483,7 @@ mod tests {
     fn without_a_cover_the_logo_stays_the_large_image() {
         let assets = assets_of(&activity_for(
             &np("Lagu", 0.0, true),
-            0,
+            None,
             &AssetKeys::default(),
         ));
         assert_eq!(assets["large_image"], DEFAULT_ASSET_KEY);
@@ -424,7 +498,7 @@ mod tests {
             small: Some("note".to_string()),
         };
         let url = "https://cdn.example/album/600x600bb.jpg";
-        let assets = assets_of(&activity_for(&np_with_cover("Lagu", url), 0, &keys));
+        let assets = assets_of(&activity_for(&np_with_cover("Lagu", url), None, &keys));
         assert_eq!(assets["small_image"], "note");
     }
 
@@ -449,40 +523,151 @@ mod tests {
     }
 
     #[test]
-    fn activity_for_playing_is_listening_with_timestamps() {
-        let a = activity_for(&np("Lagu A", 12.0, true), 1_000_000, &AssetKeys::default());
+    fn the_card_says_iwaks_title_artist_and_time() {
+        let n = np_with_cover("Lagu A", "https://cdn.example/a.jpg");
+        let times = timeline(&np("Lagu A", 141.0, true), 1_000_000);
+        let a = activity_for(&n, times, &AssetKeys::default());
         let payload = crate::protocol::set_activity_json(1, "x", Some(&a));
         let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
-        let act = &v["args"]["activity"];
-        assert_eq!(act["type"], 2);
-        assert_eq!(act["name"], "Lagu A - Iwaks");
-        assert_eq!(act["details"], "Artis — Album");
-        assert_eq!(act["assets"]["large_image"], "logo");
-        assert_eq!(act["timestamps"]["start"], 1_000_000 - 12);
-    }
-
-    /// Discord's member list renders `name` (probed against the live client),
-    /// so the track title must never end up only in `details`.
-    #[test]
-    fn name_carries_the_track_title_and_the_app() {
-        let a = activity_for(&np("Surabaya", 3.0, true), 0, &AssetKeys::default());
-        assert_eq!(a.name.as_deref(), Some("Surabaya - Iwaks"));
-        assert_eq!(a.details.as_deref(), Some("Artis — Album"));
-        assert_eq!(a.state, None);
-    }
-
-    /// Titles longer than Discord's 128-char field limit are clamped, and the
-    /// clamp must not eat the app suffix that identifies the player.
-    #[test]
-    fn long_titles_are_clamped_but_keep_the_app_suffix() {
-        let long = "x".repeat(200);
-        let a = activity_for(&np(&long, 0.0, true), 0, &AssetKeys::default());
-        let name = a.name.unwrap();
-        assert_eq!(name.chars().count(), 128);
-        assert!(
-            name.ends_with(TITLE_SUFFIX),
-            "clamped name should still name the app"
+        assert_eq!(
+            v["args"]["activity"],
+            serde_json::json!({
+                "type": 2,
+                "name": "Iwaks",
+                "details": "Lagu A",
+                "state": "Artis",
+                "status_display_type": 2,
+                "assets": {
+                    "large_image": "https://cdn.example/a.jpg",
+                    "small_image": DEFAULT_ASSET_KEY,
+                    "small_text": "Iwaks",
+                },
+                "timestamps": { "start": 1_000_000 - 141, "end": 1_000_000 - 141 + 310 },
+            })
         );
+    }
+
+    #[test]
+    fn the_time_follows_speed_and_an_unknown_length() {
+        let fast = NowPlaying {
+            speed: 2.0,
+            ..np("Lagu", 100.0, true)
+        };
+        let t = timeline(&fast, 1000).unwrap();
+        assert_eq!((t.start, t.end), (Some(950), Some(1105)));
+        let unknown = NowPlaying {
+            duration_secs: 0.0,
+            ..np("Lagu", 100.0, true)
+        };
+        let t = timeline(&unknown, 1000).unwrap();
+        assert_eq!((t.start, t.end), (Some(900), None));
+    }
+
+    /// Whether `np` goes out `after` seconds from `start`.
+    fn goes(pace: &mut Pace, start: Instant, after: u64, np: Option<&NowPlaying>) -> bool {
+        let card = np.map(|np| Card::new(np, 1000 + after, &AssetKeys::default()));
+        pace.take(&card, true, start + Duration::from_secs(after))
+    }
+
+    #[test]
+    fn a_jump_goes_out_but_a_tick_does_not() {
+        let start = Instant::now();
+        let mut pace = Pace::default();
+        let mut go = |after, np: &NowPlaying| goes(&mut pace, start, after, Some(np));
+        assert!(go(0, &np("Lagu", 10.0, true)));
+        for t in 1..=60 {
+            assert!(!go(t, &np("Lagu", 10.0 + t as f64, true)), "tick");
+        }
+        assert!(go(61, &np("Lagu", 200.0, true)), "seek");
+        assert!(go(81, &np("Lagu", 0.0, true)), "repeat");
+        let fast = NowPlaying {
+            speed: 2.0,
+            ..np("Lagu", 20.0, true)
+        };
+        assert!(go(101, &fast), "speed");
+        assert!(go(121, &np("Lagu", 60.0, false)), "pause");
+        assert!(!go(141, &np("Lagu", 90.0, false)), "no time while paused");
+        assert!(go(142, &np("Lagu", 90.0, true)), "resume");
+    }
+
+    /// Right after a skip the length can still be that of the song before.
+    #[test]
+    fn the_first_correction_of_a_song_does_not_wait() {
+        let start = Instant::now();
+        let mut pace = Pace::default();
+        let stale = NowPlaying {
+            duration_secs: 600.0,
+            ..np("Lagu", 0.0, true)
+        };
+        assert!(goes(&mut pace, start, 0, Some(&stale)));
+        assert!(goes(&mut pace, start, 0, Some(&np("Lagu", 0.0, true))));
+        // Also right after a seek in the song before.
+        let next = NowPlaying {
+            title: "Lain".to_string(),
+            ..stale
+        };
+        assert!(goes(&mut pace, start, 1, Some(&next)));
+        assert!(goes(&mut pace, start, 1, Some(&np("Lain", 0.0, true))));
+    }
+
+    #[test]
+    fn seeking_around_leaves_room_and_ends_with_the_right_time() {
+        let start = Instant::now();
+        let mut pace = Pace::default();
+        assert!(goes(&mut pace, start, 0, Some(&np("Lagu", 0.0, true))));
+        // Ten seconds further every second.
+        let sent = (1..=16)
+            .filter(|t| {
+                goes(
+                    &mut pace,
+                    start,
+                    *t,
+                    Some(&np("Lagu", *t as f64 * 10.0, true)),
+                )
+            })
+            .count();
+        assert_eq!(sent, 4);
+        // The last seek was held back and goes out once there is room.
+        let after = |t: u64| np("Lagu", 170.0 + (t - 17) as f64, true);
+        let first = (17..60).find(|t| goes(&mut pace, start, *t, Some(&after(*t))));
+        assert_eq!(first, Some(21));
+        assert!((22..60).all(|t| !goes(&mut pace, start, t, Some(&after(t)))));
+    }
+
+    #[test]
+    fn many_songs_at_once_end_with_the_last_one() {
+        let start = Instant::now();
+        let mut pace = Pace::default();
+        for n in 0..5 {
+            assert!(goes(
+                &mut pace,
+                start,
+                n,
+                Some(&np(&n.to_string(), 0.0, true))
+            ));
+        }
+        let last = np("Terakhir", 0.0, false);
+        assert!(!goes(&mut pace, start, 5, Some(&last)));
+        assert!(!goes(&mut pace, start, 19, Some(&last)));
+        assert!(goes(&mut pace, start, 20, Some(&last)));
+        assert!(!goes(&mut pace, start, 40, Some(&last)), "only once");
+        assert!(goes(&mut pace, start, 41, None), "stop");
+        assert!(!goes(&mut pace, start, 42, None));
+    }
+
+    #[test]
+    fn waiting_for_discord_does_not_use_up_the_room() {
+        let now = Instant::now();
+        let mut pace = Pace::default();
+        for n in 0..9 {
+            let card = Some(Card::new(
+                &np(&n.to_string(), 0.0, true),
+                0,
+                &AssetKeys::default(),
+            ));
+            assert!(pace.take(&card, false, now));
+        }
+        assert!(goes(&mut pace, now, 0, Some(&np("Lagu", 0.0, true))));
     }
 
     #[test]
@@ -491,7 +676,7 @@ mod tests {
             large: Some("cover".to_string()),
             small: Some("note".to_string()),
         };
-        let a = activity_for(&np("Lagu", 0.0, true), 0, &keys);
+        let a = activity_for(&np("Lagu", 0.0, true), None, &keys);
         let payload = crate::protocol::set_activity_json(1, "x", Some(&a));
         let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(v["args"]["activity"]["assets"]["large_image"], "cover");
@@ -504,7 +689,7 @@ mod tests {
     fn missing_asset_keys_send_no_images() {
         let a = activity_for(
             &np("Lagu", 0.0, true),
-            0,
+            None,
             &AssetKeys {
                 large: None,
                 small: None,
@@ -516,21 +701,16 @@ mod tests {
     }
 
     #[test]
-    fn activity_for_paused_has_no_timestamps() {
-        let a = activity_for(&np("Lagu A", 12.0, false), 1_000_000, &AssetKeys::default());
-        let payload = crate::protocol::set_activity_json(1, "x", Some(&a));
-        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
-        assert!(v["args"]["activity"].get("timestamps").is_none());
+    fn a_paused_song_has_no_time() {
+        assert_eq!(timeline(&np("Lagu A", 12.0, false), 1_000_000), None);
     }
 
     #[test]
-    fn details_falls_back_to_artist_only() {
+    fn a_song_without_an_artist_has_only_its_title() {
         let mut n = np("Lagu", 0.0, true);
-        n.album = None;
-        let a = activity_for(&n, 0, &AssetKeys::default());
-        let payload = crate::protocol::set_activity_json(1, "x", Some(&a));
-        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
-        assert_eq!(v["args"]["activity"]["details"], "Artis");
+        n.artist = None;
+        let a = activity_for(&n, None, &AssetKeys::default());
+        assert_eq!((a.details.as_deref(), a.state), (Some("Lagu"), None));
     }
 
     /// A scripted transport: writes go to a channel the test asserts on,
@@ -609,11 +789,11 @@ mod tests {
         let f = decode_frame(&activity).unwrap();
         let v: serde_json::Value = serde_json::from_str(&f.payload).unwrap();
         assert_eq!(v["cmd"], "SET_ACTIVITY");
-        assert_eq!(v["args"]["activity"]["name"], "Lagu A - Iwaks");
+        assert_eq!(v["args"]["activity"]["details"], "Lagu A");
         assert!(v["args"]["activity"]["timestamps"]["start"].is_u64());
 
         // 4) Position tick with SAME content → no re-send.
-        tx_user.send(Some(np("Lagu A", 42.0, true))).unwrap();
+        tx_user.send(Some(np("Lagu A", 12.2, true))).unwrap();
         assert!(
             rx_write.recv_timeout(Duration::from_millis(400)).is_err(),
             "position ticks must not re-send the activity"
@@ -634,7 +814,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(3))
             .expect("clear activity");
         let f = decode_frame(&clear).unwrap();
-        assert!(f.payload.contains("\"activity\":{}"));
+        assert!(f.payload.contains("\"activity\":null"));
 
         // 7) Shutdown: dropping the sender ends the loop cleanly.
         drop(tx_user);

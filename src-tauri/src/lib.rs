@@ -86,6 +86,17 @@ fn to_now_playing(state: &PlayerState, cover_url: Option<String>) -> Option<NowP
         artist: track.artist.clone(),
         album: track.album.clone(),
         position_secs: state.position,
+        // Unknown until the song is open, but the tags mostly know it.
+        duration_secs: if state.duration > 0.0 {
+            state.duration
+        } else {
+            track.duration_ms as f64 / 1000.0
+        },
+        // Original ignores the chosen speed.
+        speed: match state.sound_mode {
+            iwaks_player::SoundMode::Original => 1.0,
+            iwaks_player::SoundMode::Adjusted => state.speed,
+        },
         playing: !state.paused,
         cover_url,
     })
@@ -338,6 +349,19 @@ fn clamp_crossfade_seconds(seconds: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discord_gets_the_real_length_and_speed() {
+        let mut s = persist::tests::state();
+        let sent = to_now_playing(&s, None).unwrap();
+        assert_eq!((sent.duration_secs, sent.speed), (200.0, 1.25));
+
+        s.sound_mode = iwaks_player::SoundMode::Original;
+        s.duration = 0.0;
+        s.current.as_mut().unwrap().duration_ms = 187_500;
+        let sent = to_now_playing(&s, None).unwrap();
+        assert_eq!((sent.duration_secs, sent.speed), (187.5, 1.0));
+    }
 
     /// The stored row is the one untrusted input left in the crossfade path: it
     /// is plain text a user can edit, and it reaches libmpv as a fade window.

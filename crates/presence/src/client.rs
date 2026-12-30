@@ -437,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn cleared_activity_sends_empty_activity_payload() {
+    fn cleared_activity_sends_no_activity() {
         let mut c = Client::new("1553", 42);
         c.on_event(Event::Opened);
         c.on_event(Event::Frame(ready_frame()));
@@ -447,7 +447,7 @@ mod tests {
         let ws = writes(&clear);
         assert_eq!(ws.len(), 1);
         let f = crate::protocol::decode_frame(ws[0]).unwrap();
-        assert!(f.payload.contains("\"activity\":{}"));
+        assert!(f.payload.contains("\"activity\":null"));
     }
 
     #[test]

@@ -21,6 +21,9 @@ pub const OP_PONG: u32 = 4;
 /// Maximum length (in chars) of Discord `details` / `state` / text fields.
 pub const FIELD_LIMIT: usize = 128;
 
+/// `status_display_type`: the member list shows `details`, not `name`.
+const STATUS_DISPLAY_DETAILS: u32 = 2;
+
 /// One decoded RPC frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
@@ -100,8 +103,7 @@ pub struct Timestamps {
 pub struct Activity {
     /// Discord activity type: 2 = Listening.
     pub kind: u32,
-    /// Short label Discord repeats next to the user in the member list
-    /// ("Listening to <name>").
+    /// Heading of the card ("Listening to <name>").
     pub name: Option<String>,
     pub details: Option<String>,
     pub state: Option<String>,
@@ -128,21 +130,20 @@ impl Activity {
         }
     }
 
-    /// Member-list label. Verified against the live client: this field — not
-    /// `details` — is what Discord shows beside the user, so the track title
-    /// belongs here.
+    /// Heading of the card. The member list shows `details` instead, see
+    /// [`STATUS_DISPLAY_DETAILS`].
     pub fn name(mut self, value: &str) -> Self {
-        self.name = Some(clamp_field(value));
+        self.name = text_field(value);
         self
     }
 
     pub fn details(mut self, value: &str) -> Self {
-        self.details = Some(clamp_field(value));
+        self.details = text_field(value);
         self
     }
 
     pub fn state(mut self, value: &str) -> Self {
-        self.state = Some(clamp_field(value));
+        self.state = text_field(value);
         self
     }
 
@@ -155,7 +156,7 @@ impl Activity {
     }
 
     pub fn large_text(mut self, value: &str) -> Self {
-        self.large_text = Some(clamp_field(value));
+        self.large_text = text_field(value);
         self
     }
 
@@ -169,7 +170,7 @@ impl Activity {
     }
 
     pub fn small_text(mut self, value: &str) -> Self {
-        self.small_text = Some(clamp_field(value));
+        self.small_text = text_field(value);
         self
     }
 
@@ -179,16 +180,25 @@ impl Activity {
     }
 }
 
-/// Truncate to [`FIELD_LIMIT`] chars, never splitting a UTF-8 char.
-fn clamp_field(value: &str) -> String {
-    value.chars().take(FIELD_LIMIT).collect()
+/// A text Discord accepts: 2 to [`FIELD_LIMIT`] chars. Measured on the live
+/// client: one empty or one-letter field makes it refuse the whole activity, so
+/// an empty one is left out and a single letter gets an invisible second one.
+fn text_field(value: &str) -> Option<String> {
+    let mut text: String = value.trim().chars().take(FIELD_LIMIT).collect();
+    match text.chars().count() {
+        0 => return None,
+        1 => text.push('\u{200b}'),
+        _ => {}
+    }
+    Some(text)
 }
 
-/// Build the `SET_ACTIVITY` payload. `None` clears the presence
-/// (`"activity":{}`), keeping the RPC connection alive.
+/// Build the `SET_ACTIVITY` payload. `None` clears the presence with
+/// `"activity":null`, keeping the RPC connection alive. An empty object does not
+/// clear it: the live client turns that into "Playing Iwaks".
 pub fn set_activity_json(pid: u32, nonce: &str, activity: Option<&Activity>) -> String {
     let activity_value = match activity {
-        None => serde_json::json!({}),
+        None => serde_json::Value::Null,
         Some(a) => {
             let mut map = serde_json::Map::new();
             map.insert("type".to_string(), serde_json::json!(a.kind));
@@ -196,6 +206,10 @@ pub fn set_activity_json(pid: u32, nonce: &str, activity: Option<&Activity>) -> 
                 map.insert("name".to_string(), serde_json::json!(n));
             }
             if let Some(d) = &a.details {
+                map.insert(
+                    "status_display_type".to_string(),
+                    serde_json::json!(STATUS_DISPLAY_DETAILS),
+                );
                 map.insert("details".to_string(), serde_json::json!(d));
             }
             if let Some(s) = &a.state {
@@ -339,19 +353,39 @@ mod tests {
     }
 
     #[test]
-    fn set_activity_none_sends_empty_activity() {
+    fn set_activity_none_clears_the_status() {
         let v: serde_json::Value = serde_json::from_str(&set_activity_json(1, "x", None)).unwrap();
-        assert_eq!(v["args"]["activity"], serde_json::json!({}));
+        assert!(v["args"]["activity"].is_null(), "{v}");
     }
 
-    /// `name` is the member-list line; it must serialize even when no other
-    /// text field is set.
+    #[test]
+    fn the_member_list_shows_the_details() {
+        let json = |a: &Activity| -> serde_json::Value {
+            serde_json::from_str(&set_activity_json(1, "x", Some(a))).unwrap()
+        };
+        let with = json(&Activity::listening().name("Iwaks").details("Surabaya"));
+        assert_eq!(with["args"]["activity"]["status_display_type"], 2);
+        let without = json(&Activity::listening().name("Iwaks"));
+        assert!(without["args"]["activity"]
+            .get("status_display_type")
+            .is_none());
+    }
+
+    #[test]
+    fn texts_too_short_for_discord_do_not_lose_the_card() {
+        let a = Activity::listening().details("A").state(" ").large_text("");
+        assert_eq!(a.details.as_deref(), Some("A\u{200b}"));
+        assert_eq!(a.state, None);
+        assert_eq!(a.large_text, None);
+    }
+
+    /// `name` must serialize even when no other text field is set.
     #[test]
     fn name_serializes_next_to_type() {
-        let act = Activity::listening().name("Surabaya - Iwaks");
+        let act = Activity::listening().name("Iwaks");
         let v: serde_json::Value =
             serde_json::from_str(&set_activity_json(1, "x", Some(&act))).unwrap();
-        assert_eq!(v["args"]["activity"]["name"], "Surabaya - Iwaks");
+        assert_eq!(v["args"]["activity"]["name"], "Iwaks");
         assert!(v["args"]["activity"].get("details").is_none());
     }
 
