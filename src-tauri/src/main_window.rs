@@ -6,6 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewWindow, WindowEvent};
@@ -19,8 +20,12 @@ const DARK: Color = Color(0x14, 0x14, 0x13, 0xff);
 
 #[derive(Default)]
 pub struct MainState {
-    /// The window goes to make room, not to quit.
+    /// The window is going to make room, not to quit.
     leaving: AtomicBool,
+    /// It is gone for that reason, so Iwaks goes on without it.
+    away: AtomicBool,
+    /// It was asked because it was minimized, and must still be.
+    minimized: AtomicBool,
     /// What the page wants to find again. Only its own business.
     page: Mutex<Option<String>>,
     place: Mutex<Option<Place>>,
@@ -120,12 +125,8 @@ pub fn watch(app: &AppHandle, window: &WebviewWindow) {
         // `mini_window::sync`.
         WindowEvent::Resized(_) => mini_window::sync(&app),
         WindowEvent::Destroyed => {
-            if app
-                .state::<AppState>()
-                .main
-                .leaving
-                .swap(false, Ordering::SeqCst)
-            {
+            let state = &app.state::<AppState>().main;
+            if state.leaving.swap(false, Ordering::SeqCst) {
                 return;
             }
             mini_window::close(&app);
@@ -136,7 +137,10 @@ pub fn watch(app: &AppHandle, window: &WebviewWindow) {
 }
 
 /// The mini player is there: ask the page whether the window can go.
-pub fn ask_to_leave(app: &AppHandle) {
+/// `minimized`: because the user minimized it.
+pub fn ask_to_leave(app: &AppHandle, minimized: bool) {
+    let state = &app.state::<AppState>().main;
+    state.minimized.store(minimized, Ordering::SeqCst);
     if let Err(e) = app.emit_to(LABEL, "main-leaving", ()) {
         warn("ask it to leave", e);
     }
@@ -158,14 +162,19 @@ fn leave(app: &AppHandle, page: String) -> Result<(), String> {
     let Some(window) = app.get_webview_window(LABEL) else {
         return Ok(());
     };
+    let state = &app.state::<AppState>().main;
+    // Someone is bringing it to the front right now.
+    let Ok(_one) = state.opening.try_lock() else {
+        return Ok(());
+    };
     // The user may have been faster: the mini player is closed again, or the
     // window is back. A file dialog disables the window it belongs to.
-    if !mini_window::replaces_main(app, window.is_minimized().map_err(text)?)
+    if !mini_window::is_open(app)
+        || (state.minimized.load(Ordering::SeqCst) && !window.is_minimized().map_err(text)?)
         || !window.is_enabled().map_err(text)?
     {
         return Ok(());
     }
-    let state = &app.state::<AppState>().main;
     *state.place.lock().unwrap() = match Place::of(&window) {
         Ok(place) => Some(place),
         Err(e) => {
@@ -175,8 +184,10 @@ fn leave(app: &AppHandle, page: String) -> Result<(), String> {
     };
     *state.page.lock().unwrap() = Some(page);
     state.leaving.store(true, Ordering::SeqCst);
+    state.away.store(true, Ordering::SeqCst);
     window.destroy().map_err(|e| {
         state.leaving.store(false, Ordering::SeqCst);
+        state.away.store(false, Ordering::SeqCst);
         text(e)
     })
 }
@@ -190,8 +201,16 @@ pub fn main_returned(state: State<'_, AppState>) -> Option<String> {
 /// Bring the window to the front, and make it again if it is gone. The mini
 /// player closes. Never on the main thread, where making a window deadlocks.
 pub fn show(app: &AppHandle) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let _one = state.main.opening.lock().unwrap();
+    let state = &app.state::<AppState>().main;
+    // A failed attempt must not spoil the next one.
+    let _one = state.opening.lock().unwrap_or_else(|e| e.into_inner());
+    // It is still listed until it is really gone.
+    for _ in 0..200 {
+        if !state.leaving.load(Ordering::SeqCst) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let window = match app.get_webview_window(LABEL) {
         Some(window) => window,
         None => create(app)?,
@@ -201,6 +220,25 @@ pub fn show(app: &AppHandle) -> Result<(), String> {
     window.set_focus().map_err(text)?;
     mini_window::close(app);
     Ok(())
+}
+
+/// Whether the mini player is all there is, or will be in a moment.
+pub fn is_away(app: &AppHandle) -> bool {
+    app.state::<AppState>().main.away.load(Ordering::SeqCst)
+}
+
+/// The user closes the mini player while it is all there is. When the window
+/// cannot be made, closing quits, or there would be no way out.
+pub fn show_or_quit(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = show(&app) {
+            warn("open it", e);
+            if is_away(&app) {
+                app.exit(1);
+            }
+        }
+    });
 }
 
 /// `show`, for where the main thread must not wait.
@@ -228,6 +266,10 @@ fn create(app: &AppHandle) -> Result<WebviewWindow, String> {
         .build()
         .map_err(text)?;
     watch(app, &window);
+    app.state::<AppState>()
+        .main
+        .away
+        .store(false, Ordering::SeqCst);
     let place = *app.state::<AppState>().main.place.lock().unwrap();
     if let Some(Err(e)) = place.map(|place| place.apply(&window)) {
         warn("put it back in its place", e);

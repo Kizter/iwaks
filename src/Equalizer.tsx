@@ -1,3 +1,4 @@
+import { useBusy } from "./busy";
 import { useCallback, useEffect, useState } from "react";
 import { PencilSimple, Trash } from "@phosphor-icons/react";
 import { getSoundPresets, importEqPreset, setSoundPresets } from "./api";
@@ -44,6 +45,7 @@ export function Equalizer({
   const [error, setError] = useState<string | null>(null);
   const [writing, setWriting] = useState(false);
   const [naming, setNaming] = useState<"save" | "rename" | null>(null);
+  useBusy(naming !== null);
   const [name, setName] = useState("");
   const [wide, setWide] = useState(false);
 

@@ -53,7 +53,7 @@ import {
 import { useTransportKeys } from "./useTransportKeys";
 import { attempt, onFailedAttempt, playPlaylist } from "./attempt";
 import { AddToPlaylistDialog } from "./AddToPlaylistDialog";
-import { Card, Cards, Mosaic } from "./Card";
+import { Card, Cards, cardsReached, Mosaic } from "./Card";
 import { Cover } from "./Cover";
 import { DeleteDialog } from "./DeleteDialog";
 import { DetailHead } from "./DetailHead";
@@ -67,6 +67,7 @@ import { NewPlaylistDialog } from "./NewPlaylistDialog";
 import { NowPlaying } from "./NowPlaying";
 import { PlaylistArt } from "./PlaylistArt";
 import { RepoPage } from "./RepoPage";
+import { isBusy, useBusy } from "./busy";
 import type { Kept } from "./kept";
 import { ScrollArea, scrollOffsets } from "./scrollMemory";
 import { SearchPage } from "./SearchPage";
@@ -168,9 +169,11 @@ function App({ kept = null }: { kept?: Kept | null }) {
   const [query, setQuery] = useState(kept?.query ?? "");
   const [scanning, setScanning] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
+  useBusy(scanning || adding || importing);
   const [scanProg, setScanProg] = useState<ScanProgress | null>(null);
   const [scanNote, setScanNote] = useState<string | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
+  const [banner, setBanner] = useState<string | null>(kept?.banner ?? null);
   // Success feedback is transient and styled apart from an error banner, which
   // stays until dismissed (issue #16).
   const [notice, setNotice] = useState<string | null>(null);
@@ -459,6 +462,7 @@ function App({ kept = null }: { kept?: Kept | null }) {
   const onImportM3u = useCallback(async () => {
     const path = await pickM3uFile();
     if (!path) return;
+    setImporting(true);
     try {
       const { id, matched, skipped } = await importM3u(path);
       if (skipped === 0) {
@@ -473,6 +477,8 @@ function App({ kept = null }: { kept?: Kept | null }) {
       setView({ kind: "playlist", id });
     } catch (e) {
       setBanner(`Import failed — ${friendlyError(e)}`);
+    } finally {
+      setImporting(false);
     }
   }, [refreshPlaylists]);
 
@@ -828,7 +834,7 @@ function App({ kept = null }: { kept?: Kept | null }) {
   // ---- menus (issue #36) ----
   const menu = menuOf(view);
   // Where the Library menu goes back to after visiting another one.
-  const lastLibrary = useRef<View>({ kind: "songs" });
+  const lastLibrary = useRef<View>(kept?.lastLibrary ?? { kind: "songs" });
   useEffect(() => {
     if (tabOf(view)) lastLibrary.current = view;
   }, [view]);
@@ -906,16 +912,19 @@ function App({ kept = null }: { kept?: Kept | null }) {
   // would be lost: what is typed in a dialog, or how a scan went.
   const leave = useRef(() => {});
   leave.current = () => {
-    if (scanning || adding || renaming || document.querySelector("dialog[open]")) return;
+    if (isBusy()) return;
     const page: Kept = {
       view,
       lastTab: lastTab.current,
+      lastLibrary: lastLibrary.current,
+      banner,
       query,
       genre,
       decade,
       nowPlaying,
       search: { text: search.text, trail: search.trail },
       scroll: scrollOffsets(),
+      cards: cardsReached(),
     };
     mainLeft(JSON.stringify(page)).catch((e: unknown) => console.error(e));
   };
@@ -930,6 +939,10 @@ function App({ kept = null }: { kept?: Kept | null }) {
 
   // A page and the track list inside it scroll separately.
   const scrollKey = viewKey(view);
+  const loadingTracks = needsTracks && loading && tracks === null;
+  const loadingPlaylist =
+    (isPlaylists && playlists === null) || (isPlaylistDetail && plDetail === null);
+  const areaKey = loadingTracks || loadingPlaylist ? "loading" : scrollKey;
   const listKey = `${scrollKey} list`;
   const detailTitle =
     groupKind === "folder" && groupKey ? nameOfDir(groupKey) : (groupKey ?? "");
@@ -1397,10 +1410,11 @@ function App({ kept = null }: { kept?: Kept | null }) {
           </div>
         )}
 
-      <ScrollArea key={scrollKey} memoryKey={scrollKey}>
-        {needsTracks && loading && tracks === null ? (
+      {/* The skeleton is too short to scroll to where the list was. */}
+      <ScrollArea key={areaKey} memoryKey={areaKey}>
+        {loadingTracks ? (
           <Skeleton count={16} />
-        ) : (isPlaylists && playlists === null) || (isPlaylistDetail && plDetail === null) ? (
+        ) : loadingPlaylist ? (
           <Skeleton count={12} />
         ) : isEmpty && isPlaylists ? (
           <div className="empty">

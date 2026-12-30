@@ -229,11 +229,9 @@ fn open(app: &AppHandle, focus: bool) -> Result<(), String> {
         | WindowEvent::Resized(_)
         | WindowEvent::ScaleFactorChanged { .. } => moved(&handle),
         // The last window: the main one comes back instead.
-        WindowEvent::CloseRequested { api, .. }
-            if handle.get_webview_window(main_window::LABEL).is_none() =>
-        {
+        WindowEvent::CloseRequested { api, .. } if main_window::is_away(&handle) => {
             api.prevent_close();
-            main_window::show_soon(&handle);
+            main_window::show_or_quit(&handle);
         }
         _ => {}
     });
@@ -376,15 +374,8 @@ pub fn close(app: &AppHandle) {
     }
 }
 
-/// Whether the mini player is there instead of the main window. One that opened
-/// by itself is not once the main window is back.
-pub fn replaces_main(app: &AppHandle, minimized: bool) -> bool {
-    let automatic = app
-        .state::<AppState>()
-        .mini
-        .automatic
-        .load(Ordering::Relaxed);
-    app.get_webview_window(LABEL).is_some() && (minimized || !automatic)
+pub fn is_open(app: &AppHandle) -> bool {
+    app.get_webview_window(LABEL).is_some()
 }
 
 /// Open the mini player when the main window is minimized, close that one when
@@ -404,6 +395,9 @@ pub fn sync(app: &AppHandle) {
         let inner = handle.clone();
         let _ = handle.run_on_main_thread(move || {
             // Gone to make room for the mini player, which stays then.
+            if main_window::is_away(&inner) {
+                return;
+            }
             let Some(main) = inner.get_webview_window(main_window::LABEL) else {
                 return;
             };
@@ -419,7 +413,7 @@ pub fn sync(app: &AppHandle) {
                 MiniAction::Keep => {}
             }
             if minimized {
-                main_window::ask_to_leave(&inner);
+                main_window::ask_to_leave(&inner, true);
             }
         });
     });
@@ -436,13 +430,11 @@ pub fn toggle_mini_player(app: AppHandle, state: State<'_, AppState>) -> Result<
             mini.unminimize().map_err(text)?;
             mini.set_focus().map_err(text)
         }
-        Some(_) => {
-            close(&app);
-            Ok(())
-        }
+        // Not just `close`: the main window may be leaving this very moment.
+        Some(_) => main_window::show(&app),
         None => {
             open(&app, true)?;
-            main_window::ask_to_leave(&app);
+            main_window::ask_to_leave(&app, false);
             Ok(())
         }
     }

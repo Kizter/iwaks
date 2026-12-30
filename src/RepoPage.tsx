@@ -1,3 +1,4 @@
+import { useBusy } from "./busy";
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { PuzzlePiece } from "@phosphor-icons/react";
 import {
@@ -60,6 +61,8 @@ export function RepoPage({ messages }: { messages?: ReactNode }) {
       setBusy(null);
     }
   };
+
+  useBusy(busy !== null || address.trim() !== "");
 
   const onAdd = async (e: FormEvent) => {
     e.preventDefault();

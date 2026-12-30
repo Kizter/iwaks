@@ -109,6 +109,11 @@ export function Mosaic({ tracks }: { tracks: Track[] }) {
 const STEP = 120;
 /** How many were shown when a page was left, so that it can scroll back. */
 const reached = new Map<string, number>();
+/** For the next page of the main window, see `kept.ts`. */
+export const cardsReached = (): Array<[string, number]> => [...reached];
+export function restoreCards(saved: Array<[string, number]>) {
+  for (const [key, count] of saved) reached.set(key, count);
+}
 
 /** Many cards. More are added as the end comes near, as there can be thousands. */
 export function Cards({

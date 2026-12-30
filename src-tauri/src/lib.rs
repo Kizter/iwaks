@@ -51,8 +51,9 @@ pub struct AppState {
     extension_runner: Arc<Runner>,
     /// Songs being downloaded (issue #49).
     downloads: Arc<Queue>,
-    /// Shape and place of the mini player.
+    /// The main window while the mini player takes its place.
     main: main_window::MainState,
+    /// Shape and place of the mini player.
     mini: mini_window::MiniState,
     /// Lyrics lookups and whether they may go online.
     lyrics: Arc<lyrics::LyricsState>,
@@ -1287,6 +1288,17 @@ pub fn run() {
 
     // Stop libmpv cleanly when the app closes (pump thread join + destroy).
     app.run(|app_handle, event| {
+        // The last window is gone without a wish to quit, which has a code: the
+        // mini player was closed while the main window made room for it.
+        if let tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } = &event
+        {
+            if main_window::is_away(app_handle) {
+                api.prevent_exit();
+                main_window::show_or_quit(app_handle);
+            }
+        }
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 // Flush the latest position/settings before libmpv goes away,
