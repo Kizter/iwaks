@@ -91,6 +91,8 @@ beforeEach(() => {
     none.mockResolvedValue([]);
   }
   m.playerSetShape.mockResolvedValue();
+  m.listenMainLeaving.mockResolvedValue(() => {});
+  m.mainLeft.mockResolvedValue();
   m.listPlaylists.mockResolvedValue([{ id: 1, name: "Night", trackCount: 2, coverPath: null }]);
   m.getPlaylistTracks.mockResolvedValue(tracks.slice(0, 2));
   m.getPlayerState.mockResolvedValue(player);
@@ -750,5 +752,33 @@ describe("downloads outside the Search page (issue #50)", () => {
     act(() => changed());
     expect(await screen.findByRole("button", { name: "Search" })).toBeInTheDocument();
     await waitFor(() => expect(m.getTracks).toHaveBeenCalled());
+  });
+});
+
+describe("making room for the mini player", () => {
+  const leaving = () => act(async () => vi.mocked(api.listenMainLeaving).mock.lastCall![0]());
+
+  it("hands over the page, and shows it again", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await leaving();
+    const page = vi.mocked(api.mainLeft).mock.lastCall![0];
+    expect(JSON.parse(page)).toMatchObject({ view: { kind: "settings" }, query: "" });
+    unmount();
+    render(<App kept={JSON.parse(page)} />);
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+  });
+
+  it("stays while a dialog is open", async () => {
+    render(<App />);
+    await screen.findByRole("button", { name: "Settings" });
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.setAttribute("open", "");
+    await leaving();
+    expect(api.mainLeft).not.toHaveBeenCalled();
+    dialog.remove();
+    await leaving();
+    expect(api.mainLeft).toHaveBeenCalledTimes(1);
   });
 });

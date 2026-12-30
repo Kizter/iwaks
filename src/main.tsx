@@ -3,6 +3,7 @@ import "@fontsource/mochiy-pop-one";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { takeKept } from "./kept";
 import { MiniPlayer } from "./mini/MiniPlayer";
 import { initTheme } from "./theme";
 
@@ -25,15 +26,16 @@ for (const type of ["dragover", "drop"] as const) {
   });
 }
 
-function Root() {
-  // The mini player window loads this same app with `#mini` in the URL.
-  const { hash } = window.location;
-  if (!hash.startsWith("#mini")) return <App />;
-  return <MiniPlayer initial={hash === "#mini-square" ? "square" : "compact"} />;
+function render(page: React.ReactNode) {
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>{page}</React.StrictMode>,
+  );
 }
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <Root />
-  </React.StrictMode>,
-);
+// The mini player window loads this same app with `#mini` in the URL.
+const { hash } = window.location;
+if (hash.startsWith("#mini")) {
+  render(<MiniPlayer initial={hash === "#mini-square" ? "square" : "compact"} />);
+} else {
+  void takeKept().then((kept) => render(<App kept={kept} />));
+}

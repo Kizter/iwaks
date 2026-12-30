@@ -79,11 +79,11 @@ const RECENT = 10;
  * The Search page's state (issue #47). It lives above the page, because asking
  * extensions is slow: going to another menu and back must not start over.
  */
-export function useSearch(): Search {
-  const [text, setBox] = useState("");
+export function useSearch(kept?: { text: string; trail: Opened[] }): Search {
+  const [text, setBox] = useState(kept?.text ?? "");
   const [chosen, choose] = useStored("iwaks.search-source", AUTO, isText);
   const [recent, setRecent] = useStored<string[]>("iwaks.recent-searches", [], isTexts);
-  const [trail, setTrail] = useState<Opened[]>([]);
+  const [trail, setTrail] = useState<Opened[]>(kept?.trail ?? []);
   const [submitted, setSubmitted] = useState<{ text: string } | null>(null);
   const [results, setResults] = useState<Record<string, SourceResults>>({});
   // The search that counts; an answer to an older one is dropped.

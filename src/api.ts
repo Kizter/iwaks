@@ -427,6 +427,21 @@ export function listenMiniAbove(onAbove: (above: boolean) => void): Promise<Unli
   return listen<boolean>("mini-above", (e) => onAbove(e.payload));
 }
 
+/** The mini player is open: this window can go, unless something would be lost. */
+export function listenMainLeaving(onLeaving: () => void): Promise<UnlistenFn> {
+  return listen("main-leaving", onLeaving);
+}
+
+/** Close this window. `page` is there again when it comes back. */
+export function mainLeft(page: string): Promise<void> {
+  return invoke<void>("main_left", { page });
+}
+
+/** What `mainLeft` was given the last time, once. */
+export function mainReturned(): Promise<string | null> {
+  return invoke<string | null>("main_returned");
+}
+
 /** Bring back the main window; the mini player closes. */
 export function openMain(): Promise<void> {
   return invoke<void>("open_main");

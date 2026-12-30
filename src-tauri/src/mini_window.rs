@@ -9,12 +9,10 @@ use std::time::Duration;
 
 use iwaks_library::db::Library;
 use tauri::window::Color;
-use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, Monitor, State, Theme, WebviewWindow, WindowEvent,
-};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Monitor, State, WebviewWindow, WindowEvent};
 
 use crate::mini::{self, MiniAction, Rect, Screen, Shape, Stored};
-use crate::{read_setting, AppState, SETTING_THEME};
+use crate::{main_window, read_setting, AppState};
 
 const LABEL: &str = "mini";
 /// How long the window has to be still before its place counts.
@@ -94,17 +92,21 @@ fn screen(monitor: &Monitor, text_scale: f64) -> Screen {
     }
 }
 
-/// All screens, and the one with the main window.
+/// All screens, and the one with the main window, or with the mini player when
+/// that is all there is.
 fn screens(app: &AppHandle) -> Result<(Vec<Screen>, Screen), String> {
-    let main = app.get_webview_window("main").ok_or("no main window")?;
+    let window = app
+        .get_webview_window(main_window::LABEL)
+        .or_else(|| app.get_webview_window(LABEL))
+        .ok_or("no window")?;
     let text_scale = text_scale();
-    let all: Vec<_> = main
+    let all: Vec<_> = window
         .available_monitors()
         .map_err(text)?
         .iter()
         .map(|monitor| screen(monitor, text_scale))
         .collect();
-    let home = match main.current_monitor().map_err(text)? {
+    let home = match window.current_monitor().map_err(text)? {
         Some(monitor) => screen(&monitor, text_scale),
         None => *all.first().ok_or("no screen")?,
     };
@@ -195,14 +197,6 @@ fn open(app: &AppHandle, focus: bool) -> Result<(), String> {
         let mut window = state.mini.window.lock().unwrap();
         (window.open(&all, home), window.stored.shape)
     };
-    let dark = match read_setting(&state.db_path, SETTING_THEME).as_deref() {
-        Some("dark") => true,
-        Some("light") => false,
-        _ => app
-            .get_webview_window("main")
-            .and_then(|main| main.theme().ok())
-            .is_some_and(|theme| theme == Theme::Dark),
-    };
     let page = match shape {
         Shape::Compact => "index.html#mini",
         Shape::Square => "index.html#mini-square",
@@ -217,7 +211,11 @@ fn open(app: &AppHandle, focus: bool) -> Result<(), String> {
         .decorations(false)
         // Otherwise rows of the queue cannot be dragged.
         .disable_drag_drop_handler()
-        .background_color(if dark { DARK } else { LIGHT })
+        .background_color(if main_window::is_dark(app) {
+            DARK
+        } else {
+            LIGHT
+        })
         .visible(false)
         .focused(focus)
         .build()
@@ -226,15 +224,18 @@ fn open(app: &AppHandle, focus: bool) -> Result<(), String> {
         warn("place it", e);
     }
     let handle = app.clone();
-    window.on_window_event(move |event| {
-        if matches!(
-            event,
-            WindowEvent::Moved(_)
-                | WindowEvent::Resized(_)
-                | WindowEvent::ScaleFactorChanged { .. }
-        ) {
-            moved(&handle);
+    window.on_window_event(move |event| match event {
+        WindowEvent::Moved(_)
+        | WindowEvent::Resized(_)
+        | WindowEvent::ScaleFactorChanged { .. } => moved(&handle),
+        // The last window: the main one comes back instead.
+        WindowEvent::CloseRequested { api, .. }
+            if handle.get_webview_window(main_window::LABEL).is_none() =>
+        {
+            api.prevent_close();
+            main_window::show_soon(&handle);
         }
+        _ => {}
     });
     window.show().map_err(text)?;
     if focus {
@@ -368,21 +369,22 @@ pub fn mini_opens_above(app: AppHandle) -> Result<bool, String> {
     Ok(mini.opens_above(now, &screen))
 }
 
-/// Bring back the main window instead of the mini player.
-#[tauri::command]
-pub fn open_main(app: AppHandle) -> Result<(), String> {
-    let main = app.get_webview_window("main").ok_or("no main window")?;
-    main.unminimize().map_err(text)?;
-    main.show().map_err(text)?;
-    main.set_focus().map_err(text)?;
-    close(&app);
-    Ok(())
-}
-
+/// Without asking, as `CloseRequested` can bring back the main window.
 pub fn close(app: &AppHandle) {
     if let Some(mini) = app.get_webview_window(LABEL) {
-        let _ = mini.close();
+        let _ = mini.destroy();
     }
+}
+
+/// Whether the mini player is there instead of the main window. One that opened
+/// by itself is not once the main window is back.
+pub fn replaces_main(app: &AppHandle, minimized: bool) -> bool {
+    let automatic = app
+        .state::<AppState>()
+        .mini
+        .automatic
+        .load(Ordering::Relaxed);
+    app.get_webview_window(LABEL).is_some() && (minimized || !automatic)
 }
 
 /// Open the mini player when the main window is minimized, close that one when
@@ -401,9 +403,11 @@ pub fn sync(app: &AppHandle) {
         std::thread::sleep(Duration::from_millis(300));
         let inner = handle.clone();
         let _ = handle.run_on_main_thread(move || {
-            let minimized = inner
-                .get_webview_window("main")
-                .is_some_and(|w| w.is_minimized().unwrap_or(false));
+            // Gone to make room for the mini player, which stays then.
+            let Some(main) = inner.get_webview_window(main_window::LABEL) else {
+                return;
+            };
+            let minimized = main.is_minimized().unwrap_or(false);
             let automatic = &inner.state::<AppState>().mini.automatic;
             let exists = inner.get_webview_window(LABEL).is_some();
             match mini::next(minimized, exists, automatic.load(Ordering::Relaxed)) {
@@ -413,6 +417,9 @@ pub fn sync(app: &AppHandle) {
                 },
                 MiniAction::Close => close(&inner),
                 MiniAction::Keep => {}
+            }
+            if minimized {
+                main_window::ask_to_leave(&inner);
             }
         });
     });
@@ -433,6 +440,10 @@ pub fn toggle_mini_player(app: AppHandle, state: State<'_, AppState>) -> Result<
             close(&app);
             Ok(())
         }
-        None => open(&app, true),
+        None => {
+            open(&app, true)?;
+            main_window::ask_to_leave(&app);
+            Ok(())
+        }
     }
 }

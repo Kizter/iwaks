@@ -23,6 +23,7 @@ mod downloads;
 mod extensions;
 pub mod history;
 mod lyrics;
+mod main_window;
 mod mini;
 mod mini_window;
 pub mod persist;
@@ -51,6 +52,7 @@ pub struct AppState {
     /// Songs being downloaded (issue #49).
     downloads: Arc<Queue>,
     /// Shape and place of the mini player.
+    main: main_window::MainState,
     mini: mini_window::MiniState,
     /// Lyrics lookups and whether they may go online.
     lyrics: Arc<lyrics::LyricsState>,
@@ -1044,11 +1046,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         // First, as it asks: a second start only brings up the window.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(main) = app.get_webview_window("main") {
-                let _ = main.unminimize();
-                let _ = main.show();
-                let _ = main.set_focus();
-            }
+            main_window::show_soon(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -1160,6 +1158,7 @@ pub fn run() {
 
             app.manage(AppState {
                 lyrics: lyrics::LyricsState::new(&db_path),
+                main: Default::default(),
                 mini: mini_window::MiniState::new(&db_path),
                 db_path,
                 scanning: Arc::new(AtomicBool::new(false)),
@@ -1173,22 +1172,8 @@ pub fn run() {
                 sound,
             });
 
-            // Auto-open the mini player while the main window is minimized,
-            // close it on restore, and never let it outlive the main window.
-            let main_handle = app.handle().clone();
-            if let Some(main) = app.get_webview_window("main") {
-                main.on_window_event(move |event| match event {
-                    tauri::WindowEvent::Resized(_) => {
-                        // Re-check the actual minimize state after the
-                        // transition settles — see `mini_window::sync`.
-                        mini_window::sync(&main_handle);
-                    }
-                    tauri::WindowEvent::Destroyed => {
-                        mini_window::close(&main_handle);
-                        main_handle.exit(0);
-                    }
-                    _ => {}
-                });
+            if let Some(main) = app.get_webview_window(main_window::LABEL) {
+                main_window::watch(app.handle(), &main);
             }
             Ok(())
         })
@@ -1275,7 +1260,9 @@ pub fn run() {
             mini_window::set_mini_panel,
             mini_window::mini_opens_above,
             mini_window::mini_rescaled,
-            mini_window::open_main,
+            main_window::open_main,
+            main_window::main_left,
+            main_window::main_returned,
             list_playlists,
             create_playlist,
             rename_playlist,
