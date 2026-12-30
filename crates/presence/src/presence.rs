@@ -46,12 +46,13 @@ const DEFAULT_ASSET_KEY: &str = "iwaks-mark-bqwovey0";
 /// The time on the card may be this many seconds off before it is sent again.
 const TIME_TOLERANCE: u64 = 2;
 
-/// Discord takes this many activities in [`WINDOW`]. What comes sooner waits.
+/// Discord takes this many activities in 20 seconds, and [`WINDOW`] is a little
+/// longer to be sure. What comes sooner waits.
 const MOST_SENT: usize = 5;
-const WINDOW: Duration = Duration::from_secs(20);
+const WINDOW: Duration = Duration::from_secs(21);
 
 /// Shortest pause between two activities that correct only the time, so that
-/// seeking around leaves room for a pause or another song.
+/// a pause or another song after seeking around waits a few seconds at most.
 const TIME_RESEND: Duration = Duration::from_secs(5);
 
 /// Image asset keys, resolved by Discord against the Rich Presence assets
@@ -299,12 +300,18 @@ struct Pace {
     times: VecDeque<Instant>,
     /// When the last one went out, if it only corrected the time.
     corrected: Option<Instant>,
+    ready: bool,
 }
 
 impl Pace {
     /// Whether to send `wanted` now. It then counts as sent.
     fn take(&mut self, wanted: &Option<Card>, ready: bool, now: Instant) -> bool {
         let recent = |at: &Instant, span| now.duration_since(*at) < span;
+        if ready && !self.ready && self.sent.is_some() {
+            // The client sends what it kept by itself when Discord is there.
+            self.times.push_back(now);
+        }
+        self.ready = ready;
         let only_time = match (wanted, &self.sent) {
             (None, None) => return false,
             (Some(new), Some(old)) if new.key == old.key => {
@@ -648,15 +655,15 @@ mod tests {
         }
         let last = np("Terakhir", 0.0, false);
         assert!(!goes(&mut pace, start, 5, Some(&last)));
-        assert!(!goes(&mut pace, start, 19, Some(&last)));
-        assert!(goes(&mut pace, start, 20, Some(&last)));
+        assert!(!goes(&mut pace, start, 20, Some(&last)));
+        assert!(goes(&mut pace, start, 21, Some(&last)));
         assert!(!goes(&mut pace, start, 40, Some(&last)), "only once");
         assert!(goes(&mut pace, start, 41, None), "stop");
         assert!(!goes(&mut pace, start, 42, None));
     }
 
     #[test]
-    fn waiting_for_discord_does_not_use_up_the_room() {
+    fn waiting_for_discord_uses_room_for_one_only() {
         let now = Instant::now();
         let mut pace = Pace::default();
         for n in 0..9 {
@@ -667,7 +674,17 @@ mod tests {
             ));
             assert!(pace.take(&card, false, now));
         }
-        assert!(goes(&mut pace, now, 0, Some(&np("Lagu", 0.0, true))));
+        let more = (0..9)
+            .filter(|n| {
+                goes(
+                    &mut pace,
+                    now,
+                    0,
+                    Some(&np(&format!("Lagu {n}"), 0.0, true)),
+                )
+            })
+            .count();
+        assert_eq!(more, MOST_SENT - 1);
     }
 
     #[test]
