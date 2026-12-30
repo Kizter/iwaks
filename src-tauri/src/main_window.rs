@@ -4,8 +4,9 @@
 //! It is asked first (`main-leaving`): the page answers with `main_left` and what
 //! it wants to find again, or not at all while something would be lost.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 use tauri::window::Color;
@@ -29,8 +30,10 @@ pub struct MainState {
     /// What the page wants to find again. Only its own business.
     page: Mutex<Option<String>>,
     place: Mutex<Option<Place>>,
-    /// Two clicks must not make two windows.
-    opening: Mutex<()>,
+    /// The page was asked, and nobody wanted the window since.
+    asked: AtomicBool,
+    /// One change at a time: two clicks must not make two windows.
+    changing: Mutex<()>,
 }
 
 fn text(e: impl std::fmt::Display) -> String {
@@ -141,6 +144,7 @@ pub fn watch(app: &AppHandle, window: &WebviewWindow) {
 pub fn ask_to_leave(app: &AppHandle, minimized: bool) {
     let state = &app.state::<AppState>().main;
     state.minimized.store(minimized, Ordering::SeqCst);
+    state.asked.store(true, Ordering::SeqCst);
     if let Err(e) = app.emit_to(LABEL, "main-leaving", ()) {
         warn("ask it to leave", e);
     }
@@ -164,12 +168,13 @@ fn leave(app: &AppHandle, page: String) -> Result<(), String> {
     };
     let state = &app.state::<AppState>().main;
     // Someone is bringing it to the front right now.
-    let Ok(_one) = state.opening.try_lock() else {
+    let Some(_one) = try_changing(app) else {
         return Ok(());
     };
     // The user may have been faster: the mini player is closed again, or the
     // window is back. A file dialog disables the window it belongs to.
-    if !mini_window::is_open(app)
+    if !state.asked.swap(false, Ordering::SeqCst)
+        || !mini_window::is_open(app)
         || (state.minimized.load(Ordering::SeqCst) && !window.is_minimized().map_err(text)?)
         || !window.is_enabled().map_err(text)?
     {
@@ -202,8 +207,8 @@ pub fn main_returned(state: State<'_, AppState>) -> Option<String> {
 /// player closes. Never on the main thread, where making a window deadlocks.
 pub fn show(app: &AppHandle) -> Result<(), String> {
     let state = &app.state::<AppState>().main;
-    // A failed attempt must not spoil the next one.
-    let _one = state.opening.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = changing(app);
+    state.asked.store(false, Ordering::SeqCst);
     // It is still listed until it is really gone.
     for _ in 0..200 {
         if !state.leaving.load(Ordering::SeqCst) {
@@ -215,11 +220,31 @@ pub fn show(app: &AppHandle) -> Result<(), String> {
         Some(window) => window,
         None => create(app)?,
     };
+    // Making it can fail without an error. The mini player stays then.
+    window.scale_factor().map_err(text)?;
+    state.away.store(false, Ordering::SeqCst);
     window.unminimize().map_err(text)?;
     window.show().map_err(text)?;
     window.set_focus().map_err(text)?;
     mini_window::close(app);
     Ok(())
+}
+
+/// Wait for the turn to open or close windows. Never on the main thread, which
+/// whoever has the turn may be waiting for.
+pub fn changing(app: &AppHandle) -> MutexGuard<'_, ()> {
+    let state = &app.state::<AppState>().inner().main;
+    // A failed attempt must not spoil the next one.
+    state.changing.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// For the main thread: `None` when it is someone else's turn.
+pub fn try_changing(app: &AppHandle) -> Option<MutexGuard<'_, ()>> {
+    match app.state::<AppState>().inner().main.changing.try_lock() {
+        Ok(turn) => Some(turn),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 /// Whether the mini player is all there is, or will be in a moment.
@@ -232,7 +257,8 @@ pub fn is_away(app: &AppHandle) -> bool {
 pub fn show_or_quit(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        if let Err(e) = show(&app) {
+        let shown = catch_unwind(AssertUnwindSafe(|| show(&app)));
+        if let Err(e) = shown.unwrap_or_else(|_| Err("it panicked".into())) {
             warn("open it", e);
             if is_away(&app) {
                 app.exit(1);
@@ -266,10 +292,6 @@ fn create(app: &AppHandle) -> Result<WebviewWindow, String> {
         .build()
         .map_err(text)?;
     watch(app, &window);
-    app.state::<AppState>()
-        .main
-        .away
-        .store(false, Ordering::SeqCst);
     let place = *app.state::<AppState>().main.place.lock().unwrap();
     if let Some(Err(e)) = place.map(|place| place.apply(&window)) {
         warn("put it back in its place", e);

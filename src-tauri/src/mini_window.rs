@@ -394,6 +394,10 @@ pub fn sync(app: &AppHandle) {
         std::thread::sleep(Duration::from_millis(300));
         let inner = handle.clone();
         let _ = handle.run_on_main_thread(move || {
+            // The button is opening or closing something: that one counts.
+            let Some(turn) = main_window::try_changing(&inner) else {
+                return;
+            };
             // Gone to make room for the mini player, which stays then.
             if main_window::is_away(&inner) {
                 return;
@@ -412,6 +416,7 @@ pub fn sync(app: &AppHandle) {
                 MiniAction::Close => close(&inner),
                 MiniAction::Keep => {}
             }
+            drop(turn);
             if minimized {
                 main_window::ask_to_leave(&inner, true);
             }
@@ -424,6 +429,7 @@ pub fn sync(app: &AppHandle) {
 /// command deadlocks on Windows and freezes the whole app.
 #[tauri::command(async)]
 pub fn toggle_mini_player(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let turn = main_window::changing(&app);
     state.mini.automatic.store(false, Ordering::Relaxed);
     match app.get_webview_window(LABEL) {
         Some(mini) if mini.is_minimized().unwrap_or(false) => {
@@ -431,9 +437,13 @@ pub fn toggle_mini_player(app: AppHandle, state: State<'_, AppState>) -> Result<
             mini.set_focus().map_err(text)
         }
         // Not just `close`: the main window may be leaving this very moment.
-        Some(_) => main_window::show(&app),
+        Some(_) => {
+            drop(turn);
+            main_window::show(&app)
+        }
         None => {
             open(&app, true)?;
+            drop(turn);
             main_window::ask_to_leave(&app, false);
             Ok(())
         }
