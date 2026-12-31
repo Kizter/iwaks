@@ -312,19 +312,19 @@ impl Pace {
             self.times.push_back(now);
         }
         self.ready = ready;
-        let only_time = match (wanted, &self.sent) {
+        let mut only_time = false;
+        match (wanted, &self.sent) {
             (None, None) => return false,
             (Some(new), Some(old)) if new.key == old.key => {
-                if !moved(
-                    new.activity.timestamps.as_ref(),
-                    old.activity.timestamps.as_ref(),
-                ) {
+                let (new, old) = (&new.activity.timestamps, &old.activity.timestamps);
+                if !moved(new.as_ref(), old.as_ref()) {
                     return false;
                 }
-                true
+                // Nothing else is different.
+                only_time = true;
             }
-            _ => false,
-        };
+            _ => {}
+        }
         if ready {
             while self.times.front().is_some_and(|at| !recent(at, WINDOW)) {
                 self.times.pop_front();
