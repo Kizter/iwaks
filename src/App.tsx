@@ -21,6 +21,8 @@ import {
   listenScan,
   listDecades,
   listGenres,
+  listenMainLeaving,
+  mainLeft,
   listPlaylists,
   pickFiles,
   pickFolder,
@@ -51,7 +53,7 @@ import {
 import { useTransportKeys } from "./useTransportKeys";
 import { attempt, onFailedAttempt, playPlaylist } from "./attempt";
 import { AddToPlaylistDialog } from "./AddToPlaylistDialog";
-import { Card, Cards, Mosaic } from "./Card";
+import { Card, Cards, cardsReached, Mosaic } from "./Card";
 import { Cover } from "./Cover";
 import { DeleteDialog } from "./DeleteDialog";
 import { DetailHead } from "./DetailHead";
@@ -65,7 +67,9 @@ import { NewPlaylistDialog } from "./NewPlaylistDialog";
 import { NowPlaying } from "./NowPlaying";
 import { PlaylistArt } from "./PlaylistArt";
 import { RepoPage } from "./RepoPage";
-import { ScrollArea } from "./scrollMemory";
+import { isBusy, useBusy } from "./busy";
+import type { Kept } from "./kept";
+import { ScrollArea, scrollOffsets } from "./scrollMemory";
 import { SearchPage } from "./SearchPage";
 import Settings from "./Settings";
 import { Shell } from "./Shell";
@@ -161,13 +165,15 @@ function BackIcon() {
   return <CaretLeft size={15} aria-hidden="true" />;
 }
 
-function App() {
-  const [query, setQuery] = useState("");
+function App({ kept = null }: { kept?: Kept | null }) {
+  const [query, setQuery] = useState(kept?.query ?? "");
   const [scanning, setScanning] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
+  useBusy(scanning || adding || importing);
   const [scanProg, setScanProg] = useState<ScanProgress | null>(null);
   const [scanNote, setScanNote] = useState<string | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
+  const [banner, setBanner] = useState<string | null>(kept?.banner ?? null);
   // Success feedback is transient and styled apart from an error banner, which
   // stays until dismissed (issue #16).
   const [notice, setNotice] = useState<string | null>(null);
@@ -178,18 +184,18 @@ function App() {
   // Playlist awaiting delete confirmation in the app's own modal.
   const [deleteTarget, setDeleteTarget] = useState<Playlist | null>(null);
   // Active library view: song list, browse grid, or a specific group detail.
-  const [view, setView] = useState<View>({ kind: "home" });
+  const [view, setView] = useState<View>(kept?.view ?? { kind: "home" });
   // The album-art-first Now Playing surface (issue #10). Kept separate from
   // `view` so closing it returns to whatever the library was showing.
-  const [nowPlaying, setNowPlaying] = useState(false);
+  const [nowPlaying, setNowPlaying] = useState(kept?.nowPlaying ?? false);
   // Library narrowing + ordering (issues #20, #21). The filter object is
   // memoised so the query hook only refetches when a value really changes.
-  const [genre, setGenre] = useState<string | null>(null);
-  const [decade, setDecade] = useState<number | null>(null);
+  const [genre, setGenre] = useState<string | null>(kept?.genre ?? null);
+  const [decade, setDecade] = useState<number | null>(kept?.decade ?? null);
   const [arranged, setArranged] = useStored<Arrangements>("iwaks.library", {}, isArrangements);
   const tab = tabOf(view);
   // The other menus keep the order, so that coming back changes nothing.
-  const lastTab = useRef<LibraryTab>("songs");
+  const lastTab = useRef<LibraryTab>(kept?.lastTab ?? "songs");
   if (tab) lastTab.current = tab;
   const place = view.kind === "playlist" ? "playlist" : lastTab.current;
   const slot = view.kind === "playlist" ? `playlist:${view.id}` : place;
@@ -456,6 +462,7 @@ function App() {
   const onImportM3u = useCallback(async () => {
     const path = await pickM3uFile();
     if (!path) return;
+    setImporting(true);
     try {
       const { id, matched, skipped } = await importM3u(path);
       if (skipped === 0) {
@@ -470,6 +477,8 @@ function App() {
       setView({ kind: "playlist", id });
     } catch (e) {
       setBanner(`Import failed — ${friendlyError(e)}`);
+    } finally {
+      setImporting(false);
     }
   }, [refreshPlaylists]);
 
@@ -825,7 +834,7 @@ function App() {
   // ---- menus (issue #36) ----
   const menu = menuOf(view);
   // Where the Library menu goes back to after visiting another one.
-  const lastLibrary = useRef<View>({ kind: "songs" });
+  const lastLibrary = useRef<View>(kept?.lastLibrary ?? { kind: "songs" });
   useEffect(() => {
     if (tabOf(view)) lastLibrary.current = view;
   }, [view]);
@@ -897,13 +906,43 @@ function App() {
     );
     return items;
   };
-  const search = useSearch();
+  const search = useSearch(kept?.search);
+
+  // The mini player takes the place of this window. Not while something here
+  // would be lost: what is typed in a dialog, or how a scan went.
+  const leave = useRef(() => {});
+  leave.current = () => {
+    if (isBusy()) return;
+    const page: Kept = {
+      view,
+      lastTab: lastTab.current,
+      lastLibrary: lastLibrary.current,
+      banner,
+      query,
+      genre,
+      decade,
+      nowPlaying,
+      search: { text: search.text, trail: search.trail },
+      scroll: scrollOffsets(),
+      cards: cardsReached(),
+    };
+    mainLeft(JSON.stringify(page)).catch((e: unknown) => console.error(e));
+  };
+  useEffect(() => {
+    const listening = listenMainLeaving(() => leave.current());
+    return () => void listening.then((stop) => stop());
+  }, []);
+
   const downloads = useDownloads(useCallback(() => setRefreshKey((k) => k + 1), []));
   const downloading = downloads.items.filter(isActive).length;
   const toggleNowPlaying = useCallback(() => setNowPlaying((on) => !on), []);
 
   // A page and the track list inside it scroll separately.
   const scrollKey = viewKey(view);
+  const loadingTracks = needsTracks && loading && tracks === null;
+  const loadingPlaylist =
+    (isPlaylists && playlists === null) || (isPlaylistDetail && plDetail === null);
+  const areaKey = loadingTracks || loadingPlaylist ? "loading" : scrollKey;
   const listKey = `${scrollKey} list`;
   const detailTitle =
     groupKind === "folder" && groupKey ? nameOfDir(groupKey) : (groupKey ?? "");
@@ -1371,10 +1410,11 @@ function App() {
           </div>
         )}
 
-      <ScrollArea key={scrollKey} memoryKey={scrollKey}>
-        {needsTracks && loading && tracks === null ? (
+      {/* The skeleton is too short to scroll to where the list was. */}
+      <ScrollArea key={areaKey} memoryKey={areaKey}>
+        {loadingTracks ? (
           <Skeleton count={16} />
-        ) : (isPlaylists && playlists === null) || (isPlaylistDetail && plDetail === null) ? (
+        ) : loadingPlaylist ? (
           <Skeleton count={12} />
         ) : isEmpty && isPlaylists ? (
           <div className="empty">

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useBusy } from "./busy";
 
 /** Small inline input for naming/renaming a playlist in place. */
 export function InlineName({
@@ -13,6 +14,7 @@ export function InlineName({
   onCancel: () => void;
 }) {
   const [draft, setDraft] = useState(initial);
+  useBusy(true);
   return (
     <form
       className="inline-name"

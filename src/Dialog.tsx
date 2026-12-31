@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useBusy } from "./busy";
 
 /**
  * A modal dialog on the browser's own `<dialog>`, which keeps the focus inside,
@@ -19,6 +20,7 @@ export function Dialog({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  useBusy(true);
 
   // A layout effect, because its cleanup still finds the dialog in the page;
   // the focus goes back only when closing it there.

@@ -3,6 +3,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import * as api from "./api";
 import App from "./App";
+import type { Kept } from "./kept";
+import { restoreScroll } from "./scrollMemory";
+import { viewKey } from "./views";
 import type { PlayerState, Shape, Track } from "./types";
 
 vi.mock("./api", async (original) => {
@@ -91,6 +94,8 @@ beforeEach(() => {
     none.mockResolvedValue([]);
   }
   m.playerSetShape.mockResolvedValue();
+  m.listenMainLeaving.mockResolvedValue(() => {});
+  m.mainLeft.mockResolvedValue();
   m.listPlaylists.mockResolvedValue([{ id: 1, name: "Night", trackCount: 2, coverPath: null }]);
   m.getPlaylistTracks.mockResolvedValue(tracks.slice(0, 2));
   m.getPlayerState.mockResolvedValue(player);
@@ -750,5 +755,63 @@ describe("downloads outside the Search page (issue #50)", () => {
     act(() => changed());
     expect(await screen.findByRole("button", { name: "Search" })).toBeInTheDocument();
     await waitFor(() => expect(m.getTracks).toHaveBeenCalled());
+  });
+});
+
+describe("making room for the mini player", () => {
+  const start: Kept = {
+    view: { kind: "home" },
+    lastTab: "songs",
+    lastLibrary: { kind: "songs" },
+    banner: null,
+    query: "",
+    genre: null,
+    decade: null,
+    nowPlaying: false,
+    search: { text: "", trail: [] },
+    scroll: [],
+    cards: [],
+  };
+  const leaving = () => act(async () => vi.mocked(api.listenMainLeaving).mock.lastCall![0]());
+
+  it("hands over the page, and shows it again", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await leaving();
+    const page = vi.mocked(api.mainLeft).mock.lastCall![0];
+    expect(JSON.parse(page)).toMatchObject({ view: { kind: "settings" }, query: "" });
+    unmount();
+    render(<App kept={JSON.parse(page)} />);
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a dialog", "New playlist", "Playlist name"],
+    ["an address for a repo", "Repo", "Repo address"],
+  ])("stays while there is %s", async (_, button, field) => {
+    const user = userEvent.setup();
+    vi.mocked(api.getExtensions).mockResolvedValue({ repos: [], installed: [] });
+    render(<App kept={{ ...start, view: { kind: "playlists" } }} />);
+    await user.click(await screen.findByRole("button", { name: button }));
+    await user.type(await screen.findByLabelText(field), "Road trip");
+    await leaving();
+    expect(api.mainLeft).not.toHaveBeenCalled();
+    await user.clear(screen.getByLabelText(field));
+    if (button === "New playlist") await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await leaving();
+    expect(api.mainLeft).toHaveBeenCalledTimes(1);
+  });
+
+  it("scrolls a grid back once its cards are there", async () => {
+    let answer = (_: Track[]) => {};
+    vi.mocked(api.getTracks).mockReturnValue(new Promise((r) => (answer = r)));
+    restoreScroll([[viewKey({ kind: "albums" }), 420]]);
+    const { container } = render(<App kept={{ ...start, view: { kind: "albums" } }} />);
+    const area = () => container.querySelector(".list-wrap")!;
+    await waitFor(() => expect(area()).toBeInTheDocument());
+    expect(area().scrollTop).toBe(0);
+    await act(async () => answer(tracks));
+    await waitFor(() => expect(area().scrollTop).toBe(420));
   });
 });

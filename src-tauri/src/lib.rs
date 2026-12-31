@@ -23,6 +23,7 @@ mod downloads;
 mod extensions;
 pub mod history;
 mod lyrics;
+mod main_window;
 mod mini;
 mod mini_window;
 pub mod persist;
@@ -50,6 +51,8 @@ pub struct AppState {
     extension_runner: Arc<Runner>,
     /// Songs being downloaded (issue #49).
     downloads: Arc<Queue>,
+    /// The main window while the mini player takes its place.
+    main: main_window::MainState,
     /// Shape and place of the mini player.
     mini: mini_window::MiniState,
     /// Lyrics lookups and whether they may go online.
@@ -86,6 +89,17 @@ fn to_now_playing(state: &PlayerState, cover_url: Option<String>) -> Option<NowP
         artist: track.artist.clone(),
         album: track.album.clone(),
         position_secs: state.position,
+        // Unknown until the song is open, but the tags mostly know it.
+        duration_secs: if state.duration > 0.0 {
+            state.duration
+        } else {
+            track.duration_ms as f64 / 1000.0
+        },
+        // Original ignores the chosen speed.
+        speed: match state.sound_mode {
+            iwaks_player::SoundMode::Original => 1.0,
+            iwaks_player::SoundMode::Adjusted => state.speed,
+        },
         playing: !state.paused,
         cover_url,
     })
@@ -338,6 +352,19 @@ fn clamp_crossfade_seconds(seconds: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discord_gets_the_real_length_and_speed() {
+        let mut s = persist::tests::state();
+        let sent = to_now_playing(&s, None).unwrap();
+        assert_eq!((sent.duration_secs, sent.speed), (200.0, 1.25));
+
+        s.sound_mode = iwaks_player::SoundMode::Original;
+        s.duration = 0.0;
+        s.current.as_mut().unwrap().duration_ms = 187_500;
+        let sent = to_now_playing(&s, None).unwrap();
+        assert_eq!((sent.duration_secs, sent.speed), (187.5, 1.0));
+    }
 
     /// The stored row is the one untrusted input left in the crossfade path: it
     /// is plain text a user can edit, and it reaches libmpv as a fade window.
@@ -1020,11 +1047,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         // First, as it asks: a second start only brings up the window.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(main) = app.get_webview_window("main") {
-                let _ = main.unminimize();
-                let _ = main.show();
-                let _ = main.set_focus();
-            }
+            main_window::show_soon(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -1136,6 +1159,7 @@ pub fn run() {
 
             app.manage(AppState {
                 lyrics: lyrics::LyricsState::new(&db_path),
+                main: Default::default(),
                 mini: mini_window::MiniState::new(&db_path),
                 db_path,
                 scanning: Arc::new(AtomicBool::new(false)),
@@ -1149,22 +1173,8 @@ pub fn run() {
                 sound,
             });
 
-            // Auto-open the mini player while the main window is minimized,
-            // close it on restore, and never let it outlive the main window.
-            let main_handle = app.handle().clone();
-            if let Some(main) = app.get_webview_window("main") {
-                main.on_window_event(move |event| match event {
-                    tauri::WindowEvent::Resized(_) => {
-                        // Re-check the actual minimize state after the
-                        // transition settles — see `mini_window::sync`.
-                        mini_window::sync(&main_handle);
-                    }
-                    tauri::WindowEvent::Destroyed => {
-                        mini_window::close(&main_handle);
-                        main_handle.exit(0);
-                    }
-                    _ => {}
-                });
+            if let Some(main) = app.get_webview_window(main_window::LABEL) {
+                main_window::watch(app.handle(), &main);
             }
             Ok(())
         })
@@ -1251,7 +1261,9 @@ pub fn run() {
             mini_window::set_mini_panel,
             mini_window::mini_opens_above,
             mini_window::mini_rescaled,
-            mini_window::open_main,
+            main_window::open_main,
+            main_window::main_left,
+            main_window::main_returned,
             list_playlists,
             create_playlist,
             rename_playlist,
@@ -1276,6 +1288,17 @@ pub fn run() {
 
     // Stop libmpv cleanly when the app closes (pump thread join + destroy).
     app.run(|app_handle, event| {
+        // The last window is gone without a wish to quit, which has a code: the
+        // mini player was closed while the main window made room for it.
+        if let tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } = &event
+        {
+            if main_window::is_away(app_handle) {
+                api.prevent_exit();
+                main_window::show_or_quit(app_handle);
+            }
+        }
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 // Flush the latest position/settings before libmpv goes away,
